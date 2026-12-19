@@ -29,13 +29,14 @@ describe('GroupsService — защита от циклов в иерархии �
   });
 
   it('отклоняет группу как родителя самой себя', async () => {
-    prisma.group.findUnique.mockImplementation(({ where }: { where: { id: string } }) =>
-      Promise.resolve({ id: where.id, parentGroupId: null }),
+    prisma.group.findUnique.mockImplementation(
+      ({ where }: { where: { id: string } }) =>
+        Promise.resolve({ id: where.id, parentGroupId: null }),
     );
 
-    await expect(service.update('group-a', { parentGroupId: 'group-a' })).rejects.toThrow(
-      BadRequestException,
-    );
+    await expect(
+      service.update('group-a', { parentGroupId: 'group-a' }),
+    ).rejects.toThrow(BadRequestException);
   });
 
   it('отклоняет цепочку из трёх групп, замкнутую в цикл (A → B → C → A)', async () => {
@@ -46,20 +47,28 @@ describe('GroupsService — защита от циклов в иерархии �
       'group-b': 'group-c',
       'group-c': 'group-a',
     };
-    prisma.group.findUnique.mockImplementation(({ where }: { where: { id: string } }) =>
-      Promise.resolve({ id: where.id, parentGroupId: parents[where.id] ?? null }),
+    prisma.group.findUnique.mockImplementation(
+      ({ where }: { where: { id: string } }) =>
+        Promise.resolve({
+          id: where.id,
+          parentGroupId: parents[where.id] ?? null,
+        }),
     );
 
-    await expect(service.update('group-a', { parentGroupId: 'group-b' })).rejects.toThrow(
-      BadRequestException,
-    );
+    await expect(
+      service.update('group-a', { parentGroupId: 'group-b' }),
+    ).rejects.toThrow(BadRequestException);
   });
 
   it('разрешает назначение родителя без цикла', async () => {
-    prisma.group.findUnique.mockImplementation(({ where }: { where: { id: string } }) =>
-      Promise.resolve({ id: where.id, parentGroupId: null }),
+    prisma.group.findUnique.mockImplementation(
+      ({ where }: { where: { id: string } }) =>
+        Promise.resolve({ id: where.id, parentGroupId: null }),
     );
-    prisma.group.update.mockResolvedValue({ id: 'group-a', parentGroupId: 'group-b' });
+    prisma.group.update.mockResolvedValue({
+      id: 'group-a',
+      parentGroupId: 'group-b',
+    });
 
     await expect(
       service.update('group-a', { parentGroupId: 'group-b' }),

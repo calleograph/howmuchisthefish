@@ -51,6 +51,13 @@ export class MjmlRenderService {
     return this.compile(substituted);
   }
 
+  /** Подстановка переменных в обычный текст (тема письма) без HTML-экранирования. */
+  renderPlain(source: string, data: Record<string, string>): string {
+    return source.replace(VARIABLE_RE, (match, key) =>
+      data[key] !== undefined ? data[key] : match,
+    );
+  }
+
   async compileOrThrow(mjmlSource: string): Promise<string> {
     const { html, errors } = await this.compile(mjmlSource);
     if (errors.length > 0) {

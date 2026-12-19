@@ -1,26 +1,42 @@
 import { Test } from '@nestjs/testing';
 
-// pg-boss и @nestjs/config публикуют ESM, который ts-jest по умолчанию не
-// транспилирует (node_modules вне "transform" в package.json) — mailer-queue
-// импортирует оба напрямую (PgBoss как класс очереди, ConfigService для
-// PUBLIC_BASE_URL), поэтому мокаем их раньше импорта тестируемого модуля.
+// pg-boss и @nestjs/config публикуют ESM, который ts-jest не транспилирует.
 jest.mock('pg-boss', () => ({ PgBoss: class PgBoss {} }));
 jest.mock('@nestjs/config', () => ({
   ConfigService: class ConfigService {
-    get(key: string, fallback?: string) {
-      if (key === 'PUBLIC_BASE_URL') return 'https://app.example.com';
+    get(_key: string, fallback?: string) {
       return fallback;
     }
   },
+  ConfigModule: {},
 }));
 
-import { MailerQueueService } from './mailer-queue.service';
+jest.mock('../smtp/smtp-config.service', () => ({
+  SmtpConfigService: class SmtpConfigService {},
+}));
+jest.mock('../templates/mjml-render.service', () => ({
+  MjmlRenderService: class MjmlRenderService {},
+}));
+jest.mock('../auth/tracking-signer.service', () => ({
+  TrackingSignerService: class TrackingSignerService {},
+}));
+jest.mock('../queue/queue.service', () => ({
+  QueueService: class QueueService {},
+}));
+
+import { ConfigService } from '@nestjs/config';
+import {
+  MailerQueueService,
+  RETRY_LIMIT,
+  SEND_QUEUE,
+} from './mailer-queue.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import { SmtpConfigService } from '../smtp/smtp-config.service';
 import { MjmlRenderService } from '../templates/mjml-render.service';
-import { ConfigService } from '@nestjs/config';
+import { TrackingSignerService } from '../auth/tracking-signer.service';
+import { QueueService } from '../queue/queue.service';
 
-const baseTarget = {
+const baseTarget = () => ({
   id: 'target-1',
   trackingToken: 'tok-1',
   employee: {
@@ -33,37 +49,79 @@ const baseTarget = {
   },
   campaign: {
     id: 'campaign-1',
+    name: 'Campaign',
+    status: 'RUNNING',
+    deletedAt: null,
+    archivedAt: null,
     pageId: 'page-1',
     smtpConfigId: 'smtp-1',
-    template: { mjmlSource: 'Привет {{firstName}}, отдел {{department}}, офис {{office}}', subject: 'Тест' },
-    page: { slug: 'test-page' },
+    template: {
+      mjmlSource: 'Привет {{firstName}}, отдел {{department}}, офис {{office}}',
+      subject: 'Тест {{firstName}}',
+    },
+    page: { slug: 'test-page', domain: null },
   },
-};
+});
 
-// Регрессия: persist вся доступность персонализации (department/position/
-// customFields уже были в модели Employee, но не попадали в реальную
-// рассылку — docs/FUNCTIONAL_GAP_MATRIX.md §4), и retry при сбое SMTP
-// (ошибка должна re-throw'иться, чтобы pg-boss retryLimit реально сработал
-// — раньше ошибка тихо глоталась, retry был бы мёртвым кодом даже если
-// задать retryLimit на очереди).
-describe('MailerQueueService — handleSend', () => {
+describe('MailerQueueService — durable-доставка', () => {
   let service: MailerQueueService;
   let prisma: any;
   let smtp: any;
   let mjml: any;
+  let signer: any;
+  let queue: any;
 
   beforeEach(async () => {
     prisma = {
-      campaignTarget: { findUnique: jest.fn().mockResolvedValue(baseTarget) },
-      landingPage: { findUnique: jest.fn().mockResolvedValue({ domain: null }) },
-      campaignEvent: { create: jest.fn().mockResolvedValue({}) },
+      campaignTarget: { findUnique: jest.fn().mockResolvedValue(baseTarget()) },
+      emailDispatch: {
+        findUnique: jest.fn().mockResolvedValue({
+          id: 'dispatch-1',
+          state: 'QUEUED',
+          attemptCount: 0,
+        }),
+        update: jest.fn().mockResolvedValue({}),
+        create: jest
+          .fn()
+          .mockResolvedValue({ id: 'dispatch-1', state: 'PENDING' }),
+        upsert: jest
+          .fn()
+          .mockResolvedValue({ id: 'dispatch-1', state: 'PENDING' }),
+        updateMany: jest.fn().mockResolvedValue({ count: 0 }),
+      },
+      blocklistEntry: {
+        findUnique: jest.fn().mockResolvedValue(null),
+        findMany: jest.fn().mockResolvedValue([]),
+      },
+      campaignEvent: {
+        findFirst: jest.fn().mockResolvedValue(null),
+        create: jest.fn().mockResolvedValue({}),
+      },
+      campaign: { findUnique: jest.fn() },
     };
     smtp = {
-      getTransportForCampaign: jest.fn().mockResolvedValue({ sendMail: jest.fn().mockResolvedValue({}) }),
+      getTransportForCampaign: jest.fn().mockResolvedValue({
+        sendMail: jest.fn().mockResolvedValue({ messageId: 'm-1' }),
+      }),
       get: jest.fn().mockResolvedValue({ fromAddress: 'noreply@example.com' }),
       listIdsExcept: jest.fn().mockResolvedValue([]),
     };
-    mjml = { renderWithData: jest.fn().mockResolvedValue({ html: '<p>ok</p>', errors: [] }) };
+    mjml = {
+      renderWithData: jest
+        .fn()
+        .mockResolvedValue({ html: '<p>ok</p>', errors: [] }),
+      renderPlain: jest.fn().mockReturnValue('Тест Иван'),
+    };
+    signer = { signToken: jest.fn().mockReturnValue('signed-token') };
+    queue = {
+      createQueue: jest.fn(),
+      work: jest.fn(),
+      send: jest.fn().mockResolvedValue('job-1'),
+    };
+    const config = {
+      get: (key: string, fallback?: string) =>
+        key === 'PUBLIC_BASE_URL' ? 'https://app.example.com' : fallback,
+    };
 
     const moduleRef = await Test.createTestingModule({
       providers: [
@@ -71,93 +129,237 @@ describe('MailerQueueService — handleSend', () => {
         { provide: PrismaService, useValue: prisma },
         { provide: SmtpConfigService, useValue: smtp },
         { provide: MjmlRenderService, useValue: mjml },
-        ConfigService,
+        { provide: TrackingSignerService, useValue: signer },
+        { provide: QueueService, useValue: queue },
+        { provide: ConfigService, useValue: config },
       ],
     }).compile();
     service = moduleRef.get(MailerQueueService);
   });
 
   it('передаёт firstName/lastName/department/position/customFields в рендер', async () => {
-    await (service as any).handleSend({ campaignId: 'campaign-1', targetId: 'target-1' }, 0);
-
+    await service.handleSend(
+      { campaignId: 'campaign-1', targetId: 'target-1' },
+      0,
+    );
     expect(mjml.renderWithData).toHaveBeenCalledWith(
-      baseTarget.campaign.template.mjmlSource,
+      baseTarget().campaign.template.mjmlSource,
       expect.objectContaining({
         firstName: 'Иван',
         lastName: 'Петров',
         department: 'IT',
         position: 'Инженер',
         office: 'Москва',
-        badge: '42', // приведено к строке — customFields.badge был number
+        badge: '42',
       }),
+    );
+    expect(mjml.renderPlain).toHaveBeenCalledWith(
+      'Тест {{firstName}}',
+      expect.objectContaining({ firstName: 'Иван' }),
     );
   });
 
   it('явные поля (firstName) не перетираются одноимённым customField', async () => {
-    const withConflict = {
-      ...baseTarget,
-      employee: { ...baseTarget.employee, customFields: { firstName: 'Подделка' } },
-    };
+    const withConflict = baseTarget();
+    (withConflict.employee as any).customFields = { firstName: 'Подделка' };
     prisma.campaignTarget.findUnique.mockResolvedValue(withConflict);
-
-    await (service as any).handleSend({ campaignId: 'campaign-1', targetId: 'target-1' }, 0);
-
+    await service.handleSend(
+      { campaignId: 'campaign-1', targetId: 'target-1' },
+      0,
+    );
     expect(mjml.renderWithData).toHaveBeenCalledWith(
       withConflict.campaign.template.mjmlSource,
       expect.objectContaining({ firstName: 'Иван' }),
     );
   });
 
-  it('создаёт EMAIL_SENT при успешной отправке', async () => {
-    await (service as any).handleSend({ campaignId: 'campaign-1', targetId: 'target-1' }, 0);
-
-    expect(prisma.campaignEvent.create).toHaveBeenCalledWith({
-      data: { campaignId: 'campaign-1', targetId: 'target-1', type: 'EMAIL_SENT' },
+  it('успех: dispatch SENT/ACCEPTED, EMAIL_SENT один раз, подписанные ссылки', async () => {
+    const transport = {
+      sendMail: jest.fn().mockResolvedValue({ messageId: 'm-1' }),
+    };
+    smtp.getTransportForCampaign.mockResolvedValue(transport);
+    mjml.renderWithData.mockResolvedValue({
+      html: '<p>{{landingPageUrl}} {{reportPhishingUrl}}</p></body>',
+      errors: [],
     });
+    await service.handleSend(
+      { campaignId: 'campaign-1', targetId: 'target-1' },
+      0,
+    );
+
+    expect(prisma.emailDispatch.update).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          state: 'SENT',
+          outcome: 'ACCEPTED',
+          messageId: 'm-1',
+        }),
+      }),
+    );
+    expect(prisma.campaignEvent.create).toHaveBeenCalledWith({
+      data: {
+        campaignId: 'campaign-1',
+        targetId: 'target-1',
+        type: 'EMAIL_SENT',
+      },
+    });
+    const html = transport.sendMail.mock.calls[0][0].html;
+    expect(html).toContain('token=signed-token');
+    expect(html).toContain('/t/pixel.gif?token=signed-token');
+    expect(html).toContain(
+      'https://app.example.com/lp/test-page?token=signed-token',
+    );
+    expect(transport.sendMail.mock.calls[0][0].subject).toBe('Тест Иван');
   });
 
-  it('пробрасывает ошибку SMTP дальше на промежуточной попытке — иначе pg-boss retryLimit никогда не сработает', async () => {
+  it('идемпотентность: уже SENT — не отправляет и не пишет EMAIL_SENT повторно', async () => {
+    prisma.emailDispatch.findUnique.mockResolvedValue({
+      id: 'dispatch-1',
+      state: 'SENT',
+      attemptCount: 1,
+    });
+    await service.handleSend(
+      { campaignId: 'campaign-1', targetId: 'target-1' },
+      0,
+    );
+    expect(smtp.getTransportForCampaign).not.toHaveBeenCalled();
+    expect(prisma.campaignEvent.create).not.toHaveBeenCalled();
+  });
+
+  it('не дублирует EMAIL_SENT, если событие уже есть', async () => {
+    prisma.campaignEvent.findFirst.mockResolvedValue({ id: 'evt-1' });
+    await service.handleSend(
+      { campaignId: 'campaign-1', targetId: 'target-1' },
+      0,
+    );
+    expect(prisma.campaignEvent.create).not.toHaveBeenCalled();
+  });
+
+  it('пауза: не отправляет, переставляет задачу без сжигания попытки', async () => {
+    const t = baseTarget();
+    (t.campaign as any).status = 'PAUSED';
+    prisma.campaignTarget.findUnique.mockResolvedValue(t);
+    await service.handleSend(
+      { campaignId: 'campaign-1', targetId: 'target-1' },
+      0,
+    );
+    expect(smtp.getTransportForCampaign).not.toHaveBeenCalled();
+    expect(queue.send).toHaveBeenCalledWith(
+      SEND_QUEUE,
+      expect.anything(),
+      expect.objectContaining({ startAfter: 60 }),
+    );
+    expect(prisma.emailDispatch.update).not.toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ state: 'SENDING' }),
+      }),
+    );
+  });
+
+  it('завершённая кампания: dispatch SKIPPED, письмо не уходит', async () => {
+    const t = baseTarget();
+    (t.campaign as any).status = 'FINISHED';
+    prisma.campaignTarget.findUnique.mockResolvedValue(t);
+    await service.handleSend(
+      { campaignId: 'campaign-1', targetId: 'target-1' },
+      0,
+    );
+    expect(smtp.getTransportForCampaign).not.toHaveBeenCalled();
+    expect(prisma.emailDispatch.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ state: 'SKIPPED' }),
+      }),
+    );
+  });
+
+  it('чёрный список перед SMTP: SKIPPED, письмо не уходит', async () => {
+    prisma.blocklistEntry.findUnique.mockResolvedValue({
+      id: 'b-1',
+      email: 'ivan@example.com',
+    });
+    await service.handleSend(
+      { campaignId: 'campaign-1', targetId: 'target-1' },
+      0,
+    );
+    expect(smtp.getTransportForCampaign).not.toHaveBeenCalled();
+    expect(prisma.emailDispatch.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          state: 'SKIPPED',
+          lastError: 'blocklist',
+        }),
+      }),
+    );
+  });
+
+  it('ошибка на промежуточной попытке: пробрасывается для pg-boss retry, dispatch QUEUED', async () => {
     smtp.getTransportForCampaign.mockResolvedValue({
       sendMail: jest.fn().mockRejectedValue(new Error('ECONNREFUSED')),
     });
-
-    // retryCount=1 из 3 (RETRY_LIMIT) — НЕ последняя попытка, failover ещё
-    // не должен включаться, ошибка просто пробрасывается для pg-boss retry.
     await expect(
-      (service as any).handleSend({ campaignId: 'campaign-1', targetId: 'target-1' }, 1),
+      service.handleSend({ campaignId: 'campaign-1', targetId: 'target-1' }, 1),
     ).rejects.toThrow('ECONNREFUSED');
     expect(prisma.campaignEvent.create).not.toHaveBeenCalled();
     expect(smtp.listIdsExcept).not.toHaveBeenCalled();
+    expect(prisma.emailDispatch.update).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ state: 'QUEUED' }),
+      }),
+    );
   });
 
-  describe('failover на другой SMTP (только на последней retry-попытке)', () => {
-    it('пробует резервный SMTP, если основной не ответил на последней попытке, и отправляет через него', async () => {
-      const failingTransport = { sendMail: jest.fn().mockRejectedValue(new Error('ECONNREFUSED')) };
-      const workingTransport = { sendMail: jest.fn().mockResolvedValue({}) };
+  describe('failover на другой SMTP (только на последней попытке)', () => {
+    it('пробует резервный SMTP на последней попытке и отправляет через него', async () => {
+      const failingTransport = {
+        sendMail: jest.fn().mockRejectedValue(new Error('ECONNREFUSED')),
+      };
+      const workingTransport = {
+        sendMail: jest.fn().mockResolvedValue({ messageId: 'm-2' }),
+      };
       smtp.getTransportForCampaign.mockImplementation((id: string) =>
         Promise.resolve(id === 'smtp-1' ? failingTransport : workingTransport),
       );
       smtp.listIdsExcept.mockResolvedValue(['smtp-2', 'smtp-3']);
-
-      // retryCount=2 из RETRY_LIMIT=3 (индекс с 0) — это последняя попытка.
-      await (service as any).handleSend({ campaignId: 'campaign-1', targetId: 'target-1' }, 2);
-
+      await service.handleSend(
+        { campaignId: 'campaign-1', targetId: 'target-1' },
+        RETRY_LIMIT - 1,
+      );
       expect(smtp.listIdsExcept).toHaveBeenCalledWith('smtp-1');
       expect(workingTransport.sendMail).toHaveBeenCalledTimes(1);
       expect(prisma.campaignEvent.create).toHaveBeenCalledWith({
-        data: { campaignId: 'campaign-1', targetId: 'target-1', type: 'EMAIL_SENT' },
+        data: {
+          campaignId: 'campaign-1',
+          targetId: 'target-1',
+          type: 'EMAIL_SENT',
+        },
       });
     });
 
-    it('пробрасывает исходную ошибку, если основной и все резервные SMTP не сработали', async () => {
-      const failingTransport = { sendMail: jest.fn().mockRejectedValue(new Error('primary down')) };
-      smtp.getTransportForCampaign.mockResolvedValue(failingTransport);
+    it('пробрасывает ошибку, если все SMTP не сработали; на последней попытке dispatch FAILED', async () => {
+      smtp.getTransportForCampaign.mockResolvedValue({
+        sendMail: jest.fn().mockRejectedValue(new Error('primary down')),
+      });
       smtp.listIdsExcept.mockResolvedValue(['smtp-2']);
-
+      prisma.emailDispatch.findUnique.mockResolvedValue({
+        id: 'dispatch-1',
+        state: 'QUEUED',
+        attemptCount: RETRY_LIMIT - 1,
+      });
       await expect(
-        (service as any).handleSend({ campaignId: 'campaign-1', targetId: 'target-1' }, 2),
+        service.handleSend(
+          { campaignId: 'campaign-1', targetId: 'target-1' },
+          RETRY_LIMIT - 1,
+        ),
       ).rejects.toThrow('primary down');
       expect(prisma.campaignEvent.create).not.toHaveBeenCalled();
+      expect(prisma.emailDispatch.update).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            state: 'FAILED',
+            outcome: 'NOT_ACCEPTED',
+          }),
+        }),
+      );
     });
 
     it('не трогает failover, если других SMTP-подключений нет', async () => {
@@ -165,25 +367,74 @@ describe('MailerQueueService — handleSend', () => {
         sendMail: jest.fn().mockRejectedValue(new Error('only smtp down')),
       });
       smtp.listIdsExcept.mockResolvedValue([]);
-
       await expect(
-        (service as any).handleSend({ campaignId: 'campaign-1', targetId: 'target-1' }, 2),
+        service.handleSend(
+          { campaignId: 'campaign-1', targetId: 'target-1' },
+          RETRY_LIMIT - 1,
+        ),
       ).rejects.toThrow('only smtp down');
     });
   });
 
   it('использует домен страницы для landingUrl, если он задан', async () => {
-    prisma.landingPage.findUnique.mockResolvedValue({ domain: { hostname: 'training.example.org' } });
-    const transport = { sendMail: jest.fn().mockResolvedValue({}) };
+    const t = baseTarget();
+    (t.campaign as any).page = {
+      slug: 'test-page',
+      domain: { hostname: 'training.example.org' },
+    };
+    prisma.campaignTarget.findUnique.mockResolvedValue(t);
+    const transport = {
+      sendMail: jest.fn().mockResolvedValue({ messageId: 'm-3' }),
+    };
     smtp.getTransportForCampaign.mockResolvedValue(transport);
     mjml.renderWithData.mockResolvedValue({
       html: '<p>{{landingPageUrl}}</p>',
       errors: [],
     });
-
-    await (service as any).handleSend({ campaignId: 'campaign-1', targetId: 'target-1' }, 0);
-
+    await service.handleSend(
+      { campaignId: 'campaign-1', targetId: 'target-1' },
+      0,
+    );
     const sentHtml = transport.sendMail.mock.calls[0][0].html;
-    expect(sentHtml).toContain('https://training.example.org/lp/test-page?token=tok-1');
+    expect(sentHtml).toContain(
+      'https://training.example.org/lp/test-page?token=signed-token',
+    );
+  });
+
+  describe('enqueueCampaign', () => {
+    it('создаёт dispatch, помечает заблокированных SKIPPED и ставит задачи с учётом rate limit', async () => {
+      prisma.campaign.findUnique.mockResolvedValue({
+        id: 'campaign-1',
+        sendRateLimit: 2, // 30 секунд между письмами
+        targets: [
+          { id: 't1', employee: { email: 'one@example.com' } },
+          { id: 't2', employee: { email: 'blocked@example.com' } },
+          { id: 't3', employee: { email: 'two@example.com' } },
+        ],
+      });
+      prisma.blocklistEntry.findMany.mockResolvedValue([
+        { email: 'blocked@example.com' },
+      ]);
+      prisma.emailDispatch.upsert
+        .mockResolvedValueOnce({ id: 'd1', state: 'PENDING' })
+        .mockResolvedValueOnce({ id: 'd2', state: 'PENDING' })
+        .mockResolvedValueOnce({ id: 'd3', state: 'PENDING' });
+
+      const result = await service.enqueueCampaign('campaign-1');
+      expect(result).toEqual({ enqueued: 2, skipped: 1 });
+      expect(queue.send).toHaveBeenCalledTimes(2);
+      expect(queue.send.mock.calls[0][2]).toEqual(
+        expect.objectContaining({ startAfter: 0, retryLimit: 3 }),
+      );
+      expect(queue.send.mock.calls[1][2]).toEqual(
+        expect.objectContaining({ startAfter: 30 }),
+      );
+      expect(prisma.emailDispatch.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: 'd2' },
+          data: expect.objectContaining({ state: 'SKIPPED' }),
+        }),
+      );
+    });
   });
 });

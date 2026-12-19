@@ -7,25 +7,34 @@ export class ReportsService {
 
   /** Общая статистика по всем кампаниям (для главной панели). */
   async overview() {
-    const [totalCampaigns, totalEmployees, totalGroups, eventCounts, firstCampaign, compromisedTargets] =
-      await Promise.all([
-        this.prisma.campaign.count(),
-        this.prisma.employee.count({ where: { isActive: true } }),
-        this.prisma.group.count(),
-        this.prisma.campaignEvent.groupBy({ by: ['type'], _count: true }),
-        // Первая когда-либо созданная кампания — честная нижняя граница для
-        // дефолтного диапазона дашборда (см. timeline()): не показываем
-        // пустой график из нулей за "текущий месяц", если все данные были
-        // раньше. Найдено как UX-проблема у донора: жёсткий недефолт.
-        this.prisma.campaign.findFirst({ orderBy: { createdAt: 'asc' }, select: { createdAt: true } }),
-        // "Скомпрометирован" = ввёл хотя бы одно значение формы на странице с
-        // включённым захватом — считаем ЦЕЛЬ один раз, не количество событий
-        // (сотрудник, подобравший 3 варианта пароля подряд, всё равно один
-        // человек, не три инцидента). distinct по targetId через группировку.
-        this.prisma.campaignTarget.count({
-          where: { events: { some: { credentials: { some: {} } } } },
-        }),
-      ]);
+    const [
+      totalCampaigns,
+      totalEmployees,
+      totalGroups,
+      eventCounts,
+      firstCampaign,
+      compromisedTargets,
+    ] = await Promise.all([
+      this.prisma.campaign.count(),
+      this.prisma.employee.count({ where: { isActive: true } }),
+      this.prisma.group.count(),
+      this.prisma.campaignEvent.groupBy({ by: ['type'], _count: true }),
+      // Первая когда-либо созданная кампания — честная нижняя граница для
+      // дефолтного диапазона дашборда (см. timeline()): не показываем
+      // пустой график из нулей за "текущий месяц", если все данные были
+      // раньше. Найдено как UX-проблема у донора: жёсткий недефолт.
+      this.prisma.campaign.findFirst({
+        orderBy: { createdAt: 'asc' },
+        select: { createdAt: true },
+      }),
+      // "Скомпрометирован" = ввёл хотя бы одно значение формы на странице с
+      // включённым захватом — считаем ЦЕЛЬ один раз, не количество событий
+      // (сотрудник, подобравший 3 варианта пароля подряд, всё равно один
+      // человек, не три инцидента). distinct по targetId через группировку.
+      this.prisma.campaignTarget.count({
+        where: { events: { some: { credentials: { some: {} } } } },
+      }),
+    ]);
     const byType: Record<string, number> = {};
     for (const row of eventCounts) byType[row.type] = row._count;
 
@@ -118,7 +127,16 @@ export class ReportsService {
         campaign: { select: { id: true, name: true, status: true } },
         events: {
           orderBy: { createdAt: 'asc' },
-          include: { credentials: { select: { id: true, fieldName: true, valueHash: true, createdAt: true } } },
+          include: {
+            credentials: {
+              select: {
+                id: true,
+                fieldName: true,
+                valueHash: true,
+                createdAt: true,
+              },
+            },
+          },
         },
       },
       orderBy: { createdAt: 'desc' },
@@ -133,7 +151,13 @@ export class ReportsService {
         if (!byType.has(ev.type)) byType.set(ev.type, ev);
       }
 
-      const ALL_TYPES = ['EMAIL_SENT', 'EMAIL_OPENED', 'LINK_CLICKED', 'FORM_SUBMITTED', 'REPORTED_PHISHING'];
+      const ALL_TYPES = [
+        'EMAIL_SENT',
+        'EMAIL_OPENED',
+        'LINK_CLICKED',
+        'FORM_SUBMITTED',
+        'REPORTED_PHISHING',
+      ];
       const actions = ALL_TYPES.map((type) => {
         const ev = byType.get(type);
         return {
@@ -154,7 +178,12 @@ export class ReportsService {
       // login и password это две разные credentials одного события).
       const uniqueCredentials = new Map<
         string,
-        { fieldName: string; valueHash: string; firstSeenAt: Date; credentialId: string }
+        {
+          fieldName: string;
+          valueHash: string;
+          firstSeenAt: Date;
+          credentialId: string;
+        }
       >();
       for (const ev of target.events) {
         for (const cred of ev.credentials) {
@@ -245,7 +274,9 @@ export class ReportsService {
         orderBy: { createdAt: 'asc' },
         select: { createdAt: true },
       });
-      since = firstCampaign?.createdAt ?? new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+      since =
+        firstCampaign?.createdAt ??
+        new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
     }
     const events = await this.prisma.campaignEvent.findMany({
       where: { createdAt: { gte: since } },
@@ -293,7 +324,13 @@ export class ReportsService {
       orderBy: { createdAt: 'desc' },
     });
     return campaigns.map((c) => {
-      const counts = { sent: 0, opened: 0, clicked: 0, submitted: 0, reportedPhishing: 0 };
+      const counts = {
+        sent: 0,
+        opened: 0,
+        clicked: 0,
+        submitted: 0,
+        reportedPhishing: 0,
+      };
       for (const ev of c.events) {
         if (ev.type === 'EMAIL_SENT') counts.sent++;
         if (ev.type === 'EMAIL_OPENED') counts.opened++;

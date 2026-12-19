@@ -1,10 +1,23 @@
-import { Body, Controller, Get, Param, Patch, Post } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  Param,
+  Patch,
+  Post,
+  Query,
+  Req,
+} from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
-import { Roles } from '../auth/roles.decorator';
+import type { Request } from 'express';
+import { Permissions } from '../auth/permissions.decorator';
+import type { Principal } from '../auth/permissions';
 import { CampaignsService } from './campaigns.service';
 import {
   BulkTargetsDto,
   CreateCampaignDto,
+  CreateFollowUpDto,
   ScheduleCampaignDto,
   UpdateCampaignDto,
 } from './dto/campaign.dto';
@@ -15,66 +28,147 @@ import {
 export class CampaignsController {
   constructor(private readonly campaigns: CampaignsService) {}
 
+  @Permissions('campaigns:read')
   @Get()
   list() {
     return this.campaigns.list();
   }
 
+  @Permissions('campaigns:read')
   @Get(':id')
   get(@Param('id') id: string) {
     return this.campaigns.get(id);
   }
 
+  @Permissions('campaigns:read')
   @Get(':id/stats')
   stats(@Param('id') id: string) {
     return this.campaigns.stats(id);
   }
 
-  @Roles('ADMIN', 'EDITOR')
+  @Permissions('campaigns:read')
+  @Get(':id/funnel')
+  funnel(@Param('id') id: string) {
+    return this.campaigns.stats(id);
+  }
+
+  @Permissions('campaigns:read')
+  @Get(':id/dispatches')
+  dispatches(
+    @Param('id') id: string,
+    @Query('state') state?: string,
+    @Query('page') page?: string,
+    @Query('pageSize') pageSize?: string,
+  ) {
+    return this.campaigns.listDispatches(
+      id,
+      state,
+      Number(page) || 1,
+      Number(pageSize) || 50,
+    );
+  }
+
+  @Permissions('campaigns:manage')
   @Post()
   create(@Body() dto: CreateCampaignDto) {
     return this.campaigns.create(dto);
   }
 
-  @Roles('ADMIN', 'EDITOR')
+  @Permissions('campaigns:manage')
   @Patch(':id')
   update(@Param('id') id: string, @Body() dto: UpdateCampaignDto) {
     return this.campaigns.update(id, dto);
   }
 
-  @Roles('ADMIN', 'EDITOR')
+  @Permissions('campaigns:manage')
+  @Delete(':id')
+  remove(@Param('id') id: string, @Req() req: Request & { user: Principal }) {
+    return this.campaigns.softDelete(id, req.user.id, req.ip);
+  }
+
+  @Permissions('campaigns:manage')
   @Post(':id/targets')
   addTargets(@Param('id') id: string, @Body() dto: BulkTargetsDto) {
     return this.campaigns.addTargets(id, dto);
   }
 
-  @Roles('ADMIN', 'EDITOR')
+  @Permissions('campaigns:manage')
   @Post(':id/schedule')
-  schedule(@Param('id') id: string, @Body() dto: ScheduleCampaignDto) {
-    return this.campaigns.schedule(id, new Date(dto.scheduledAt));
+  schedule(
+    @Param('id') id: string,
+    @Body() dto: ScheduleCampaignDto,
+    @Req() req: Request & { user: Principal },
+  ) {
+    return this.campaigns.schedule(
+      id,
+      new Date(dto.scheduledAt),
+      req.user.id,
+      req.ip,
+    );
   }
 
-  @Roles('ADMIN', 'EDITOR')
+  @Permissions('campaigns:manage')
   @Post(':id/start')
-  start(@Param('id') id: string) {
-    return this.campaigns.start(id);
+  start(@Param('id') id: string, @Req() req: Request & { user: Principal }) {
+    return this.campaigns.start(id, req.user.id, req.ip);
   }
 
-  @Roles('ADMIN', 'EDITOR')
+  @Permissions('campaigns:manage')
   @Post(':id/pause')
-  pause(@Param('id') id: string) {
-    return this.campaigns.pause(id);
+  pause(@Param('id') id: string, @Req() req: Request & { user: Principal }) {
+    return this.campaigns.pause(id, req.user.id, req.ip);
   }
 
-  @Roles('ADMIN', 'EDITOR')
+  @Permissions('campaigns:manage')
   @Post(':id/resume')
-  resume(@Param('id') id: string) {
-    return this.campaigns.resume(id);
+  resume(@Param('id') id: string, @Req() req: Request & { user: Principal }) {
+    return this.campaigns.resume(id, req.user.id, req.ip);
   }
 
-  @Roles('ADMIN', 'EDITOR')
+  @Permissions('campaigns:manage')
   @Post(':id/finish')
-  finish(@Param('id') id: string) {
-    return this.campaigns.finish(id);
+  finish(@Param('id') id: string, @Req() req: Request & { user: Principal }) {
+    return this.campaigns.finish(id, req.user.id, req.ip);
+  }
+
+  @Permissions('campaigns:manage')
+  @Post(':id/archive')
+  archive(@Param('id') id: string, @Req() req: Request & { user: Principal }) {
+    return this.campaigns.archive(id, req.user.id, req.ip);
+  }
+
+  @Permissions('delivery:manage')
+  @Post(':id/dispatches/:dispatchId/retry')
+  retryDispatch(
+    @Param('id') id: string,
+    @Param('dispatchId') dispatchId: string,
+    @Req() req: Request & { user: Principal },
+  ) {
+    return this.campaigns.retryDispatch(id, dispatchId, req.user.id, req.ip);
+  }
+
+  @Permissions('campaigns:manage')
+  @Post(':id/follow-up')
+  createFollowUp(
+    @Param('id') id: string,
+    @Body() dto: CreateFollowUpDto,
+    @Req() req: Request & { user: Principal },
+  ) {
+    return this.campaigns.createFollowUp(id, dto, req.user.id, req.ip);
+  }
+
+  @Permissions('campaigns:read')
+  @Get(':id/follow-ups')
+  listFollowUps(@Param('id') id: string) {
+    return this.campaigns.listFollowUps(id);
+  }
+
+  @Permissions('campaigns:manage')
+  @Delete('follow-ups/:ruleId')
+  cancelFollowUp(
+    @Param('ruleId') ruleId: string,
+    @Req() req: Request & { user: Principal },
+  ) {
+    return this.campaigns.cancelFollowUp(ruleId, req.user.id, req.ip);
   }
 }

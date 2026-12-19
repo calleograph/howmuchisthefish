@@ -2,62 +2,77 @@ import { NestFactory } from '@nestjs/core';
 import { ValidationPipe } from '@nestjs/common';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import type { NestExpressApplication } from '@nestjs/platform-express';
+import type { Request, Response, NextFunction } from 'express';
 import helmet from 'helmet';
 import { Logger } from 'nestjs-pino';
 import { AppModule } from './app.module';
 
 async function bootstrap() {
-  const app = await NestFactory.create<NestExpressApplication>(AppModule, { bufferLogs: true });
+  const app = await NestFactory.create<NestExpressApplication>(AppModule, {
+    bufferLogs: true,
+  });
   app.useLogger(app.get(Logger));
+  // За reverse-proxy (Caddy/nginx) доверяем первому хопу для req.ip.
+  app.set('trust proxy', 1);
 
-  app.use(helmet());
-  // Дефолт Express (100kb) слишком мал для htmlSource учебной страницы —
-  // клонированные граббером реальные сайты (не синтетические тестовые
-  // страницы) легко превышают его, запрос падает с 413 без объяснения в
-  // интерфейсе. 10 МБ с запасом покрывает даже крупные одностраничные
-  // сайты; дальнейший рост (видео/десятки МБ разметки) уже не является
-  // учебной фишинговой страницей, упирать лимит в них незачем.
-  //
-  // app.use(express.json({limit})) НЕ сработал (живой тест на стенде —
-  // всё равно 413): NestJS с Express-адаптером регистрирует собственный
-  // body-parser раньше любого app.use(), добавленного вручную, так что
-  // он успевает отклонить тело первым. useBodyParser() — официальный,
-  // документированный способ переопределить именно встроенный парсер
-  // (docs.nestjs.com/faq/raw-body), а не добавить ещё один поверх.
+  app.use(
+    helmet({
+      // CSP для SPA задаётся на уровне reverse-proxy/страницы; helmet не должен
+      // ломать Swagger UI и встраиваемые sandbox-страницы.
+      contentSecurityPolicy: false,
+      crossOriginEmbedderPolicy: false,
+    }),
+  );
   app.useBodyParser('json', { limit: '10mb' });
+
   app.useGlobalPipes(
     new ValidationPipe({
-      whitelist: true, // отбрасывает поля, не описанные в DTO — защита от лишних полей в теле запроса
+      whitelist: true,
       forbidNonWhitelisted: true,
       transform: true,
     }),
   );
-  // По умолчанию CORS открыт для любого origin — сервис должен пускать сразу
-  // после установки, с какого бы адреса к нему ни обращались (IP в локальной
-  // сети, домен, несколько адресов одновременно), без ошибок на первом
-  // входе из-за несовпадения origin. CORS_ALLOWED_ORIGINS — осознанный шаг
-  // ужесточения (список через запятую), который администратор включает
-  // позже, когда адреса доступа уже известны и стабильны (см. CONFIGURATION.md).
+
+  // Публичный трекинг (/t/*) вызывается со страниц /lp/* в opaque origin (CSP
+  // sandbox) и с кастомных доменов — поэтому только для /t/* разрешён CORS `*`
+  // (токены подписанные, cookies не используются). Остальной API — same-origin
+  // либо явный список CORS_ALLOWED_ORIGINS (ADR-0002/0004).
+  const express = app.getHttpAdapter().getInstance();
+  express.use('/t', (req: Request, res: Response, next: NextFunction) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+    if (req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
+    next();
+  });
+
   const allowedOrigins = (process.env.CORS_ALLOWED_ORIGINS ?? '')
     .split(',')
     .map((o) => o.trim())
     .filter(Boolean);
-  app.enableCors({
-    origin: allowedOrigins.length > 0 ? allowedOrigins : true,
-    credentials: true,
-  });
+  if (allowedOrigins.length > 0) {
+    app.enableCors({ origin: allowedOrigins, credentials: true });
+  }
 
-  // Префикс api/ для всего REST API администратора — отделяет его от публичных
-  // встраиваемых в письма роутов (/lp/{slug}, /t/*) и от /health, которым префикс
-  // только мешал бы (короткие URL в письмах, Docker healthcheck без него).
+  // /internal/tls-ask — для Caddy on-demand TLS (вне /api); /t, /lp, /q — публичные страницы.
   app.setGlobalPrefix('api', {
-    exclude: ['health', 'lp/(.*)', 't/(.*)'],
+    exclude: [
+      'health',
+      'metrics',
+      'lp/*path',
+      't/*path',
+      'q/*path',
+      'internal/*path',
+    ],
   });
 
   const config = new DocumentBuilder()
     .setTitle('HowMuchIsTheFish API')
-    .setDescription('REST API для управления учебными фишинговыми кампаниями')
-    .setVersion('0.4.0')
+    .setDescription('REST API платформы учебных фишинговых кампаний')
+    .setVersion(process.env.APP_VERSION ?? '1.0.0')
     .addBearerAuth()
     .build();
   const document = SwaggerModule.createDocument(app, config);

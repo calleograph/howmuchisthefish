@@ -2,7 +2,8 @@ import { rewriteFormsForCapture } from './form-rewriter';
 
 describe('rewriteFormsForCapture', () => {
   it('убирает action и method, оставляет остальные атрибуты', () => {
-    const input = '<form id="login" action="https://evil.example/login" method="GET" class="x">';
+    const input =
+      '<form id="login" action="https://evil.example/login" method="GET" class="x">';
     const result = rewriteFormsForCapture(input);
     expect(result).not.toContain('evil.example');
     expect(result).not.toContain('method="GET"');
@@ -13,7 +14,8 @@ describe('rewriteFormsForCapture', () => {
   });
 
   it('работает с несколькими формами на странице', () => {
-    const input = '<form action="/a">...</form><form action="/b" method="post">...</form>';
+    const input =
+      '<form action="/a">...</form><form action="/b" method="post">...</form>';
     const result = rewriteFormsForCapture(input);
     expect(result).not.toContain('action="/a"');
     expect(result).not.toContain('action="/b"');

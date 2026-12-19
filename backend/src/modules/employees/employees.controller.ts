@@ -17,7 +17,7 @@ import {
 import { FileInterceptor } from '@nestjs/platform-express';
 import { ApiBearerAuth, ApiConsumes, ApiTags } from '@nestjs/swagger';
 import type { Response } from 'express';
-import { Roles } from '../auth/roles.decorator';
+import { Permissions } from '../auth/permissions.decorator';
 import { EmployeesService } from './employees.service';
 import { CsvImportService } from './csv-import.service';
 import { CreateEmployeeDto } from './dto/create-employee.dto';
@@ -36,6 +36,7 @@ export class EmployeesController {
   ) {}
 
   @Get()
+  @Permissions('employees:read')
   list(
     @Query('search') search?: string,
     @Query('groupId') groupId?: string,
@@ -59,22 +60,24 @@ export class EmployeesController {
   }
 
   @Get(':id')
+  @Permissions('employees:read')
   get(@Param('id') id: string) {
     return this.employees.get(id);
   }
 
   @Get(':id/history')
+  @Permissions('employees:read')
   history(@Param('id') id: string) {
     return this.employees.history(id);
   }
 
-  @Roles('ADMIN', 'EDITOR')
+  @Permissions('employees:manage')
   @Post()
   create(@Body() dto: CreateEmployeeDto, @Request() req: any) {
     return this.employees.create(dto, req.user?.id ?? null);
   }
 
-  @Roles('ADMIN', 'EDITOR')
+  @Permissions('employees:manage')
   @Patch(':id')
   update(
     @Param('id') id: string,
@@ -84,33 +87,37 @@ export class EmployeesController {
     return this.employees.update(id, dto, req.user?.id ?? null);
   }
 
-  @Roles('ADMIN', 'EDITOR')
+  @Permissions('employees:manage')
   @Post('bulk/assign-group')
   bulkAssignGroup(@Body() dto: BulkAssignGroupDto) {
     return this.employees.bulkAssignGroup(dto.employeeIds, dto.groupId);
   }
 
-  @Roles('ADMIN', 'EDITOR')
+  @Permissions('employees:manage')
   @Post('bulk/deactivate')
   bulkDeactivate(@Body() dto: BulkEmployeeIdsDto, @Request() req: any) {
     return this.employees.bulkDeactivate(dto.employeeIds, req.user?.id ?? null);
   }
 
-  @Roles('ADMIN', 'EDITOR')
+  @Permissions('employees:manage')
   @Post('bulk/update-fields')
   bulkUpdateFields(@Body() dto: BulkUpdateFieldsDto, @Request() req: any) {
     const { employeeIds, ...fields } = dto;
-    return this.employees.bulkUpdateFields(employeeIds, fields, req.user?.id ?? null);
+    return this.employees.bulkUpdateFields(
+      employeeIds,
+      fields,
+      req.user?.id ?? null,
+    );
   }
 
   // Объявлен ПОСЛЕ bulk/* — иначе POST /employees/bulk/deactivate матчится как :id=bulk.
-  @Roles('ADMIN', 'EDITOR')
+  @Permissions('employees:manage')
   @Post(':id/deactivate')
   deactivate(@Param('id') id: string, @Request() req: any) {
     return this.employees.deactivate(id, req.user?.id ?? null);
   }
 
-  @Roles('ADMIN', 'EDITOR')
+  @Permissions('employees:manage')
   @ApiConsumes('multipart/form-data')
   @UseInterceptors(
     FileInterceptor('file', {

@@ -33,15 +33,21 @@ export class EmployeesService {
       switch (def.type) {
         case 'STRING':
           if (typeof value !== 'string')
-            throw new BadRequestException(`Поле ${def.label} должно быть строкой`);
+            throw new BadRequestException(
+              `Поле ${def.label} должно быть строкой`,
+            );
           break;
         case 'NUMBER':
           if (typeof value !== 'number')
-            throw new BadRequestException(`Поле ${def.label} должно быть числом`);
+            throw new BadRequestException(
+              `Поле ${def.label} должно быть числом`,
+            );
           break;
         case 'BOOLEAN':
           if (typeof value !== 'boolean')
-            throw new BadRequestException(`Поле ${def.label} должно быть true/false`);
+            throw new BadRequestException(
+              `Поле ${def.label} должно быть true/false`,
+            );
           break;
         case 'ENUM': {
           const options = (def.options as string[] | null) ?? [];
@@ -105,7 +111,10 @@ export class EmployeesService {
     if (dto.customFields) await this.validateCustomFields(dto.customFields);
 
     const employee = await this.prisma.employee.create({
-      data: { ...dto, customFields: dto.customFields as Prisma.InputJsonValue | undefined },
+      data: {
+        ...dto,
+        customFields: dto.customFields as Prisma.InputJsonValue | undefined,
+      },
     });
     await this.prisma.employeeHistory.create({
       data: {
@@ -123,7 +132,10 @@ export class EmployeesService {
     if (dto.customFields) await this.validateCustomFields(dto.customFields);
     const employee = await this.prisma.employee.update({
       where: { id },
-      data: { ...dto, customFields: dto.customFields as Prisma.InputJsonValue | undefined },
+      data: {
+        ...dto,
+        customFields: dto.customFields as Prisma.InputJsonValue | undefined,
+      },
     });
     await this.prisma.employeeHistory.create({
       data: {
@@ -199,10 +211,15 @@ export class EmployeesService {
   // (mailer-queue.service.ts) — тот же тип данных, та же проблема.
   async bulkUpdateFields(
     employeeIds: string[],
-    fields: { department?: string; position?: string; customFields?: Record<string, unknown> },
+    fields: {
+      department?: string;
+      position?: string;
+      customFields?: Record<string, unknown>;
+    },
     actorUserId: string | null,
   ) {
-    if (fields.customFields) await this.validateCustomFields(fields.customFields);
+    if (fields.customFields)
+      await this.validateCustomFields(fields.customFields);
     const data: Prisma.EmployeeUpdateManyMutationInput = {};
     if (fields.department !== undefined) data.department = fields.department;
     if (fields.position !== undefined) data.position = fields.position;
@@ -211,7 +228,10 @@ export class EmployeesService {
     }
 
     await this.prisma.$transaction([
-      this.prisma.employee.updateMany({ where: { id: { in: employeeIds } }, data }),
+      this.prisma.employee.updateMany({
+        where: { id: { in: employeeIds } },
+        data,
+      }),
       this.prisma.employeeHistory.createMany({
         data: employeeIds.map((employeeId) => ({
           employeeId,

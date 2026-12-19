@@ -1,3 +1,4 @@
+import { Permissions } from '../auth/permissions.decorator';
 import { Controller, Get, Header, Param, Query, Res } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import type { Response } from 'express';
@@ -5,6 +6,7 @@ import { ReportsService } from './reports.service';
 
 @ApiTags('reports')
 @ApiBearerAuth()
+@Permissions('analytics:read')
 @Controller('reports')
 export class ReportsController {
   constructor(private readonly reports: ReportsService) {}
@@ -45,6 +47,7 @@ export class ReportsController {
   }
 
   @Get('campaigns/:id/export.csv')
+  @Permissions('reports:export')
   @Header('Content-Type', 'text/csv; charset=utf-8')
   async exportCampaign(@Param('id') id: string, @Res() res: Response) {
     const csv = await this.reports.exportCampaignEventsCsv(id);
@@ -56,6 +59,7 @@ export class ReportsController {
   }
 
   @Get('campaigns/:id/export-users.csv')
+  @Permissions('reports:export')
   @Header('Content-Type', 'text/csv; charset=utf-8')
   async exportCampaignUsers(@Param('id') id: string, @Res() res: Response) {
     const csv = await this.reports.exportCampaignUsersCsv(id);

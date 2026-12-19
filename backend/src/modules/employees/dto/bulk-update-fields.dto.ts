@@ -1,5 +1,13 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { ArrayNotEmpty, IsArray, IsObject, IsOptional, IsString, IsUUID, MaxLength } from 'class-validator';
+import {
+  ArrayNotEmpty,
+  IsArray,
+  IsObject,
+  IsOptional,
+  IsString,
+  IsUUID,
+  MaxLength,
+} from 'class-validator';
 
 export class BulkUpdateFieldsDto {
   @ApiProperty({ type: [String] })
@@ -20,7 +28,9 @@ export class BulkUpdateFieldsDto {
   @MaxLength(200)
   position?: string;
 
-  @ApiPropertyOptional({ description: 'Ключи — из CustomFieldDef, см. GET /custom-fields' })
+  @ApiPropertyOptional({
+    description: 'Ключи — из CustomFieldDef, см. GET /custom-fields',
+  })
   @IsOptional()
   @IsObject()
   customFields?: Record<string, unknown>;

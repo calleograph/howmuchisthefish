@@ -7,11 +7,13 @@ export class CreateReportDto {
   @IsString()
   type!: string;
 
-  @ApiProperty({ enum: ['csv', 'xlsx'] })
-  @IsEnum(['csv', 'xlsx'] as const)
-  format!: 'csv' | 'xlsx';
+  @ApiProperty({ enum: ['csv', 'xlsx', 'pdf'] })
+  @IsEnum(['csv', 'xlsx', 'pdf'] as const)
+  format!: 'csv' | 'xlsx' | 'pdf';
 
-  @ApiPropertyOptional({ description: 'Раздел-специфичные параметры, напр. { since: ISO-дата }' })
+  @ApiPropertyOptional({
+    description: 'Раздел-специфичные параметры, напр. { since: ISO-дата }',
+  })
   @IsOptional()
   @IsObject()
   filters?: Record<string, unknown>;

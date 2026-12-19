@@ -1,6 +1,7 @@
-import { Controller, Get, Param, Request } from '@nestjs/common';
+import { Controller, Get, Header, Param, Request } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
-import { Roles } from '../auth/roles.decorator';
+import { Permissions } from '../auth/permissions.decorator';
+import type { Principal } from '../auth/permissions';
 import { EventsService } from './events.service';
 
 @ApiTags('events')
@@ -9,25 +10,27 @@ import { EventsService } from './events.service';
 export class EventsController {
   constructor(private readonly events: EventsService) {}
 
+  @Permissions('campaigns:read')
   @Get()
   list(@Param('campaignId') campaignId: string) {
     return this.events.listForCampaign(campaignId);
   }
 
-  // Расшифровка конкретного перехваченного значения — явное действие,
-  // не возвращается вместе со списком событий/статистикой. Адресуется по
-  // ID самой записи CapturedCredential (не eventId — одна отправка формы
-  // обычно содержит несколько полей, у события может быть несколько
-  // credentials, нужно однозначно указать, какое именно расшифровать).
-  // ADMIN-only + обязательный audit-log на каждый факт расшифровки (кто,
-  // когда, какая запись) — см. docs/SECURITY.md.
-  @Roles('ADMIN')
+  // Расшифровка конкретного перехваченного значения — отдельное право
+  // secrets:reveal (только ADMIN) + запись в audit_logs на каждую попытку.
+  @Permissions('secrets:reveal')
+  @Header('Cache-Control', 'no-store')
   @Get('credentials/:credentialId')
   reveal(
     @Param('campaignId') campaignId: string,
     @Param('credentialId') credentialId: string,
-    @Request() req: any,
+    @Request() req: { user: Principal; ip?: string },
   ) {
-    return this.events.revealCredential(campaignId, credentialId, req.user?.id ?? null, req.ip);
+    return this.events.revealCredential(
+      campaignId,
+      credentialId,
+      req.user,
+      req.ip,
+    );
   }
 }

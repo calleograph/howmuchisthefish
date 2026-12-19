@@ -42,14 +42,17 @@ export class CreatePageDto {
   @IsBoolean()
   capturesCredentials?: boolean;
 
-  @ApiPropertyOptional({ description: 'Исходный URL, если страница получена граббером' })
+  @ApiPropertyOptional({
+    description: 'Исходный URL, если страница получена граббером',
+  })
   @IsOptional()
   @IsString()
   @MaxLength(2000)
   sourceUrl?: string;
 
   @ApiPropertyOptional({
-    description: 'ID верифицированного домена для публикации вместо PUBLIC_BASE_URL',
+    description:
+      'ID верифицированного домена для публикации вместо PUBLIC_BASE_URL',
   })
   @IsOptional()
   @IsString()
@@ -87,7 +90,8 @@ export class UpdatePageDto {
   capturesCredentials?: boolean;
 
   @ApiPropertyOptional({
-    description: 'ID верифицированного домена для публикации вместо PUBLIC_BASE_URL, null — вернуться на общий домен',
+    description:
+      'ID верифицированного домена для публикации вместо PUBLIC_BASE_URL, null — вернуться на общий домен',
   })
   @IsOptional()
   @IsString()
@@ -95,7 +99,10 @@ export class UpdatePageDto {
 }
 
 export class CloneUrlDto {
-  @ApiProperty({ description: 'URL страницы для клонирования (headless-рендер через screenshot-service)' })
+  @ApiProperty({
+    description:
+      'URL страницы для клонирования (headless-рендер через screenshot-service)',
+  })
   @IsUrl({ protocols: ['http', 'https'], require_protocol: true })
   @MaxLength(2000)
   url!: string;

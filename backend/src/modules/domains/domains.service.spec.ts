@@ -63,15 +63,23 @@ describe('DomainsService', () => {
 
     it('помечает VERIFIED, когда TXT-запись точно совпадает', async () => {
       prisma.domain.findUnique.mockResolvedValue(domain);
-      (resolveTxt as jest.Mock).mockResolvedValue([['howmuchisthefish-verify=secret-token']]);
-      prisma.domain.update.mockResolvedValue({ ...domain, verificationStatus: 'VERIFIED' });
+      (resolveTxt as jest.Mock).mockResolvedValue([
+        ['howmuchisthefish-verify=secret-token'],
+      ]);
+      prisma.domain.update.mockResolvedValue({
+        ...domain,
+        verificationStatus: 'VERIFIED',
+      });
 
       const result = await service.verify('d1');
 
       expect(result.verificationStatus).toBe('VERIFIED');
       expect(prisma.domain.update).toHaveBeenCalledWith({
         where: { id: 'd1' },
-        data: expect.objectContaining({ verificationStatus: 'VERIFIED', lastCheckError: null }),
+        data: expect.objectContaining({
+          verificationStatus: 'VERIFIED',
+          lastCheckError: null,
+        }),
       });
     });
 
@@ -79,8 +87,13 @@ describe('DomainsService', () => {
       prisma.domain.findUnique.mockResolvedValue(domain);
       // Реальный DNS может вернуть длинную TXT-строку разбитой на части —
       // join('') должен их склеить перед сравнением.
-      (resolveTxt as jest.Mock).mockResolvedValue([['howmuchisthefish-verify=', 'secret-token']]);
-      prisma.domain.update.mockResolvedValue({ ...domain, verificationStatus: 'VERIFIED' });
+      (resolveTxt as jest.Mock).mockResolvedValue([
+        ['howmuchisthefish-verify=', 'secret-token'],
+      ]);
+      prisma.domain.update.mockResolvedValue({
+        ...domain,
+        verificationStatus: 'VERIFIED',
+      });
 
       const result = await service.verify('d1');
       expect(result.verificationStatus).toBe('VERIFIED');
@@ -88,8 +101,13 @@ describe('DomainsService', () => {
 
     it('не выдаёт VERIFIED, если токен не совпадает (чужой/устаревший домен)', async () => {
       prisma.domain.findUnique.mockResolvedValue(domain);
-      (resolveTxt as jest.Mock).mockResolvedValue([['howmuchisthefish-verify=wrong-token']]);
-      prisma.domain.update.mockResolvedValue({ ...domain, verificationStatus: 'FAILED' });
+      (resolveTxt as jest.Mock).mockResolvedValue([
+        ['howmuchisthefish-verify=wrong-token'],
+      ]);
+      prisma.domain.update.mockResolvedValue({
+        ...domain,
+        verificationStatus: 'FAILED',
+      });
 
       const result = await service.verify('d1');
 
@@ -108,7 +126,10 @@ describe('DomainsService', () => {
       const err: any = new Error('not found');
       err.code = 'ENOTFOUND';
       (resolveTxt as jest.Mock).mockRejectedValue(err);
-      prisma.domain.update.mockResolvedValue({ ...domain, verificationStatus: 'FAILED' });
+      prisma.domain.update.mockResolvedValue({
+        ...domain,
+        verificationStatus: 'FAILED',
+      });
 
       const result = await service.verify('d1');
 
@@ -118,34 +139,51 @@ describe('DomainsService', () => {
 
   describe('isAllowedForTls()', () => {
     it('разрешает TLS только для VERIFIED-доменов (Caddy ask-эндпоинт)', async () => {
-      prisma.domain.findUnique.mockResolvedValue({ verificationStatus: 'VERIFIED' });
-      await expect(service.isAllowedForTls('training.example.com')).resolves.toBe(true);
+      prisma.domain.findUnique.mockResolvedValue({
+        verificationStatus: 'VERIFIED',
+      });
+      await expect(
+        service.isAllowedForTls('training.example.com'),
+      ).resolves.toBe(true);
     });
 
     it('отказывает для PENDING — не должно быть возможности обойти верификацию выпуском сертификата', async () => {
-      prisma.domain.findUnique.mockResolvedValue({ verificationStatus: 'PENDING' });
-      await expect(service.isAllowedForTls('training.example.com')).resolves.toBe(false);
+      prisma.domain.findUnique.mockResolvedValue({
+        verificationStatus: 'PENDING',
+      });
+      await expect(
+        service.isAllowedForTls('training.example.com'),
+      ).resolves.toBe(false);
     });
 
     it('отказывает для неизвестного домена', async () => {
       prisma.domain.findUnique.mockResolvedValue(null);
-      await expect(service.isAllowedForTls('unknown.example.com')).resolves.toBe(false);
+      await expect(
+        service.isAllowedForTls('unknown.example.com'),
+      ).resolves.toBe(false);
     });
   });
 
   describe('create()', () => {
     it('приводит hostname к нижнему регистру', async () => {
       prisma.domain.findUnique.mockResolvedValue(null);
-      prisma.domain.create.mockResolvedValue({ id: 'd1', hostname: 'example.com' });
+      prisma.domain.create.mockResolvedValue({
+        id: 'd1',
+        hostname: 'example.com',
+      });
 
       await service.create({ hostname: 'Example.COM' });
 
-      expect(prisma.domain.create).toHaveBeenCalledWith({ data: { hostname: 'example.com' } });
+      expect(prisma.domain.create).toHaveBeenCalledWith({
+        data: { hostname: 'example.com' },
+      });
     });
 
     it('отклоняет дубликат домена', async () => {
       prisma.domain.findUnique.mockResolvedValue({ id: 'existing' });
-      await expect(service.create({ hostname: 'example.com' })).rejects.toThrow(ConflictException);
+      await expect(service.create({ hostname: 'example.com' })).rejects.toThrow(
+        ConflictException,
+      );
     });
   });
 

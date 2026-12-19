@@ -1,26 +1,37 @@
 import { ApiProperty } from '@nestjs/swagger';
-import { ArrayMaxSize, IsArray, IsIn, IsString, IsUUID, MaxLength, ValidateNested } from 'class-validator';
+import {
+  ArrayMaxSize,
+  IsArray,
+  IsIn,
+  IsNotEmpty,
+  IsOptional,
+  IsString,
+  MaxLength,
+  ValidateNested,
+} from 'class-validator';
 import { Type } from 'class-transformer';
 
 /**
- * ВАЖНО: это DTO намеренно не имеет полей для содержимого формы — используется
- * обычным (безопасным) путём /t/event. Любое поле, которое клиентский JS
- * попытался бы добавить (например пароль), будет отброшено
- * ValidationPipe({ whitelist: true, forbidNonWhitelisted: true }) в main.ts —
- * второй уровень защиты поверх того, что безопасный скрипт (safe-form-injector.ts
- * buildSafeFormScript) вообще не читает значения полей. Для страниц с явно
- * включённым LandingPage.capturesCredentials используется ОТДЕЛЬНЫЙ путь
- * /t/credential с CredentialSubmitDto ниже — не этот DTO.
+ * DTO события трекинга: только подписанный токен + тип + одноразовый nonce.
+ * Полей содержимого формы здесь нет — ValidationPipe с forbidNonWhitelisted
+ * отклонит лишние поля (второй уровень защиты поверх safe-скрипта).
  */
 export class TrackEventDto {
-  @ApiProperty({
-    description: 'trackingToken цели кампании (CampaignTarget.trackingToken)',
-  })
+  @ApiProperty({ description: 'Подписанный трекинг-токен вида t1.<raw>.<sig>' })
   @IsString()
-  @IsUUID()
+  @IsNotEmpty()
+  @MaxLength(300)
   token!: string;
 
-  @ApiProperty({ enum: ['link_clicked', 'form_submitted', 'reported_phishing'] })
+  @ApiProperty({ description: 'Одноразовый nonce, встроенный в страницу' })
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(2048)
+  nonce!: string;
+
+  @ApiProperty({
+    enum: ['link_clicked', 'form_submitted', 'reported_phishing'],
+  })
   @IsIn(['link_clicked', 'form_submitted', 'reported_phishing'])
   type!: 'link_clicked' | 'form_submitted' | 'reported_phishing';
 }
@@ -40,14 +51,20 @@ export class CredentialFieldDto {
 /**
  * Используется ТОЛЬКО эндпоинтом /t/credential (buildCapturingFormScript) —
  * страница с явно включённым capturesCredentials. Значения шифруются
- * немедленно при приёме (EventsService.recordCredentials →
- * CryptoService.encryptCredential), отдельным от APP_MASTER_KEY ключом.
+ * немедленно при приёме отдельным от APP_MASTER_KEY ключом.
  */
 export class CredentialSubmitDto {
-  @ApiProperty()
+  @ApiProperty({ description: 'Подписанный трекинг-токен вида t1.<raw>.<sig>' })
   @IsString()
-  @IsUUID()
+  @IsNotEmpty()
+  @MaxLength(300)
   token!: string;
+
+  @ApiProperty({ description: 'Одноразовый nonce, встроенный в страницу' })
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(2048)
+  nonce!: string;
 
   @ApiProperty({ type: [CredentialFieldDto] })
   @IsArray()
@@ -55,4 +72,14 @@ export class CredentialSubmitDto {
   @ValidateNested({ each: true })
   @Type(() => CredentialFieldDto)
   fields!: CredentialFieldDto[];
+}
+
+export class CredentialSubmitOptionalFieldsDto {
+  @ApiProperty({ required: false, type: [CredentialFieldDto] })
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(50)
+  @ValidateNested({ each: true })
+  @Type(() => CredentialFieldDto)
+  fields?: CredentialFieldDto[];
 }

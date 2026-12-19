@@ -4,6 +4,7 @@ import {
   createCipheriv,
   createDecipheriv,
   createHash,
+  createHmac,
   hkdfSync,
   randomBytes,
 } from 'crypto';
@@ -72,12 +73,28 @@ export class CryptoService implements OnModuleInit {
   // защита AAD-подобного типа от случайной путаницы ключей между разными
   // назначениями при будущем расширении (не используется для разных полей
   // одного назначения — только для разделения самих назначений).
-  encryptCredential(plainText: string, purpose = 'phishing-captured-credentials'): string {
+  encryptCredential(
+    plainText: string,
+    purpose = 'phishing-captured-credentials',
+  ): string {
     return this.encryptWithKey(plainText, this.credentialKey(purpose));
   }
 
-  decryptCredential(payload: string, purpose = 'phishing-captured-credentials'): string {
+  decryptCredential(
+    payload: string,
+    purpose = 'phishing-captured-credentials',
+  ): string {
     return this.decryptWithKey(payload, this.credentialKey(purpose));
+  }
+
+  hasCredentialKey(): boolean {
+    return !!this.credentialKeySecret;
+  }
+
+  /** HMAC-SHA256 значения с отдельным подключом — дедупликация без расшифровки и без офлайн-перебора. */
+  hashCredentialValue(plainText: string): string {
+    const key = this.credentialKey('captured-credential-hash');
+    return createHmac('sha256', key).update(plainText, 'utf8').digest('hex');
   }
 
   private credentialKey(purpose: string): Buffer {
@@ -87,7 +104,13 @@ export class CryptoService implements OnModuleInit {
       );
     }
     return Buffer.from(
-      hkdfSync('sha256', this.credentialKeySecret, Buffer.alloc(0), purpose, 32),
+      hkdfSync(
+        'sha256',
+        this.credentialKeySecret,
+        Buffer.alloc(0),
+        purpose,
+        32,
+      ),
     );
   }
 

@@ -84,7 +84,9 @@ export class DomainsService {
 
   async create(dto: CreateDomainDto) {
     const hostname = dto.hostname.toLowerCase();
-    const existing = await this.prisma.domain.findUnique({ where: { hostname } });
+    const existing = await this.prisma.domain.findUnique({
+      where: { hostname },
+    });
     if (existing) throw new ConflictException('Этот домен уже добавлен');
     return this.prisma.domain.create({ data: { hostname } });
   }
@@ -126,7 +128,9 @@ export class DomainsService {
       const records = await resolveTxt(recordName);
       // resolveTxt возвращает массив массивов (запись может быть разбита на несколько строк TXT)
       found = records.some((chunks) => chunks.join('') === expected);
-      if (!found) error = 'TXT-запись найдена, но значение не совпадает с ожидаемым токеном';
+      if (!found)
+        error =
+          'TXT-запись найдена, но значение не совпадает с ожидаемым токеном';
     } catch (err: any) {
       error =
         err.code === 'ENOTFOUND' || err.code === 'ENODATA'
