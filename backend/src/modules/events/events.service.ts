@@ -11,8 +11,9 @@ import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../../prisma/prisma.service';
 import { CryptoService } from '../crypto/crypto.service';
 import { TrackingSignerService } from '../auth/tracking-signer.service';
-import { Principal } from '../auth/permissions';
+import { Principal, hasPermission } from '../auth/permissions';
 import { WebhooksService } from '../integrations/webhooks.service';
+import { GeoipService, normalizeIp } from '../geoip/geoip.service';
 import { isLikelyAutomatedScanner } from './bot-detection';
 
 export type TrackableEventType =
@@ -20,7 +21,8 @@ export type TrackableEventType =
   | 'link_clicked'
   | 'form_submitted'
   | 'reported_phishing'
-  | 'course_viewed';
+  | 'course_viewed'
+  | 'warning_viewed';
 
 const TYPE_MAP: Record<
   TrackableEventType,
@@ -29,18 +31,21 @@ const TYPE_MAP: Record<
   | 'FORM_SUBMITTED'
   | 'REPORTED_PHISHING'
   | 'COURSE_VIEWED'
+  | 'WARNING_VIEWED'
 > = {
   email_opened: 'EMAIL_OPENED',
   link_clicked: 'LINK_CLICKED',
   form_submitted: 'FORM_SUBMITTED',
   reported_phishing: 'REPORTED_PHISHING',
   course_viewed: 'COURSE_VIEWED',
+  warning_viewed: 'WARNING_VIEWED',
 };
 
 const DEDUP_ONCE: TrackableEventType[] = [
   'email_opened',
   'link_clicked',
   'course_viewed',
+  'warning_viewed',
 ];
 const FORM_DEDUP_WINDOW_MS = 30_000;
 const ALLOWED_CAMPAIGN_STATUSES = new Set(['RUNNING', 'PAUSED', 'FINISHED']);
@@ -49,7 +54,7 @@ const RATE_MAX_PER_TOKEN = 120;
 
 export interface PostAction {
   trigger?: 'click' | 'submit' | 'any';
-  type: 'redirect' | 'training' | 'blocklist' | 'tag';
+  type: 'redirect' | 'training' | 'warning' | 'blocklist' | 'tag';
   url?: string;
   courseId?: string;
   tag?: string;
@@ -93,7 +98,31 @@ export class EventsService {
     private readonly signer: TrackingSignerService,
     private readonly config: ConfigService,
     private readonly webhooks: WebhooksService,
+    private readonly geoip: GeoipService,
   ) {}
+
+  /** Геоколонки для CampaignEvent (ADR-0012); без базы/для неизвестного IP — пусто. */
+  private geoEventData(ipAddress?: string | null) {
+    const geo = this.geoip.lookup(ipAddress ?? null);
+    if (!geo) return {};
+    if (geo.internal) return { geoInternal: true };
+    return {
+      geoInternal: false,
+      ...(geo.country ? { geoCountry: geo.country } : {}),
+      ...(geo.region ? { geoRegion: geo.region } : {}),
+      ...(geo.city ? { geoCity: geo.city } : {}),
+      ...(geo.lat !== undefined ? { geoLat: geo.lat } : {}),
+      ...(geo.lon !== undefined ? { geoLon: geo.lon } : {}),
+      ...(geo.timezone ? { geoTimezone: geo.timezone } : {}),
+    };
+  }
+
+  private warningUrl(signedToken: string): string {
+    const publicBase = (
+      this.config.get<string>('PUBLIC_BASE_URL') ?? ''
+    ).replace(/\/$/, '');
+    return `${publicBase}/warning/${encodeURIComponent(signedToken)}`;
+  }
 
   /**
    * Rate limit по токену (цели) на базе campaign_events: работает при
@@ -184,6 +213,8 @@ export class EventsService {
         const courseParam = action.courseId || campaign.trainingCourseId;
         const base = publicBase || '';
         redirectUrl ??= `${base}/q/${encodeURIComponent(signedToken)}${courseParam ? `?course=${encodeURIComponent(courseParam)}` : ''}`;
+      } else if (action.type === 'warning') {
+        redirectUrl ??= this.warningUrl(signedToken);
       } else if (
         action.type === 'blocklist' &&
         applySideEffects &&
@@ -209,6 +240,12 @@ export class EventsService {
           });
         }
       }
+    }
+    // Дефолт после ввода данных — страница предупреждения, а не пустота
+    // (ADR-0014): срабатывает, только если кампания не задала свой
+    // redirect/training/warning для submit.
+    if (type === 'form_submitted' && !redirectUrl) {
+      redirectUrl = this.warningUrl(signedToken);
     }
     return redirectUrl;
   }
@@ -293,6 +330,7 @@ export class EventsService {
         isSuspiciousAutomated: isLikelyAutomatedScanner(params.userAgent),
         userAgent: params.userAgent ?? null,
         ipAddress: params.ipAddress ?? null,
+        ...this.geoEventData(params.ipAddress),
       },
     });
 
@@ -410,6 +448,7 @@ export class EventsService {
         isSuspiciousAutomated: isLikelyAutomatedScanner(params.userAgent),
         userAgent: params.userAgent ?? null,
         ipAddress: params.ipAddress ?? null,
+        ...this.geoEventData(params.ipAddress),
       },
     });
 
@@ -490,8 +529,9 @@ export class EventsService {
     };
   }
 
-  listForCampaign(campaignId: string) {
-    return this.prisma.campaignEvent.findMany({
+  async listForCampaign(campaignId: string, actor?: Principal) {
+    const canReveal = actor ? this.canReveal(actor) : false;
+    const rows = await this.prisma.campaignEvent.findMany({
       where: { campaignId },
       orderBy: { createdAt: 'desc' },
       include: {
@@ -499,6 +539,21 @@ export class EventsService {
         credentials: { select: { id: true, fieldName: true, createdAt: true } },
       },
     });
+    return rows.map((ev) => ({
+      ...ev,
+      ipAddress: canReveal ? ev.ipAddress : maskIp(ev.ipAddress),
+      ipMasked: maskIp(ev.ipAddress),
+      geo: {
+        internal: ev.geoInternal,
+        country: ev.geoCountry,
+        region: ev.geoRegion,
+        city: ev.geoCity,
+        timezone: ev.geoTimezone,
+        ...(canReveal ? { lat: ev.geoLat, lon: ev.geoLon } : {}),
+      },
+      geoLat: canReveal ? ev.geoLat : null,
+      geoLon: canReveal ? ev.geoLon : null,
+    }));
   }
 
   getTrackingPixel() {
@@ -507,4 +562,392 @@ export class EventsService {
       'base64',
     );
   }
+
+  private canReveal(actor: Principal): boolean {
+    return hasPermission(actor, 'secrets:reveal');
+  }
+
+  private mapTimelineEvent(
+    ev: {
+      id: string;
+      type: string;
+      createdAt: Date;
+      ipAddress: string | null;
+      userAgent: string | null;
+      isSuspiciousAutomated: boolean;
+      geoCountry: string | null;
+      geoRegion: string | null;
+      geoCity: string | null;
+      geoLat: number | null;
+      geoLon: number | null;
+      geoTimezone: string | null;
+      geoInternal: boolean;
+      credentials?: { id: string; fieldName: string; createdAt: Date }[];
+    },
+    canReveal: boolean,
+    extra?: Record<string, unknown>,
+  ) {
+    return {
+      id: ev.id,
+      type: ev.type,
+      createdAt: ev.createdAt,
+      ip: canReveal ? ev.ipAddress : maskIp(ev.ipAddress),
+      ipMasked: maskIp(ev.ipAddress),
+      userAgent: ev.userAgent,
+      isSuspiciousAutomated: ev.isSuspiciousAutomated,
+      geo: {
+        internal: ev.geoInternal,
+        country: ev.geoCountry,
+        region: ev.geoRegion,
+        city: ev.geoCity,
+        timezone: ev.geoTimezone,
+        ...(canReveal ? { lat: ev.geoLat, lon: ev.geoLon } : {}),
+      },
+      credentials: (ev.credentials ?? []).map((c) => ({
+        id: c.id,
+        fieldName: c.fieldName,
+        createdAt: c.createdAt,
+      })),
+      ...(extra ?? {}),
+    };
+  }
+
+  /** Полная лента активности участника кампании (ADR-0013). */
+  async timelineForTarget(
+    campaignId: string,
+    targetId: string,
+    actor: Principal,
+    page = 1,
+    pageSize = 50,
+  ) {
+    const take = Math.min(Math.max(pageSize || 50, 1), 100);
+    const skip = (Math.max(page || 1, 1) - 1) * take;
+    const target = await this.prisma.campaignTarget.findFirst({
+      where: { id: targetId, campaignId },
+      include: {
+        employee: {
+          include: { groups: { include: { group: true } } },
+        },
+        campaign: {
+          select: {
+            id: true,
+            name: true,
+            status: true,
+            trainingCourseUrl: true,
+            postCampaignNotify: true,
+            postCampaignAudience: true,
+            notificationsSentAt: true,
+          },
+        },
+      },
+    });
+    if (!target) throw new NotFoundException('Участник кампании не найден');
+    const canReveal = this.canReveal(actor);
+    const [
+      events,
+      total,
+      submitted,
+      opened,
+      clicked,
+      warning,
+      course,
+      notified,
+    ] = await Promise.all([
+      this.prisma.campaignEvent.findMany({
+        where: { targetId },
+        orderBy: { createdAt: 'asc' },
+        skip,
+        take,
+        include: {
+          credentials: {
+            select: { id: true, fieldName: true, createdAt: true },
+          },
+        },
+      }),
+      this.prisma.campaignEvent.count({ where: { targetId } }),
+      this.prisma.campaignEvent.findFirst({
+        where: { targetId, type: 'FORM_SUBMITTED' },
+        orderBy: { createdAt: 'asc' },
+      }),
+      this.prisma.campaignEvent.findFirst({
+        where: { targetId, type: 'EMAIL_OPENED' },
+      }),
+      this.prisma.campaignEvent.findFirst({
+        where: { targetId, type: 'LINK_CLICKED' },
+      }),
+      this.prisma.campaignEvent.findFirst({
+        where: { targetId, type: 'WARNING_VIEWED' },
+      }),
+      this.prisma.campaignEvent.findFirst({
+        where: { targetId, type: 'COURSE_VIEWED' },
+      }),
+      this.prisma.campaignEvent.findFirst({
+        where: { targetId, type: 'NOTIFICATION_SENT' },
+      }),
+    ]);
+    return {
+      participant: {
+        targetId: target.id,
+        campaignId: target.campaign.id,
+        campaignName: target.campaign.name,
+        campaignStatus: target.campaign.status,
+        employeeId: target.employee?.id ?? null,
+        fullName: target.employee
+          ? `${target.employee.firstName} ${target.employee.lastName}`.trim()
+          : '—',
+        email: target.employee?.email ?? null,
+        department: target.employee?.department ?? 'Не определено',
+        position: target.employee?.position ?? null,
+        groups: target.employee?.groups.map((g) => g.group.name) ?? [],
+        reviewStatus: target.reviewStatus,
+        reviewedAt: target.reviewedAt,
+        notifiedAt: target.notifiedAt,
+        trainingCourseUrl: target.campaign.trainingCourseUrl,
+        postCampaignNotify: target.campaign.postCampaignNotify,
+        postCampaignAudience: target.campaign.postCampaignAudience,
+        notificationsSentAt: target.campaign.notificationsSentAt,
+        summary: {
+          openedAt: opened?.createdAt ?? null,
+          clickedAt: clicked?.createdAt ?? null,
+          submittedAt: submitted?.createdAt ?? null,
+          warningViewedAt: warning?.createdAt ?? null,
+          courseViewedAt: course?.createdAt ?? null,
+          notificationSentAt: notified?.createdAt ?? null,
+        },
+      },
+      events: events.map((ev) => this.mapTimelineEvent(ev, canReveal)),
+      total,
+      page: Math.max(page || 1, 1),
+      pageSize: take,
+      canReveal,
+    };
+  }
+
+  /** Глобальная лента активности сотрудника по всем кампаниям. */
+  async timelineForEmployee(
+    employeeId: string,
+    actor: Principal,
+    page = 1,
+    pageSize = 50,
+  ) {
+    const employee = await this.prisma.employee.findUnique({
+      where: { id: employeeId },
+      include: { groups: { include: { group: true } } },
+    });
+    if (!employee) throw new NotFoundException('Сотрудник не найден');
+    const take = Math.min(Math.max(pageSize || 50, 1), 100);
+    const skip = (Math.max(page || 1, 1) - 1) * take;
+    const canReveal = this.canReveal(actor);
+    const where = { target: { employeeId } };
+    const [events, total, targets] = await Promise.all([
+      this.prisma.campaignEvent.findMany({
+        where,
+        orderBy: { createdAt: 'desc' },
+        skip,
+        take,
+        include: {
+          target: {
+            include: {
+              campaign: { select: { id: true, name: true, status: true } },
+            },
+          },
+          credentials: {
+            select: { id: true, fieldName: true, createdAt: true },
+          },
+        },
+      }),
+      this.prisma.campaignEvent.count({ where }),
+      this.prisma.campaignTarget.findMany({
+        where: { employeeId },
+        include: {
+          campaign: { select: { id: true, name: true, status: true } },
+        },
+        orderBy: { createdAt: 'desc' },
+      }),
+    ]);
+    return {
+      employee: {
+        id: employee.id,
+        fullName: `${employee.firstName} ${employee.lastName}`.trim(),
+        email: employee.email,
+        department: employee.department ?? 'Не определено',
+        position: employee.position ?? null,
+        groups: employee.groups.map((g) => g.group.name),
+      },
+      campaigns: targets.map((t) => ({
+        targetId: t.id,
+        campaignId: t.campaign.id,
+        campaignName: t.campaign.name,
+        campaignStatus: t.campaign.status,
+        reviewStatus: t.reviewStatus,
+        notifiedAt: t.notifiedAt,
+      })),
+      events: events.map((ev) =>
+        this.mapTimelineEvent(ev, canReveal, {
+          campaignId: ev.target.campaign.id,
+          campaignName: ev.target.campaign.name,
+          targetId: ev.targetId,
+        }),
+      ),
+      total,
+      page: Math.max(page || 1, 1),
+      pageSize: take,
+      canReveal,
+    };
+  }
+
+  /** Ручная отметка статуса проверки пароля владельцем (без автопроверки!). */
+  async reviewParticipant(
+    campaignId: string,
+    targetId: string,
+    status: string,
+    actor: Principal,
+    actorIp?: string,
+  ) {
+    if (!['UNREVIEWED', 'ACTIVE', 'INACTIVE'].includes(status)) {
+      throw new BadRequestException('Недопустимый статус проверки');
+    }
+    const target = await this.prisma.campaignTarget.findFirst({
+      where: { id: targetId, campaignId },
+    });
+    if (!target) throw new NotFoundException('Участник кампании не найден');
+    const updated = await this.prisma.campaignTarget.update({
+      where: { id: target.id },
+      data: {
+        reviewStatus: status,
+        reviewedAt: status === 'UNREVIEWED' ? null : new Date(),
+      },
+    });
+    await this.prisma.auditLog.create({
+      data: {
+        userId: actor.authType === 'session' ? actor.id : null,
+        action: 'credential.review_status',
+        entityType: 'CampaignTarget',
+        entityId: target.id,
+        metadata: {
+          campaignId,
+          from: target.reviewStatus,
+          to: status,
+          actor: actor.email,
+        },
+        ipAddress: actorIp ?? null,
+      },
+    });
+    return {
+      targetId: updated.id,
+      reviewStatus: updated.reviewStatus,
+      reviewedAt: updated.reviewedAt,
+    };
+  }
+
+  /**
+   * Экспорт полной ленты участника (JSON или CSV). Полные IP, координаты и
+   * значения полей — только при праве secrets:reveal; иначе маскируются.
+   */
+  async exportTargetTimeline(
+    campaignId: string,
+    targetId: string,
+    actor: Principal,
+    format: 'json' | 'csv',
+    actorIp?: string,
+  ) {
+    const target = await this.prisma.campaignTarget.findFirst({
+      where: { id: targetId, campaignId },
+      include: { employee: true },
+    });
+    if (!target) throw new NotFoundException('Участник кампании не найден');
+    const canReveal = this.canReveal(actor);
+    const events = await this.prisma.campaignEvent.findMany({
+      where: { targetId },
+      orderBy: { createdAt: 'asc' },
+      include: { credentials: true },
+    });
+    const rows = events.map((ev) => {
+      const m = this.mapTimelineEvent(ev as never, canReveal);
+      const credentials = ev.credentials.map((c) => ({
+        fieldName: c.fieldName,
+        value: canReveal ? this.crypto.decryptCredential(c.valueEnc) : '***',
+      }));
+      return { ...m, credentials, credentialsCount: ev.credentials.length };
+    });
+    await this.prisma.auditLog.create({
+      data: {
+        userId: actor.authType === 'session' ? actor.id : null,
+        action: 'export.timeline',
+        entityType: 'CampaignTarget',
+        entityId: targetId,
+        metadata: { campaignId, format, actor: actor.email, full: canReveal },
+        ipAddress: actorIp ?? null,
+      },
+    });
+    const payload = {
+      exportedAt: new Date().toISOString(),
+      participant: {
+        targetId,
+        campaignId,
+        email: target.employee?.email ?? null,
+        fullName: target.employee
+          ? `${target.employee.firstName} ${target.employee.lastName}`.trim()
+          : null,
+        department: target.employee?.department ?? null,
+        reviewStatus: target.reviewStatus,
+      },
+      events: rows,
+    };
+    if (format === 'csv') {
+      const esc = (v: unknown) => {
+        const s =
+          v === null || v === undefined
+            ? ''
+            : typeof v === 'string'
+              ? v
+              : JSON.stringify(v);
+        return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+      };
+      const header =
+        'createdAt,type,ip,country,region,city,lat,lon,internal,credentials,userAgent';
+      const lines = rows.map((r) =>
+        [
+          r.createdAt.toISOString(),
+          r.type,
+          r.ip,
+          r.geo.country,
+          r.geo.region,
+          r.geo.city,
+          (r.geo as { lat?: number }).lat,
+          (r.geo as { lon?: number }).lon,
+          r.geo.internal,
+          r.credentials,
+          r.userAgent,
+        ]
+          .map(esc)
+          .join(','),
+      );
+      return {
+        contentType: 'text/csv; charset=utf-8',
+        filename: `timeline-${targetId}.csv`,
+        content: header + '\n' + lines.join('\n'),
+      };
+    }
+    return {
+      contentType: 'application/json; charset=utf-8',
+      filename: `timeline-${targetId}.json`,
+      content: JSON.stringify(payload, null, 2),
+    };
+  }
+}
+
+/** Маскирование IP для пользователей без права secrets:reveal. */
+export function maskIp(ip: string | null | undefined): string | null {
+  if (!ip) return null;
+  const clean = normalizeIp(ip) ?? ip.trim();
+  if (clean.includes('.')) {
+    const parts = clean.split('.');
+    if (parts.length === 4) return `${parts[0]}.${parts[1]}.${parts[2]}.x`;
+  }
+  if (clean.includes(':')) {
+    const groups = clean.split(':').filter(Boolean);
+    return `${groups.slice(0, 3).join(':')}:x`;
+  }
+  return 'x.x.x.x';
 }

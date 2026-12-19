@@ -34,3 +34,6 @@ _private/
 
 # Тестовые сертификаты и локальные оверрайды
 deployment/certs/
+
+# Offline GeoIP база (скачивается scripts/update-geoip.sh, не коммитится)
+deployment/geoip/

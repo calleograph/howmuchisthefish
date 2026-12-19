@@ -58,6 +58,26 @@ async function ensureTrainingCourses() {
   }
 }
 
+async function ensureWarningTemplate() {
+  const existing = await prisma.warningTemplate.findFirst({ where: { isDefault: true } });
+  if (existing) return;
+  await prisma.warningTemplate.upsert({
+    where: { id: '00000000-0000-4000-8000-000000000001' },
+    update: {},
+    create: {
+      id: '00000000-0000-4000-8000-000000000001',
+      name: 'По умолчанию: предупреждение после фишинга',
+      title: '⚠️ Вы попали на фишинг',
+      bodyHtml:
+        '<p>Вы ввели свои учётные данные на тестовой фишинговой странице.</p>' +
+        '<p><strong>Немедленно смените пароль</strong> в сервисе, данные которого вы ввели, с другого доверенного устройства.</p>' +
+        '<ul><li>Смените пароль и проверьте, не использовался ли он в других сервисах.</li><li>Включите двухфакторную аутентификацию (MFA).</li><li>Сообщите в службу информационной безопасности.</li></ul>' +
+        '<p>{{courseButton}}</p>',
+      isDefault: true,
+    },
+  });
+}
+
 async function ensureUser(email, password, firstName, lastName, role) {
   const existing = await prisma.user.findUnique({ where: { email } });
   if (existing) {
@@ -210,6 +230,7 @@ async function main() {
   }
 
   await ensureTrainingCourses();
+  await ensureWarningTemplate();
   const existingAdmin = await prisma.user.findUnique({ where: { email } });
   if (existingAdmin) {
     console.log(`Администратор ${email} уже существует, пропускаю.`);

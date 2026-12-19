@@ -97,6 +97,10 @@ export const SETTINGS_POLICY: Record<string, ConfigFieldPolicy> = {
   'saml.idpMetadataUrl': 'data',
   'retention.eventsDays': 'data',
   'retention.auditLogDays': 'data',
+  branding: 'data',
+  retention: 'data',
+  training: 'data',
+  postCampaignNotification: 'data',
 };
 
 export function getSettingPolicy(key: string): ConfigFieldPolicy {

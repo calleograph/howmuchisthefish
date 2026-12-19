@@ -24,6 +24,28 @@ export const DEFAULT_RETENTION: Retention = {
   credentialsDays: 30,
 };
 
+export interface TrainingSettings {
+  courseUrl: string;
+}
+
+export interface PostCampaignSettings {
+  subject: string;
+  bodyHtml: string;
+}
+
+export const DEFAULT_TRAINING: TrainingSettings = { courseUrl: '' };
+
+export const DEFAULT_POST_CAMPAIGN_NOTIFICATION: PostCampaignSettings = {
+  subject: 'Вы участвовали в тестовой фишинговой кампании',
+  bodyHtml:
+    '<p>Здравствуйте, {{firstName}}!</p>' +
+    '<p>Вы участвовали в учебной кампании «{{campaignName}}» и ввели учётные данные на тестовой фишинговой странице.</p>' +
+    '<p><strong>Немедленно смените пароль</strong> в сервисе, от имени которого было отправлено письмо, с другого доверенного устройства. Если этот пароль использовался в других сервисах — смените его и там.</p>' +
+    '<ul><li>Включите двухфакторную аутентификацию (MFA).</li><li>Сообщите о письме в службу информационной безопасности.</li><li>Пройдите короткий курс обучения.</li></ul>' +
+    '<p>{{courseButton}}</p>' +
+    '<p>Это была учебная проверка бдительности — данные не использовались против вас.</p>',
+};
+
 @Injectable()
 export class SettingsService {
   constructor(
@@ -51,6 +73,26 @@ export class SettingsService {
     };
   }
 
+  async getTraining(): Promise<TrainingSettings> {
+    const row = await this.prisma.setting.findUnique({
+      where: { key: 'training' },
+    });
+    return {
+      ...DEFAULT_TRAINING,
+      ...((row?.value as Partial<TrainingSettings>) ?? {}),
+    };
+  }
+
+  async getPostCampaignNotification(): Promise<PostCampaignSettings> {
+    const row = await this.prisma.setting.findUnique({
+      where: { key: 'postCampaignNotification' },
+    });
+    return {
+      ...DEFAULT_POST_CAMPAIGN_NOTIFICATION,
+      ...((row?.value as Partial<PostCampaignSettings>) ?? {}),
+    };
+  }
+
   getPublic() {
     return this.getBranding();
   }
@@ -59,6 +101,8 @@ export class SettingsService {
     return {
       branding: await this.getBranding(),
       retention: await this.getRetention(),
+      training: await this.getTraining(),
+      postCampaignNotification: await this.getPostCampaignNotification(),
     };
   }
 
@@ -82,6 +126,42 @@ export class SettingsService {
       await this.prisma.setting.upsert({
         where: { key: 'retention' },
         create: { key: 'retention', value: next as never },
+        update: { value: next as never },
+      });
+    }
+    if (dto.training) {
+      const next = { ...(await this.getTraining()), ...dto.training };
+      const raw = (next.courseUrl ?? '').trim();
+      if (raw) {
+        try {
+          const url = new URL(raw);
+          if (url.protocol !== 'http:' && url.protocol !== 'https:')
+            throw new Error('protocol');
+        } catch {
+          throw new BadRequestException('courseUrl должен быть http(s) URL');
+        }
+      }
+      next.courseUrl = raw;
+      await this.prisma.setting.upsert({
+        where: { key: 'training' },
+        create: { key: 'training', value: next as never },
+        update: { value: next as never },
+      });
+    }
+    if (dto.postCampaignNotification) {
+      const next = {
+        ...(await this.getPostCampaignNotification()),
+        ...dto.postCampaignNotification,
+      };
+      if (!next.subject?.trim()) {
+        throw new BadRequestException('Тема уведомления не может быть пустой');
+      }
+      if (!next.bodyHtml?.trim()) {
+        throw new BadRequestException('Текст уведомления не может быть пустым');
+      }
+      await this.prisma.setting.upsert({
+        where: { key: 'postCampaignNotification' },
+        create: { key: 'postCampaignNotification', value: next as never },
         update: { value: next as never },
       });
     }

@@ -11,9 +11,13 @@ export class EventsController {
   constructor(private readonly events: EventsService) {}
 
   @Permissions('campaigns:read')
+  @Header('Cache-Control', 'no-store')
   @Get()
-  list(@Param('campaignId') campaignId: string) {
-    return this.events.listForCampaign(campaignId);
+  list(
+    @Param('campaignId') campaignId: string,
+    @Request() req: { user: Principal },
+  ) {
+    return this.events.listForCampaign(campaignId, req.user);
   }
 
   // Расшифровка конкретного перехваченного значения — отдельное право

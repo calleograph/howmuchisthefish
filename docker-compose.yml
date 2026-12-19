@@ -44,9 +44,12 @@ services:
       SCREENSHOT_SERVICE_URL: http://screenshot-service:4000
       SCREENSHOT_INTERNAL_TOKEN: ${SCREENSHOT_INTERNAL_TOKEN:-dev-internal-token-change-me}
       SCHEDULER_INTERVAL_MS: 5000
+      GEOIP_DB_PATH: /data/geoip/dbip-city-lite.mmdb
+      TRUST_PROXY: ${TRUST_PROXY:-1}
     command: sh -c "npx prisma migrate deploy && node prisma/seed.js && node dist/main.js"
     volumes:
       - storage:/data/storage
+      - ./deployment/geoip:/data/geoip:ro
     depends_on:
       postgres:
         condition: service_healthy

@@ -51,6 +51,9 @@ export class CampaignsService {
         template: true,
         page: true,
         trainingCourse: true,
+        warningTemplate: {
+          select: { id: true, name: true, title: true, isArchived: true },
+        },
         smtpConfig: true,
         targets: {
           include: {
@@ -60,6 +63,8 @@ export class CampaignsService {
                 email: true,
                 firstName: true,
                 lastName: true,
+                department: true,
+                position: true,
               },
             },
           },
@@ -83,6 +88,9 @@ export class CampaignsService {
     await this.assertSmtpExists(dto.smtpConfigId);
     if (dto.trainingCourseId)
       await this.assertTrainingExists(dto.trainingCourseId);
+    if (dto.warningTemplateId)
+      await this.assertWarningTemplateExists(dto.warningTemplateId);
+    const courseUrl = this.normalizeCourseUrl(dto.trainingCourseUrl);
 
     const audience = dto.audience ? normalizeAudience(dto.audience) : null;
     if (audience && this.hasManualTargets(dto)) {
@@ -99,6 +107,10 @@ export class CampaignsService {
         pageId: dto.pageId,
         smtpConfigId: dto.smtpConfigId,
         trainingCourseId: dto.trainingCourseId ?? null,
+        trainingCourseUrl: courseUrl,
+        warningTemplateId: dto.warningTemplateId ?? null,
+        postCampaignNotify: dto.postCampaignNotify ?? true,
+        postCampaignAudience: dto.postCampaignAudience ?? 'SUBMITTED',
         sendRateLimit: dto.sendRateLimit ?? 10,
         allowedDomainsOverride: dto.allowedDomains ?? undefined,
         postActions: (dto.postActions ?? []) as never,
@@ -138,6 +150,12 @@ export class CampaignsService {
     if (dto.smtpConfigId) await this.assertSmtpExists(dto.smtpConfigId);
     if (dto.trainingCourseId)
       await this.assertTrainingExists(dto.trainingCourseId);
+    if (dto.warningTemplateId)
+      await this.assertWarningTemplateExists(dto.warningTemplateId);
+    const courseUrl =
+      dto.trainingCourseUrl !== undefined
+        ? this.normalizeCourseUrl(dto.trainingCourseUrl)
+        : undefined;
 
     const audienceProvided = dto.audience !== undefined;
     const audience = dto.audience ? normalizeAudience(dto.audience) : null;
@@ -163,6 +181,16 @@ export class CampaignsService {
         pageId: dto.pageId,
         smtpConfigId: dto.smtpConfigId,
         trainingCourseId: dto.trainingCourseId,
+        ...(courseUrl !== undefined ? { trainingCourseUrl: courseUrl } : {}),
+        ...(dto.warningTemplateId !== undefined
+          ? { warningTemplateId: dto.warningTemplateId }
+          : {}),
+        ...(dto.postCampaignNotify !== undefined
+          ? { postCampaignNotify: dto.postCampaignNotify }
+          : {}),
+        ...(dto.postCampaignAudience !== undefined
+          ? { postCampaignAudience: dto.postCampaignAudience }
+          : {}),
         sendRateLimit: dto.sendRateLimit,
         ...(dto.allowedDomains !== undefined
           ? { allowedDomainsOverride: dto.allowedDomains }
@@ -513,13 +541,24 @@ export class CampaignsService {
       data: { status: 'FINISHED', finishedAt: new Date() },
     });
     await this.mailerQueue.skipPendingDispatches(id, 'campaign_finished');
+    let notifications = { queued: 0, total: 0 };
+    if (updated.postCampaignNotify) {
+      try {
+        notifications =
+          await this.mailerQueue.enqueuePostCampaignNotifications(id);
+      } catch (err) {
+        this.logger.warn(
+          `Не удалось поставить пост-кампанийные уведомления ${id}: ${(err as Error).message}`,
+        );
+      }
+    }
     if (actorId)
       await this.auth.audit(
         actorId,
         'campaign.finished',
         'Campaign',
         id,
-        null,
+        { notificationsQueued: notifications.queued },
         ip,
       );
     void this.webhooks.emit('campaign.finished', {
@@ -527,6 +566,30 @@ export class CampaignsService {
       name: campaign.name,
     });
     return updated;
+  }
+
+  /** Ручной запуск пост-кампанийных уведомлений (только для завершённой кампании). */
+  async sendPostCampaignNotifications(
+    id: string,
+    actorId: string,
+    ip?: string,
+  ) {
+    const campaign = await this.get(id);
+    if (campaign.status !== 'FINISHED') {
+      throw new BadRequestException(
+        'Уведомления можно отправить только после завершения кампании',
+      );
+    }
+    const result = await this.mailerQueue.enqueuePostCampaignNotifications(id);
+    await this.auth.audit(
+      actorId,
+      'campaign.notifications_requested',
+      'Campaign',
+      id,
+      result,
+      ip,
+    );
+    return result;
   }
 
   async archive(id: string, actorId?: string, ip?: string) {
@@ -620,6 +683,14 @@ export class CampaignsService {
         events: { some: { credentials: { some: {} } } },
       },
     });
+    const [submittedTargets, notifiedTargets] = await Promise.all([
+      this.prisma.campaignTarget.count({
+        where: { campaignId: id, events: { some: { type: 'FORM_SUBMITTED' } } },
+      }),
+      this.prisma.campaignTarget.count({
+        where: { campaignId: id, notifiedAt: { not: null } },
+      }),
+    ]);
     const pct = (n: number) =>
       total > 0 ? Math.round((n / total) * 1000) / 10 : 0;
     void targets;
@@ -629,6 +700,11 @@ export class CampaignsService {
       opened,
       clicked,
       submitted,
+      submittedTargets,
+      notifiedTargets,
+      warningViewed: countByType.WARNING_VIEWED ?? 0,
+      courseViewed: countByType.COURSE_VIEWED ?? 0,
+      notificationsSent: countByType.NOTIFICATION_SENT ?? 0,
       reportedPhishing,
       compromised,
       failedDispatches: failed,
@@ -653,6 +729,18 @@ export class CampaignsService {
           label: 'Отправлено форм',
           count: submitted,
           percent: pct(submitted),
+        },
+        {
+          stage: 'warning',
+          label: 'Страница предупреждения',
+          count: countByType.WARNING_VIEWED ?? 0,
+          percent: pct(countByType.WARNING_VIEWED ?? 0),
+        },
+        {
+          stage: 'course',
+          label: 'Прошли обучение',
+          count: countByType.COURSE_VIEWED ?? 0,
+          percent: pct(countByType.COURSE_VIEWED ?? 0),
         },
         {
           stage: 'reported',
@@ -884,6 +972,12 @@ export class CampaignsService {
           pageId: parent.pageId,
           smtpConfigId: parent.smtpConfigId,
           trainingCourseId: same ? parent.trainingCourseId : null,
+          trainingCourseUrl: same ? parent.trainingCourseUrl : null,
+          warningTemplateId: same ? parent.warningTemplateId : null,
+          postCampaignNotify: same ? parent.postCampaignNotify : true,
+          postCampaignAudience: same
+            ? parent.postCampaignAudience
+            : 'SUBMITTED',
           sendRateLimit: parent.sendRateLimit,
           allowedDomainsOverride: parent.allowedDomainsOverride ?? undefined,
           postActions: (same ? parent.postActions : []) as never,
@@ -1122,5 +1216,25 @@ export class CampaignsService {
   private async assertTrainingExists(id: string) {
     const c = await this.prisma.trainingCourse.findUnique({ where: { id } });
     if (!c) throw new NotFoundException('Обучающая страница не найдена');
+  }
+  private async assertWarningTemplateExists(id: string) {
+    const t = await this.prisma.warningTemplate.findUnique({ where: { id } });
+    if (!t) throw new NotFoundException('Шаблон предупреждения не найден');
+  }
+  private normalizeCourseUrl(value: string | null | undefined): string | null {
+    if (value === undefined || value === null) return null;
+    const raw = value.trim();
+    if (!raw) return null;
+    try {
+      const url = new URL(raw);
+      if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+        throw new Error('protocol');
+      }
+      return url.toString();
+    } catch {
+      throw new BadRequestException(
+        'trainingCourseUrl должен быть http(s) URL или пустым',
+      );
+    }
   }
 }

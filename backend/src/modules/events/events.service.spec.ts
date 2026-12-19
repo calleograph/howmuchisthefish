@@ -9,7 +9,7 @@ jest.mock('../integrations/webhooks.service', () => ({
 
 import { BadRequestException, ConflictException } from '@nestjs/common';
 import { createHash } from 'crypto';
-import { EventsService } from './events.service';
+import { EventsService, maskIp } from './events.service';
 import { TrackingSignerService } from '../auth/tracking-signer.service';
 import { CryptoService } from '../crypto/crypto.service';
 
@@ -36,6 +36,7 @@ describe('EventsService — подпись, дедупликация, формы
   let signer: TrackingSignerService;
   let config: any;
   let crypto: CryptoService;
+  let geoip: any;
   let target: any;
   let page: any;
   let eventStore: any[];
@@ -132,7 +133,8 @@ describe('EventsService — подпись, дедупликация, формы
         k === 'PUBLIC_BASE_URL' ? 'https://app.example.org' : fb,
     };
     crypto = makeCrypto();
-    events = new EventsService(prisma, crypto, signer, config, webhooks);
+    geoip = { lookup: jest.fn().mockReturnValue(null) };
+    events = new EventsService(prisma, crypto, signer, config, webhooks, geoip);
   });
 
   it('отклоняет неподписанный токен (сырой UUID) и ничего не пишет', async () => {
@@ -310,6 +312,89 @@ describe('EventsService — подпись, дедупликация, формы
       );
       expect(prisma.campaignEvent.create).toHaveBeenCalledTimes(1);
     });
+  });
+
+  it('обогащает событие геоданными из GeoIP (публичный IP) и помечает приватный internal', async () => {
+    geoip.lookup.mockReturnValueOnce({
+      internal: false,
+      country: 'Германия',
+      region: 'Бавария',
+      city: 'Мюнхен',
+      lat: 48.137,
+      lon: 11.575,
+      timezone: 'Europe/Berlin',
+    });
+    const signed = signer.signToken('raw-token-1');
+    await events.record({
+      signedToken: signed,
+      type: 'email_opened',
+      ipAddress: '203.0.113.10',
+    });
+    const created = prisma.campaignEvent.create.mock.calls.at(-1)[0].data;
+    expect(created).toEqual(
+      expect.objectContaining({
+        ipAddress: '203.0.113.10',
+        geoCountry: 'Германия',
+        geoCity: 'Мюнхен',
+        geoLat: 48.137,
+        geoInternal: false,
+      }),
+    );
+
+    geoip.lookup.mockReturnValueOnce({ internal: true });
+    await events.record({
+      signedToken: signed,
+      type: 'link_clicked',
+      nonce: signer.createNonce('raw-token-1'),
+      ipAddress: '192.168.1.5',
+    });
+    const createdPrivate =
+      prisma.campaignEvent.create.mock.calls.at(-1)[0].data;
+    expect(createdPrivate.geoInternal).toBe(true);
+    expect(createdPrivate.geoCountry).toBeUndefined();
+  });
+
+  it('без post-action для submit по умолчанию редиректит на страницу предупреждения', async () => {
+    target.campaign.postActions = [];
+    const signed = signer.signToken('raw-token-1');
+    const res = await events.record({
+      signedToken: signed,
+      type: 'form_submitted',
+      nonce: signer.createNonce('raw-token-1'),
+    });
+    expect(res.recorded).toBe(true);
+    expect(res.redirectUrl).toMatch(
+      /^https:\/\/app\.example\.org\/warning\/t1\.raw-token-1\./,
+    );
+  });
+
+  it('явный post-action warning ведёт на /warning, а warning_viewed дедуплицируется', async () => {
+    target.campaign.postActions = [{ trigger: 'submit', type: 'warning' }];
+    const signed = signer.signToken('raw-token-1');
+    const res = await events.record({
+      signedToken: signed,
+      type: 'form_submitted',
+      nonce: signer.createNonce('raw-token-1'),
+    });
+    expect(res.redirectUrl).toContain('/warning/');
+    const first = await events.record({
+      signedToken: signed,
+      type: 'warning_viewed',
+    });
+    const second = await events.record({
+      signedToken: signed,
+      type: 'warning_viewed',
+    });
+    expect(first.recorded).toBe(true);
+    expect(second).toEqual(
+      expect.objectContaining({ recorded: false, duplicate: true }),
+    );
+  });
+
+  it('maskIp скрывает последний октет IPv4 и хвост IPv6', () => {
+    expect(maskIp('203.0.113.10')).toBe('203.0.113.x');
+    expect(maskIp('2001:db8:1:2:3:4:5:6')).toBe('2001:db8:1:x');
+    expect(maskIp(null)).toBeNull();
   });
 
   it('revealCredential пишет аудит даже при ненайденной записи', async () => {

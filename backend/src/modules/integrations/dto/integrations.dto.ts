@@ -137,6 +137,33 @@ export class RetentionDto {
   credentialsDays?: number;
 }
 
+export class TrainingSettingsDto {
+  @ApiPropertyOptional({
+    description: 'URL внешнего курса обучения (http/https) или пустая строка',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(2000)
+  courseUrl?: string;
+}
+
+export class PostCampaignNotificationDto {
+  @ApiPropertyOptional({ description: 'Тема письма после завершения кампании' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(300)
+  subject?: string;
+
+  @ApiPropertyOptional({
+    description:
+      'HTML-тело письма; поддерживает {{firstName}}, {{lastName}}, {{campaignName}}, {{trainingCourseUrl}}, {{courseButton}}',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(20000)
+  bodyHtml?: string;
+}
+
 export class UpdateSettingsDto {
   @ApiPropertyOptional({ type: BrandingDto })
   @IsOptional()
@@ -147,4 +174,14 @@ export class UpdateSettingsDto {
   @IsOptional()
   @IsObject()
   retention?: RetentionDto;
+
+  @ApiPropertyOptional({ type: TrainingSettingsDto })
+  @IsOptional()
+  @IsObject()
+  training?: TrainingSettingsDto;
+
+  @ApiPropertyOptional({ type: PostCampaignNotificationDto })
+  @IsOptional()
+  @IsObject()
+  postCampaignNotification?: PostCampaignNotificationDto;
 }

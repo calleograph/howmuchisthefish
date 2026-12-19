@@ -30,6 +30,9 @@ import { CustomFieldsModule } from './modules/custom-fields/custom-fields.module
 import { MaintenanceModule } from './modules/admin/maintenance/maintenance.module';
 import { UpdateModule } from './modules/admin/update/update.module';
 import { SyncModule } from './modules/sync/sync.module';
+import { GeoipModule } from './modules/geoip/geoip.module';
+import { WarningsModule } from './modules/warnings/warnings.module';
+import { AnalyticsModule } from './modules/analytics/analytics.module';
 
 @Module({
   imports: [
@@ -87,6 +90,9 @@ import { SyncModule } from './modules/sync/sync.module';
     MaintenanceModule,
     UpdateModule,
     SyncModule,
+    GeoipModule,
+    WarningsModule,
+    AnalyticsModule,
   ],
   providers: [
     // Порядок важен: Throttler → JwtAuthGuard (req.user) → PermissionsGuard (deny-by-default).
