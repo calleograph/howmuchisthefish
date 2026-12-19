@@ -27,7 +27,12 @@ import { LoginThrottleService } from './login-throttle.service';
 import { Public } from './public.decorator';
 import { AllowMfaPending, Authenticated } from './permissions.decorator';
 import { Principal } from './permissions';
-import { clearRefreshCookie, readCookie, setRefreshCookie } from './cookies';
+import {
+  clearRefreshCookie,
+  isCookieSecure,
+  readCookie,
+  setRefreshCookie,
+} from './cookies';
 
 const OIDC_STATE_COOKIE = 'hmf_oidc_state';
 
@@ -239,9 +244,7 @@ export class AuthController {
     res.cookie(OIDC_STATE_COOKIE, stateCookie, {
       httpOnly: true,
       sameSite: 'lax',
-      secure:
-        process.env.COOKIE_SECURE === 'true' ||
-        process.env.NODE_ENV === 'production',
+      secure: isCookieSecure(),
       path: '/api/auth/oidc',
       maxAge: 10 * 60 * 1000,
     });

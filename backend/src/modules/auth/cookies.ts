@@ -18,14 +18,23 @@ export function readCookie(req: Request, name: string): string | undefined {
   return undefined;
 }
 
+/**
+ * Secure-флаг cookie: явное COOKIE_SECURE=false разрешает HTTP-стенд даже при
+ * NODE_ENV=production (для HTTPS production значение по умолчанию true).
+ */
+export function isCookieSecure(): boolean {
+  const explicit = process.env.COOKIE_SECURE;
+  if (explicit === 'true') return true;
+  if (explicit === 'false') return false;
+  return process.env.NODE_ENV === 'production';
+}
+
 export function setRefreshCookie(
   res: Response,
   value: string,
   maxAgeMs: number,
 ) {
-  const secure =
-    process.env.COOKIE_SECURE === 'true' ||
-    process.env.NODE_ENV === 'production';
+  const secure = isCookieSecure();
   res.cookie('hmf_refresh', value, {
     httpOnly: true,
     sameSite: 'lax',
@@ -36,9 +45,7 @@ export function setRefreshCookie(
 }
 
 export function clearRefreshCookie(res: Response) {
-  const secure =
-    process.env.COOKIE_SECURE === 'true' ||
-    process.env.NODE_ENV === 'production';
+  const secure = isCookieSecure();
   res.clearCookie('hmf_refresh', {
     httpOnly: true,
     sameSite: 'lax',
