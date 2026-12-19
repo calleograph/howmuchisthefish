@@ -20,10 +20,10 @@ sap_set_env_value() {
 # Возвращает 0, если в файле остались незаменённые CHANGE_ME_* значения.
 sap_has_unfilled_placeholders() {
   local file="$1"
-  grep -qE '=CHANGE_ME_' "$file"
+  grep -vE '^[[:space:]]*#' "$file" | grep -qE 'CHANGE_ME_'
 }
 
 sap_list_unfilled_placeholders() {
   local file="$1"
-  grep -E '=CHANGE_ME_' "$file" | cut -d= -f1
+  grep -vE '^[[:space:]]*#' "$file" | grep -E 'CHANGE_ME_' | cut -d= -f1
 }

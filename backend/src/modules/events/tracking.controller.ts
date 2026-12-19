@@ -58,6 +58,7 @@ export class TrackingController {
     const result = await this.events.record({
       signedToken: dto.token,
       type: dto.type,
+      nonce: dto.nonce,
       userAgent: req.headers['user-agent'],
       ipAddress: req.ip,
     });
@@ -134,6 +135,7 @@ export class TrackingController {
       .record({
         signedToken: token,
         type: 'link_clicked',
+        skipNonceCheck: true,
         userAgent: req.headers['user-agent'],
         ipAddress: req.ip,
       })

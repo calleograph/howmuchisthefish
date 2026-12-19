@@ -50,7 +50,29 @@ cd howmuchisthefish
 
 ## SMTP
 
-После входа: «Настройки → SMTP» → добавьте релей (порт 465 или 587, TLS обязателен), «Тест» отправит проверочное письмо. Для локальной разработки используйте Mailpit (SMTP `mailpit:1025`, без TLS, допустимо только в dev).
+После входа: «Настройки → SMTP» → добавьте релей (порт 465 или 587, TLS обязателен, проверка сертификата включена), «Тест» отправит проверочное письмо. Для локальной разработки используйте Mailpit (SMTP `mailpit:1025`, без TLS, допустимо только в dev).
+
+Проверка SMTP с STARTTLS на стенде (тестовый релей с доверенным и самоподписанным сертификатом):
+
+```bash
+./tests/live/smtp-tls-certs.sh
+docker compose -f docker-compose.yml -f docker-compose.smtp-tls.yml up -d
+# В UI: профиль smtp-tls:587 (TLS) — тест проходит; smtp-tls:588 (самоподписанный) — отклоняется.
+```
+
+## OIDC (корпоративный SSO)
+
+В production задайте в `deployment/.env`: `OIDC_ENABLED=true`, `OIDC_ISSUER_URL=https://<idp>/realms/<realm>` (или другой issuer), `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET`, `OIDC_REDIRECT_URI=https://<DOMAIN>/api/auth/oidc/callback`, при необходимости `OIDC_DEFAULT_ROLE` (по умолчанию `VIEWER`) и перезапустите backend. На странице входа появится кнопка «Войти через корпоративный IdP (OIDC)»; новый пользователь создаётся при первом входе с ролью `OIDC_DEFAULT_ROLE`.
+
+Локальная проверка на тестовом IdP (Dex, профиль `docker-compose.oidc.yml`):
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.oidc.yml up -d
+# Для браузера на хосте добавьте в /etc/hosts: 127.0.0.1 dex
+# Вход: кнопка OIDC → oidc.user@example.local / Password123! (роль VIEWER)
+```
+
+SAML 2.0 в v1.0 не входит (ADR-0009): OIDC покрывает корпоративные IdP (Keycloak, Entra ID, Google Workspace, Okta).
 
 ## Проверка после установки
 

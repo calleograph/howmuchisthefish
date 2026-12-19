@@ -103,7 +103,12 @@ echo "Останавливаю backend (БД должна быть недост�
 $COMPOSE stop backend
 
 echo "Восстанавливаю базу данных..."
-$COMPOSE exec -T postgres pg_restore -U sap -d sap --clean --if-exists < "$WORKDIR/database.dump"
+# Пересоздаём БД: pg_restore --clean падает на секционированных таблицах pg-boss
+# (cannot drop inherited constraint). Backend остановлен, соединений нет.
+$COMPOSE exec -T postgres psql -v ON_ERROR_STOP=1 -U sap -d postgres \
+  -c "DROP DATABASE IF EXISTS sap WITH (FORCE);" \
+  -c "CREATE DATABASE sap OWNER sap;"
+$COMPOSE exec -T postgres pg_restore -U sap -d sap --exit-on-error < "$WORKDIR/database.dump"
 
 if [ -f "$WORKDIR/storage.tar.gz" ]; then
   echo "Восстанавливаю файловое хранилище..."

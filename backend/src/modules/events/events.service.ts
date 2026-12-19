@@ -235,11 +235,26 @@ export class EventsService {
   async record(params: {
     signedToken: string;
     type: TrackableEventType;
+    nonce?: string | null;
+    /** Внутренний доверенный вызов (например, /t/redirect уже проверил HMAC цели). */
+    skipNonceCheck?: boolean;
     userAgent?: string | null;
     ipAddress?: string | null;
   }): Promise<RecordedEventResult> {
     const rawToken = this.signer.verifySignedToken(params.signedToken);
     if (!rawToken) return { recorded: false };
+    // link_clicked/form_submitted с публичной страницы требуют валидный nonce
+    // (подпись, срок и привязка к токену цели); pixel/report/course_viewed — без nonce.
+    if (
+      !params.skipNonceCheck &&
+      (params.type === 'link_clicked' || params.type === 'form_submitted')
+    ) {
+      if (!this.signer.verifyNonce(params.nonce, rawToken)) {
+        throw new BadRequestException(
+          'Недействительный или просроченный nonce',
+        );
+      }
+    }
 
     const target = await this.loadTarget(rawToken);
     if (!target || !target.employee) return { recorded: false };

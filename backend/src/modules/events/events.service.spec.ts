@@ -176,6 +176,7 @@ describe('EventsService — подпись, дедупликация, формы
     const res = await events.record({
       signedToken: signed,
       type: 'link_clicked',
+      nonce: signer.createNonce('raw-token-1'),
     });
     expect(res.recorded).toBe(true);
     expect(res.redirectUrl).toBe('https://portal.example.org/');
@@ -200,6 +201,7 @@ describe('EventsService — подпись, дедупликация, формы
     const res = await events.record({
       signedToken: signed,
       type: 'form_submitted',
+      nonce: signer.createNonce('raw-token-1'),
     });
     expect(res.recorded).toBe(true);
     expect(res.redirectUrl).toMatch(
@@ -221,6 +223,7 @@ describe('EventsService — подпись, дедупликация, формы
     const res = await events.record({
       signedToken: signer.signToken('raw-token-1'),
       type: 'link_clicked',
+      nonce: signer.createNonce('raw-token-1'),
     });
     expect(res.redirectUrl).toBeUndefined();
   });

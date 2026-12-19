@@ -31,3 +31,6 @@ frontend/.vite/
 /backups/
 --full-page
 _private/
+
+# Тестовые сертификаты и локальные оверрайды
+deployment/certs/
