@@ -96,6 +96,9 @@ export class ReportDataService {
         ['events_opened', eventCounts.EMAIL_OPENED ?? 0],
         ['events_clicked', eventCounts.LINK_CLICKED ?? 0],
         ['events_submitted', eventCounts.FORM_SUBMITTED ?? 0],
+        ['events_warning_viewed', eventCounts.WARNING_VIEWED ?? 0],
+        ['events_course_viewed', eventCounts.COURSE_VIEWED ?? 0],
+        ['events_notification_sent', eventCounts.NOTIFICATION_SENT ?? 0],
         ['events_reported_phishing', eventCounts.REPORTED_PHISHING ?? 0],
       ],
     };

@@ -61,8 +61,12 @@ export class ReportsController {
   @Get('campaigns/:id/export.csv')
   @Permissions('reports:export')
   @Header('Content-Type', 'text/csv; charset=utf-8')
-  async exportCampaign(@Param('id') id: string, @Res() res: Response) {
-    const csv = await this.reports.exportCampaignEventsCsv(id);
+  async exportCampaign(
+    @Param('id') id: string,
+    @Req() req: Request & { user: Principal },
+    @Res() res: Response,
+  ) {
+    const csv = await this.reports.exportCampaignEventsCsv(id, req.user);
     res.set(
       'Content-Disposition',
       `attachment; filename="campaign-${id}-events.csv"`,

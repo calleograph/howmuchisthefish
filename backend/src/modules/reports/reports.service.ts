@@ -373,23 +373,41 @@ export class ReportsService {
     });
   }
 
-  /** Экспорт событий кампании в CSV (задание §2.6). */
-  async exportCampaignEventsCsv(campaignId: string): Promise<string> {
+  /**
+   * Экспорт событий кампании в CSV (задание §2.6). Включает гео-данные
+   * (ADR-0012); полный IP — только при праве secrets:reveal, иначе маска.
+   */
+  async exportCampaignEventsCsv(
+    campaignId: string,
+    actor?: Principal,
+  ): Promise<string> {
+    const canReveal = actor ? hasPermission(actor, 'secrets:reveal') : false;
     const events = await this.prisma.campaignEvent.findMany({
       where: { campaignId },
       include: { target: { include: { employee: true } } },
       orderBy: { createdAt: 'asc' },
     });
 
-    const header = 'email,event_type,is_suspicious_automated,created_at\n';
+    const header =
+      'email,event_type,is_suspicious_automated,created_at,ip_address,geo_country,geo_region,geo_city,geo_lat,geo_lon,geo_internal\n';
     const rows = events
       .map((e) => {
         const email = e.target.employee?.email ?? '';
+        const ip = canReveal
+          ? (e.ipAddress ?? '')
+          : (maskIp(e.ipAddress) ?? '');
         return [
           csvEscape(email),
           e.type,
           e.isSuspiciousAutomated,
           e.createdAt.toISOString(),
+          csvEscape(ip),
+          csvEscape(e.geoCountry ?? ''),
+          csvEscape(e.geoRegion ?? ''),
+          csvEscape(e.geoCity ?? ''),
+          e.geoLat ?? '',
+          e.geoLon ?? '',
+          e.geoInternal,
         ].join(',');
       })
       .join('\n');
