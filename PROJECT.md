@@ -2,6 +2,11 @@
 
 Текущее состояние проекта. Обновляется после каждого законченного изменения. Журнал изменений — в [HISTORY.md](HISTORY.md).
 
+> **Актуальное состояние — v1.0.0 (19.12.2026, ветка `feat/recon-application` → PR в `main`).** Переработка по разведке StopPhish завершена и финализирована: см. [docs/FINAL_REPORT.md](docs/FINAL_REPORT.md), [docs/FINALIZATION_LOG.md](docs/FINALIZATION_LOG.md), [docs/RELEASE_CHECKLIST.md](docs/RELEASE_CHECKLIST.md), [docs/OPERATIONS.md](docs/OPERATIONS.md), [docs/00-README.md](docs/00-README.md), [CHANGELOG.md](CHANGELOG.md). Разделы ниже, начиная с «Известные ограничения»/дат 2026-11-09, — исторический снимок v0.3–0.4; актуальные ограничения и риски — `docs/FINAL_REPORT.md §5` и `docs/risk-register.md`.
+>
+> Кратко v1.0: NestJS 11 + Prisma 6 (PostgreSQL 16) + pg-boss, React 19/Vite, screenshot-service (Playwright + SSRF-пиннинг `safe-proxy.js`), root-helper (systemd). Реализованы сессии/TOTP/OIDC, RBAC deny-by-default, аудит, durable-доставка с вложениями/окнами/per-SMTP throttling, расширенная аудитория с preview, ZIP-архивы страниц, LDAP/OData/syncTree, CSV с группами и доп. полями, PDF/CSV/XLSX-отчёты, вебхуки, метрики Prometheus.
+
+
 ## Назначение
 
 Платформа для контролируемых учебных фишинговых рассылок (security awareness training). Организация рассылает сотрудникам имитации фишинговых писем, отслеживает открытия/переходы/отправки форм, при необходимости фиксирует факт реальной компрометации (ввод пароля), формирует отчётность для руководителя. Публичный open-source проект (github.com/calleograph/howmuchisthefish), развёртывается самостоятельно через Docker Compose на собственном сервере заказчика.

@@ -17,9 +17,9 @@ PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 DEPLOY_DIR="$PROJECT_ROOT/deployment"
 
 # Каталог обмена: непривилегированный контейнер (uid 10001, см.
-# backend/Dockerfile) пишет сюда, root-служба читает. Права 1777 (sticky bit)
-# — любой может создать файл, но удалить только владелец или root, что не
-# даёт одному процессу удалить/подменить запрос другого раньше обработки.
+# backend/Dockerfile) пишет сюда, root-служба читает. Права 700, владелец
+# 10001:10001 (как в install.sh): другие локальные пользователи хоста не
+# читают статусы и не могут подменить запрос/результат.
 EXCHANGE_DIR="${SAP_EXCHANGE_DIR:-/var/lib/howmuchisthefish/updater}"
 REQUEST_FILE="$EXCHANGE_DIR/request.json"
 RESULT_FILE="$EXCHANGE_DIR/result.json"
@@ -68,6 +68,7 @@ run_sterile() {
   env -i PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
          HOME="/root" \
          SAP_DEPLOY_DIR="$DEPLOY_DIR" \
+         SAP_EXCHANGE_DIR="$EXCHANGE_DIR" \
          "$@"
 }
 
@@ -126,7 +127,8 @@ process_request() {
 }
 
 mkdir -p "$EXCHANGE_DIR"
-chmod 1777 "$EXCHANGE_DIR"
+chown 10001:10001 "$EXCHANGE_DIR" 2>/dev/null || true
+chmod 700 "$EXCHANGE_DIR"
 
 # Heartbeat — отдельный от status.json признак живости (архитектура из
 # «Переговорки»): status.json пишет apply_update.sh только на смену этапа и

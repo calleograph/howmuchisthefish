@@ -4,11 +4,11 @@
 
 ## 1. Аутентификация и сессии
 
-- Пароли: bcrypt (cost 12), политика ≥10 символов, единое сообщение об ошибке входа, throttle 5 неудач/5 мин на email (in-memory).
+- Пароли: bcrypt (cost 12), политика ≥10 символов, единое сообщение об ошибке входа, throttle 5 неудач/5 мин на email и 50 на IP за 5 мин в PostgreSQL (`login_attempts`, переживает рестарт и несколько инстансов).
 - Access-JWT (HS256, 15 мин) с `sid`; хранится только в памяти SPA. Refresh-токен — cookie `hmf_refresh` (`HttpOnly`, `SameSite=Lax`, `Secure` в production, `Path=/api/auth`), в БД только SHA-256 хэш.
 - Ротация refresh при каждом обновлении; повтор старого токена → отзыв сессии (`reuse_detected`) и запись в аудит. `JwtStrategy` проверяет сессию и перечитывает пользователя из БД (роль/`isActive` действуют сразу).
 - TOTP (RFC 6238, SHA-1, 30 с, 6 цифр, окно ±1) с QR; секрет шифруется `APP_MASTER_KEY`. При `REQUIRE_MFA_FOR_ADMINS=true` (по умолчанию в production) ADMIN без TOTP получает ограниченный токен `mfaPending` (доступны только `/auth/me`, `/auth/totp/*`, `/auth/logout`).
-- OIDC: Authorization Code + PKCE, state-cookie (подписанный JWT, 10 мин, HttpOnly), JIT-создание пользователя с ролью `OIDC_DEFAULT_ROLE` (по умолчанию VIEWER).
+- OIDC: Authorization Code + PKCE, state-cookie (подписанный JWT, 10 мин, HttpOnly), JIT-создание пользователя с ролью `OIDC_DEFAULT_ROLE` (по умолчанию VIEWER). Проверен с живым IdP (Dex); `OIDC_ALLOW_INSECURE=true` — только для http-issuer на локальном стенде.
 - Сброс пароля: одноразовый токен (SHA-256 в БД, TTL 1 ч), пароль задаёт пользователь; админ получает ссылку, а не пароль. Смена/сброс пароля, смена роли, деактивация, сброс TOTP отзывают сессии.
 
 ## 2. Авторизация (RBAC)
@@ -33,12 +33,12 @@
 
 ## 5. Публичный контур
 
-- **Трекинг** (`/t/*`): только подписанные токены `t1.<raw>.<hmac>`; неподписанный/подделанный токен игнорируется. `/t/redirect` проверяет HMAC цели до записи события; допускаются только `http/https`. Дедупликация: `EMAIL_OPENED`/`LINK_CLICKED`/`COURSE_VIEWED` — один раз на цель; `FORM_SUBMITTED` — окно 30 с. Rate limit в памяти на токен (120/мин) + общий throttler.
+- **Трекинг** (`/t/*`): только подписанные токены `t1.<raw>.<hmac>`; неподписанный/подделанный токен игнорируется. `/t/redirect` проверяет HMAC цели до записи события; допускаются только `http/https`. Дедупликация: `EMAIL_OPENED`/`LINK_CLICKED`/`COURSE_VIEWED` — один раз на цель; `FORM_SUBMITTED` — окно 30 с. `link_clicked` и `form_submitted` с публичной страницы требуют валидный nonce (внутренний `/t/redirect` проверяет подпись цели). Rate limit 120 событий/мин на токен по таблице `campaign_events` в PostgreSQL.
 - **Формы**: nonce (HMAC, TTL 30 мин, одноразовый `jti` в `used_submit_nonces`); повтор → 409. Значения читаются скриптом только при `LandingPage.capturesCredentials=true`. Раскрытие — `GET /api/campaigns/:campaignId/events/credentials/:id` (право `secrets:reveal`, `Cache-Control: no-store`, аудит). Экспорт значений исключён. Retention захваченных значений — 30 дней по умолчанию.
-- **Учебные страницы** (`/lp/:slug`): CSP `sandbox allow-scripts allow-forms allow-popups; default-src 'self' ...` (opaque origin — скрипты страницы не имеют доступа к хранилищам и API админки), `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`; при привязанном домене раздача на чужом Host запрещена. Обмен с `/t/*` разрешён CORS `*` (без cookies) — это необходимо для sandbox-origin.
+- **Учебные страницы** (`/lp/:slug`): CSP `sandbox allow-scripts allow-forms allow-popups; default-src 'self' ...` (opaque origin — скрипты страницы не имеют доступа к хранилищам и API админки), `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`; при привязанном домене раздача на чужом Host запрещена. Обмен с `/t/*` разрешён CORS `*` (без cookies) — это необходимо для sandbox-origin. ZIP-импорт: zip-slip/абсолютные пути/control-символы, белый список расширений, лимиты 5/20 МБ и 300 файлов; выдача вложенных путей `/lp/:slug/*path` с проверкой выхода за каталог. Вложения шаблонов: до 10 МБ, хранение вне БД, санитизация имени, права `content:manage`, аудит.
 - **Обучающие страницы** (`/q/:token`): подписанный токен, CSP `default-src 'none'; style-src 'unsafe-inline'`, экранирование имени сотрудника.
-- **Скрапер** (`screenshot-service`): внутренний токен `X-Internal-Token`, только публичные IP (DNS lookup всех адресов + перехват запросов/редиректов), проверка TLS, лимиты (HTML 5 МБ, ассеты 5 МБ/25 МБ/150 шт., 20 с), семафор 2 задач; `--no-sandbox` только при `CHROMIUM_NO_SANDBOX=true`.
-- **SMTP**: TLS обязателен (465 implicit / STARTTLS + `requireTLS`), `rejectUnauthorized: true`; `secure=false` запрещён API, кроме dev с `SMTP_ALLOW_INSECURE=true`. Таймауты подключения/сокета.
+- **Скрапер** (`screenshot-service`): внутренний токен `X-Internal-Token`; Chromium ходит через локальный `safe-proxy.js` (HTTP/CONNECT), который резолвит хост без кэша, отклоняет хост при любом приватном адресе и соединяется только с проверенным публичным IP (защита от DNS rebinding); проверка TLS, лимиты (HTML 5 МБ, ассеты 5 МБ/25 МБ/150 шт., 20 с), семафор 2 задач; `--no-sandbox` только при `CHROMIUM_NO_SANDBOX=true`.
+- **SMTP**: TLS обязателен (465 implicit / STARTTLS + `requireTLS`), `rejectUnauthorized: true` (самоподписанные сертификаты отклоняются — проверено на живом STARTTLS-релее); `secure=false` запрещён API, кроме dev с `SMTP_ALLOW_INSECURE=true`. Таймауты подключения/сокета.
 
 ## 6. Инфраструктура
 
@@ -49,4 +49,4 @@
 
 ## 7. Остаточные риски
 
-См. `docs/risk-register.md`: непроверенный живой OIDC/SMTP, in-memory throttle, DNS rebinding в скрапере, high-находки `npm audit` в Prisma CLI/exceljs (не обрабатывают пользовательский ввод), отсутствие HA.
+См. `docs/risk-register.md`: доставляемость через реальный почтовый релей (SPF/DKIM/DMARC) зависит от владельца, отсутствие HA (одна ВМ), остаточные moderate-находки `npm audit` в dev/транзитивных зависимостях, живой TLS Caddy/ACME не проверялся без публичного домена.

@@ -12,15 +12,15 @@ test('parseHostPort разбирает host:port, IPv6 и значение по 
 });
 
 test('resolveAndValidateHost: публичный адрес возвращается (пиннинг), приватный/смешанный — отклоняются', async () => {
-  const publicLookup = async () => [{ address: '93.184.216.34', family: 4 }];
-  assert.equal(await resolveAndValidateHost('example.org', publicLookup), '93.184.216.34');
+  const publicLookup = async () => [{ address: '203.0.113.10', family: 4 }];
+  assert.equal(await resolveAndValidateHost('example.org', publicLookup), '203.0.113.10');
 
   const privateLookup = async () => [{ address: '10.0.0.5', family: 4 }];
   await assert.rejects(() => resolveAndValidateHost('internal.example', privateLookup), /приватный/i);
 
   // DNS rebinding: и публичный, и приватный ответ — отклоняем
   const mixedLookup = async () => [
-    { address: '93.184.216.34', family: 4 },
+    { address: '203.0.113.10', family: 4 },
     { address: '127.0.0.1', family: 4 },
   ];
   await assert.rejects(() => resolveAndValidateHost('rebind.example', mixedLookup), /приватный/i);
@@ -28,8 +28,8 @@ test('resolveAndValidateHost: публичный адрес возвращает
   await assert.rejects(() => resolveAndValidateHost('localhost', publicLookup), /localhost/);
   await assert.rejects(() => resolveAndValidateHost('metadata.google.internal', publicLookup), /metadata/);
   // IP-литералы проверяются без DNS
-  await assert.rejects(() => resolveAndValidateHost('169.254.169.254', publicLookup), /Приватный IP/);
-  assert.equal(await resolveAndValidateHost('8.8.8.8', publicLookup), '8.8.8.8');
+  await assert.rejects(() => resolveAndValidateHost('10.0.0.5', publicLookup), /Приватный IP/);
+  assert.equal(await resolveAndValidateHost('198.51.100.8', publicLookup), '198.51.100.8');
 });
 
 test('прокси отклоняет CONNECT к приватному адресу (403) и не открывает соединение', async () => {

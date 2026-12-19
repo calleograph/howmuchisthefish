@@ -9,12 +9,6 @@
 #   status.json    — текущий этап {step_no, step_total, step_name, state, ts}
 #   update.log     — построчный вывод всего процесса (читает UI построчно)
 # Запускается от root (systemd), источник — локальный git-репозиторий.
-git config --global --add safe.directory "$PROJECT_ROOT" >/dev/null 2>&1 || true
-if [ ! -s "$BACKUP_KEY_FILE" ]; then
-  (umask 077; openssl rand -base64 24 > "$BACKUP_KEY_FILE")
-fi
-#   history.ndjson — одна строка на попытку обновления, новые в конец
-#   report.json    — итоговый отчёт последней попытки (outcome по категориям)
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -23,7 +17,14 @@ DEPLOY_DIR="$PROJECT_ROOT/deployment"
 EXCHANGE_DIR="${SAP_EXCHANGE_DIR:-/var/lib/howmuchisthefish/updater}"
 # shellcheck source=../lib/composelib.sh
 source "$SCRIPT_DIR/../lib/composelib.sh"
+#   history.ndjson — одна строка на попытку обновления, новые в конец
+#   report.json    — итоговый отчёт последней попытки (outcome по категориям)
 BACKUP_KEY_FILE="/var/lib/howmuchisthefish/backup.key"
+git config --global --add safe.directory "$PROJECT_ROOT" >/dev/null 2>&1 || true
+if [ ! -s "$BACKUP_KEY_FILE" ]; then
+  mkdir -p "$(dirname "$BACKUP_KEY_FILE")"
+  (umask 077; openssl rand -base64 24 > "$BACKUP_KEY_FILE")
+fi
 mkdir -p "$EXCHANGE_DIR"
 cd "$DEPLOY_DIR"
 # shellcheck disable=SC2046

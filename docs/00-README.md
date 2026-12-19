@@ -13,18 +13,21 @@
 | [architecture.md](architecture.md) | Архитектура (C4-подобные диаграммы Mermaid), модули, sequence-сценарии, безопасность, деплой | ✅ актуален |
 | [roadmap.md](roadmap.md) | Этапы P0–P3 с критериями приёмки и статусами | ✅ актуален |
 | [migration-plan.md](migration-plan.md) | Перенос данных из legacy-продукта и отказ от legacy-mailserver | ✅ актуален |
-| [deviations.md](deviations.md) | Осознанные отклонения от StopPhish (D-01…D-22) | ✅ актуален |
-| [open-questions.md](open-questions.md) | Реально блокирующие вопросы владельцу | ✅ актуален |
-| [risk-register.md](risk-register.md) | Риски и митигации | ✅ актуален |
+| [deviations.md](deviations.md) | Осознанные отклонения от StopPhish (D-01…D-26) | ✅ актуален |
+| [open-questions.md](open-questions.md) | Реально блокирующие вопросы владельцу (Q-02 закрыт ADR-0009; Q-01 проверен с Dex) | ✅ актуален |
+| [risk-register.md](risk-register.md) | Риски и митигации (R-01…R-20) | ✅ актуален |
+| [finalization-plan.md](finalization-plan.md) / [FINALIZATION_LOG.md](FINALIZATION_LOG.md) | План финализации v1.0 и журнал фактических проверок (Docker, install, OIDC, SMTP-TLS, backup/restore, update-rollback) | ✅ актуальны |
+| [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md) / [FINAL_REPORT.md](FINAL_REPORT.md) | Чек-лист выпуска и итоговый отчёт финализации | ✅ актуальны |
 | [RECON_APPLICATION_LOG.md](RECON_APPLICATION_LOG.md) | Журнал применения разведки: этапы, решения, коммиты | ✅ актуален |
 | [openapi.json](openapi.json) | OpenAPI-спецификация (генерируется `npm run openapi`) | ✅ актуален |
-| [adr/](adr/) | ADR-0001…0008 (стек, auth, RBAC/аудит, трекинг/формы, доставка, контент/скрапер, legacy-исключения, отчёты/dev) | ✅ актуальны |
+| [adr/](adr/) | ADR-0001…0011 (стек, auth, RBAC/аудит, трекинг/формы, доставка, контент/скрапер, legacy-исключения, отчёты/dev, SAML, fingerprint/WYSIWYG, финализация v1.0) | ✅ актуальны |
 
 ## Эксплуатационная документация
 
 | Документ | Статус |
 |---|---|
-| [INSTALL.md](INSTALL.md) | ✅ обновлён под v1.0 (install.sh, seed, compose) |
+| [OPERATIONS.md](OPERATIONS.md) | ✅ эксплуатация v1.0: обновление, бэкапы/RPO/RTO, мониторинг/алерты, инциденты, секреты, OIDC/SMTP-TLS, масштабирование и HA |
+| [INSTALL.md](INSTALL.md) | ✅ обновлён под v1.0 (install.sh, seed, compose, OIDC/Dex, SMTP-TLS) |
 | [SECURITY.md](SECURITY.md) | ✅ обновлён под v1.0 |
 | [CONFIGURATION.md](CONFIGURATION.md) | ⚠️ частично устарел: актуальный список переменных — `backend/.env.example` и `deployment/.env.example` |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | ⚠️ исторический; актуальная архитектура — `architecture.md` |

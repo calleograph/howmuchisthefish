@@ -40,7 +40,7 @@ flowchart TB
   FE -->|same-origin /api| BE
 ```
 
-- **Нет Redis и NATS**: очередь — pg-boss в PostgreSQL (ADR-0001), rate limit и сессии — PostgreSQL/in-memory. Это сознательное упрощение относительно StopPhish (Redis + NATS + 6 микросервисов) для одной организации.
+- **Нет Redis и NATS**: очередь — pg-boss в PostgreSQL (ADR-0001), сессии, throttle логина (`login_attempts`) и rate limit трекинга (`campaign_events`) — PostgreSQL; in-memory осталось только локальное окно per-SMTP throttling в worker. Это сознательное упрощение относительно StopPhish (Redis + NATS + 6 микросервисов) для одной организации.
 - **frontend** отдаёт SPA и проксирует `/api`, `/lp/`, `/t/`, `/q/`, `/health`, `/metrics` на backend; статические страницы `/lp/*` не находятся на одном origin с админ-сессией в localStorage (access-токен хранится только в памяти, ADR-0002), а CSP `sandbox` дополнительно изолирует пользовательский HTML.
 - **screenshot-service** опционален, изолирован, требует `X-Internal-Token`, проверяет URL (SSRF) и TLS.
 

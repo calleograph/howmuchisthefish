@@ -1785,6 +1785,132 @@
         ]
       }
     },
+    "/api/templates/{id}/attachments": {
+      "get": {
+        "operationId": "TemplatesController_listAttachments",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "tags": [
+          "templates"
+        ]
+      },
+      "post": {
+        "operationId": "TemplatesController_uploadAttachment",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "tags": [
+          "templates"
+        ]
+      }
+    },
+    "/api/templates/{id}/attachments/{attachmentId}/download": {
+      "get": {
+        "operationId": "TemplatesController_downloadAttachment",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "attachmentId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "tags": [
+          "templates"
+        ]
+      }
+    },
+    "/api/templates/{id}/attachments/{attachmentId}": {
+      "delete": {
+        "operationId": "TemplatesController_removeAttachment",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "attachmentId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "tags": [
+          "templates"
+        ]
+      }
+    },
     "/api/pages": {
       "get": {
         "operationId": "PagesController_list",
@@ -1968,6 +2094,53 @@
         ]
       }
     },
+    "/api/pages/import-archive": {
+      "post": {
+        "operationId": "PagesController_importArchive",
+        "parameters": [],
+        "responses": {
+          "201": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "tags": [
+          "pages"
+        ]
+      }
+    },
+    "/api/pages/{id}/export-archive": {
+      "get": {
+        "operationId": "PagesController_exportArchive",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "tags": [
+          "pages"
+        ]
+      }
+    },
     "/api/pages/clone-preview": {
       "post": {
         "operationId": "PagesController_clonePreview",
@@ -2100,6 +2273,29 @@
             "name": "token",
             "required": true,
             "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "tags": [
+          "public-pages"
+        ]
+      }
+    },
+    "/lp/{slug}/{path}": {
+      "get": {
+        "operationId": "PublicPagesController_pageFile",
+        "parameters": [
+          {
+            "name": "slug",
+            "required": true,
+            "in": "path",
             "schema": {
               "type": "string"
             }
@@ -2921,6 +3117,35 @@
         ],
         "responses": {
           "200": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "tags": [
+          "campaigns"
+        ]
+      }
+    },
+    "/api/campaigns/audience/preview": {
+      "post": {
+        "operationId": "CampaignsController_previewAudience",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AudienceDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
             "description": ""
           }
         },
@@ -4159,6 +4384,35 @@
         ]
       }
     },
+    "/api/sync-sources/tree": {
+      "post": {
+        "operationId": "SyncController_syncTree",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SyncTreeDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "tags": [
+          "sync"
+        ]
+      }
+    },
     "/api/sync-sources/{id}/run": {
       "post": {
         "operationId": "SyncController_run",
@@ -4869,6 +5123,10 @@
           },
           "isDefault": {
             "type": "boolean"
+          },
+          "maxPerMinute": {
+            "type": "number",
+            "description": "Лимит писем в минуту через этот SMTP-профиль (per-SMTP throttling)"
           }
         },
         "required": [
@@ -4905,6 +5163,10 @@
           },
           "isDefault": {
             "type": "boolean"
+          },
+          "maxPerMinute": {
+            "type": "number",
+            "description": "Лимит писем в минуту через этот SMTP-профиль (per-SMTP throttling)"
           }
         }
       },
@@ -4937,6 +5199,45 @@
           "templateId",
           "toAddress",
           "smtpConfigId"
+        ]
+      },
+      "AudienceDto": {
+        "type": "object",
+        "properties": {
+          "mode": {
+            "type": "string",
+            "enum": [
+              "all",
+              "selected"
+            ]
+          },
+          "includedGroupIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "includedUserIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "excludedGroupIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "excludedUserIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "mode"
         ]
       },
       "PostActionDto": {
@@ -5014,6 +5315,36 @@
           "count"
         ]
       },
+      "SendWindowDto": {
+        "type": "object",
+        "properties": {
+          "days": {
+            "description": "Дни недели: 1 = пн … 7 = вс",
+            "type": "array",
+            "items": {
+              "type": "number"
+            }
+          },
+          "timeFrom": {
+            "type": "string",
+            "description": "Начало окна, HH:MM"
+          },
+          "timeTo": {
+            "type": "string",
+            "description": "Конец окна, HH:MM"
+          },
+          "timezone": {
+            "type": "string",
+            "description": "Часовой пояс IANA, например Europe/Moscow"
+          }
+        },
+        "required": [
+          "days",
+          "timeFrom",
+          "timeTo",
+          "timezone"
+        ]
+      },
       "CreateCampaignDto": {
         "type": "object",
         "properties": {
@@ -5078,6 +5409,22 @@
             "items": {
               "type": "string"
             }
+          },
+          "audience": {
+            "description": "Расширенная аудитория include/exclude (несовместима с employeeIds/groupIds/segment/random)",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/AudienceDto"
+              }
+            ]
+          },
+          "sendWindow": {
+            "description": "Окно рассылки по дням недели и времени",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SendWindowDto"
+              }
+            ]
           }
         },
         "required": [
@@ -5149,6 +5496,12 @@
             "items": {
               "type": "string"
             }
+          },
+          "audience": {
+            "$ref": "#/components/schemas/AudienceDto"
+          },
+          "sendWindow": {
+            "$ref": "#/components/schemas/SendWindowDto"
           }
         }
       },
@@ -5405,6 +5758,112 @@
         },
         "required": [
           "action"
+        ]
+      },
+      "SyncTreeUserDto": {
+        "type": "object",
+        "properties": {
+          "email": {
+            "type": "string"
+          },
+          "firstName": {
+            "type": "string"
+          },
+          "lastName": {
+            "type": "string"
+          },
+          "department": {
+            "type": "string"
+          },
+          "position": {
+            "type": "string"
+          },
+          "externalId": {
+            "type": "string"
+          },
+          "groupKeys": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "email"
+        ]
+      },
+      "SyncTreeGroupDto": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string",
+            "description": "Ключ группы во внешней системе (по умолчанию = name)"
+          },
+          "name": {
+            "type": "string"
+          },
+          "parentKey": {
+            "type": "string",
+            "description": "Ключ родительской группы (иерархия)"
+          },
+          "parentName": {
+            "type": "string"
+          }
+        }
+      },
+      "SyncTreeRelationDto": {
+        "type": "object",
+        "properties": {
+          "userEmail": {
+            "type": "string"
+          },
+          "email": {
+            "type": "string"
+          },
+          "groupKey": {
+            "type": "string"
+          },
+          "groupName": {
+            "type": "string"
+          }
+        }
+      },
+      "SyncTreeDto": {
+        "type": "object",
+        "properties": {
+          "users": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SyncTreeUserDto"
+            }
+          },
+          "groups": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SyncTreeGroupDto"
+            }
+          },
+          "relations": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SyncTreeRelationDto"
+            }
+          },
+          "strategy": {
+            "type": "string",
+            "enum": [
+              "add",
+              "replace"
+            ],
+            "default": "add"
+          },
+          "sourceId": {
+            "type": "string",
+            "description": "Логический идентификатор источника (разделяет наборы данных)"
+          }
+        },
+        "required": [
+          "users"
         ]
       },
       "CreateSyncSourceDto": {
