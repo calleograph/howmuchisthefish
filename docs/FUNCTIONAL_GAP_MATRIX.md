@@ -1,3 +1,5 @@
+> **Статус:** документ предыдущей версии (v0.3–0.4), частично устарел. Актуальные материалы v1.0 — в [00-README.md](00-README.md) (architecture.md, feature-matrix.md, current-state.md, SECURITY.md, INSTALL.md).
+
 # Матрица функциональной полноты (аудит 2026-11-09)
 
 Сопоставление текущей реализации HowMuchIsTheFish с функциональной картой донора StopPhish, GoPhish и Microsoft Attack Simulation Training. Чистый аудит — основа для планирования дальнейшей разработки (см. PROJECT.md → «Текущие незавершённые задачи»).

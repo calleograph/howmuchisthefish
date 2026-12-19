@@ -1,94 +1,71 @@
-# Установка
+# Установка HowMuchIsTheFish v1.0
 
-## Предварительные требования
+## Вариант 1. Локально / демо (Docker Compose)
 
-См. [SYSTEM_REQUIREMENTS.md](SYSTEM_REQUIREMENTS.md). Поддерживаются Ubuntu
-22.04+/24.04+ и Debian 12+/13+.
-
-## Установка с нуля
+Требования: Docker Engine 24+ с Docker Compose v2, ~2 ГБ RAM (сборка образов — больше), свободные порты 8080 (приложение), 1025/8025 (Mailpit).
 
 ```bash
-git clone <url-репозитория> howmuchisthefish
+cd product
+docker compose up -d --build
+```
+
+- Приложение: http://localhost:8080
+- Mailpit: http://localhost:8025
+- Демо-вход: `admin@example.local` / `DevAdmin12345!` (переопределяется `SEED_ADMIN_PASSWORD`); роли `operator@`, `viewer@`, `auditor@example.local` — тот же пароль.
+- Backend при старте выполняет `prisma migrate deploy`, `prisma/seed.js` (идемпотентно) и запускает планировщик и очередь pg-boss.
+- Данные: тома `pgdata` и `storage`; удалить: `docker compose down -v`.
+
+> В корневом compose `NODE_ENV=development`, `COOKIE_SECURE=false`, `REQUIRE_MFA_FOR_ADMINS=false`, `SMTP_ALLOW_INSECURE=true` — только для локального http и Mailpit. Для production используйте вариант 2.
+
+## Вариант 2. Production на сервере (Docker Compose)
+
+Требования: Ubuntu 22.04/24.04 (или аналог с systemd), 2 CPU / 4 ГБ RAM / 20 ГБ диска, Docker + Compose, открытые 80/443 (режим Caddy) или внешний reverse-proxy.
+
+```bash
+git clone <repo-url> howmuchisthefish
 cd howmuchisthefish
-./scripts/install.sh
+./scripts/install.sh                       # Caddy + Let's Encrypt
+# или
+./scripts/install.sh --proxy external      # backend/frontend на 127.0.0.1:3000/8080
 ```
 
-Установщик выполняет по порядку:
+Что делает установщик (этапы `prerequisites → dirs → secrets → build → database → migrations → seed → services → healthcheck → proxy → root_helper → done`):
 
-1. **prerequisites** — проверяет и при необходимости ставит Docker, Docker
-   Compose plugin, curl, openssl.
-2. **dirs** — создаёт `deployment/.env` из `.env.example`, если его ещё нет.
-3. **secrets** — генерирует `DB_PASSWORD`, `JWT_SECRET`, `APP_MASTER_KEY`
-   автоматически (`openssl rand -hex 32`). Домен (`DOMAIN`,
-   `PUBLIC_BASE_URL`) нужно задать вручную — установщик остановится и
-   укажет, что именно заполнить в `deployment/.env`.
-4. **build** — собирает образы backend и frontend.
-5. **database** — поднимает PostgreSQL, ждёт готовности.
-6. **migrations** — применяет миграции схемы (`prisma migrate deploy`).
-7. **services** — запускает все сервисы.
-8. **healthcheck** — ждёт, пока backend ответит на `/health`.
-9. **proxy** — настраивает публикацию (см. ниже).
+1. Проверяет/ставит пакеты, добавляет пользователя в группу docker.
+2. Создаёт `deployment/.env` из `.env.example` и генерирует `DB_PASSWORD`, `JWT_SECRET`, `APP_MASTER_KEY`, `SEED_ADMIN_PASSWORD`; прописывает `TLS_MODE`.
+   - **Заполните вручную** `DOMAIN` и `PUBLIC_BASE_URL` (и при необходимости `OIDC_*`, `SEED_ADMIN_EMAIL`).
+3. Собирает образы (backend, frontend, screenshot-service).
+4. Поднимает PostgreSQL, применяет миграции, создаёт первого администратора (`admin@example.local` + пароль из `SEED_ADMIN_PASSWORD`).
+5. Запускает сервисы, ждёт `/health`, настраивает root-helper (systemd, каталог обмена `/var/lib/howmuchisthefish/updater` с правами 700).
 
-Если какой-то этап упал, исправьте причину и продолжите с него же, не
-начиная сначала:
+Продолжить после сбоя: `./scripts/install.sh --from <этап>`. Проверить план: `--dry-run`.
+
+Первый вход: `https://<DOMAIN>` → `admin@example.local` → пароль из `deployment/.env` (`SEED_ADMIN_PASSWORD`). При `REQUIRE_MFA_FOR_ADMINS=true` (по умолчанию) администратор сразу попадёт на страницу «Безопасность» и должен включить TOTP, после чего перелогиниться. Затем смените пароль.
+
+### Режим external-proxy
+
+- Backend: `127.0.0.1:3000` (REST `/api/`, страницы `/lp/*`, `/t/*`, `/q/*`, `/health`, `/metrics`, `/internal/tls-ask`).
+- Frontend: `127.0.0.1:8080` (SPA; уже проксирует `/api`, `/lp`, `/t`, `/q`, `/health`, `/metrics` на backend).
+- Внешний proxy должен проксировать всё на frontend (или `/api`, `/lp`, `/t`, `/q` на backend, остальное на frontend) и передавать `Host`/`X-Forwarded-*`. TLS-сертификаты для учебных страниц настраиваются на стороне внешнего proxy (Caddy on-demand доступен только в режиме `caddy`).
+
+## SMTP
+
+После входа: «Настройки → SMTP» → добавьте релей (порт 465 или 587, TLS обязателен), «Тест» отправит проверочное письмо. Для локальной разработки используйте Mailpit (SMTP `mailpit:1025`, без TLS, допустимо только в dev).
+
+## Проверка после установки
 
 ```bash
-./scripts/install.sh --from migrations
+curl -fsS https://<DOMAIN>/health
+curl -fsS https://<DOMAIN>/api/auth/methods
+docker compose -f deployment/compose.yml -f deployment/compose.caddy.yml logs --tail=50 backend
 ```
 
-Посмотреть план без выполнения:
+## Резервные копии и обновление
 
-```bash
-./scripts/install.sh --dry-run
-```
+- Бэкап: `./scripts/backup.sh` (шифрованный архив БД + storage + `.env` в `backups/`, пароль печатается один раз; для cron/root-helper — `--password-file`).
+- Восстановление: `./scripts/restore.sh backups/<файл>.tar.gz.enc` (интерактивно) или `--force --password-file FILE` (автоматически).
+- Обновление: «Настройки → Обновление» (root-helper) или вручную `git checkout vX && docker compose ... build && migrate deploy && up -d`.
 
-## Публикация: два варианта
+## Удаление
 
-### Вариант 1 — встроенный HTTPS (по умолчанию)
-
-Установщик поднимает [Caddy](https://caddyserver.com/), который публикует
-80/443 и сам получает сертификат Let's Encrypt по домену из `DOMAIN` в
-`.env`. Требуется, чтобы DNS A-запись домена указывала на этот сервер и
-порты 80/443 были доступны снаружи.
-
-### Вариант 2 — за внешним reverse proxy организации
-
-Если у организации уже есть свой nginx/Caddy/Traefik с централизованным
-TLS:
-
-```bash
-./scripts/install.sh --proxy external
-```
-
-Backend слушает `127.0.0.1:3000`, frontend — `127.0.0.1:8080` (порты
-настраиваются в `.env`). Настройте свой reverse proxy по схеме в
-[ARCHITECTURE.md](ARCHITECTURE.md#маршрутизация), ключевое — REST API под
-`/api/*`, остальное на frontend, кроме `/health`, `/lp/*`, `/t/*` (эти три
-обслуживает backend напрямую, без префикса — короткие ссылки в письмах).
-
-## Первый администратор
-
-```bash
-cd deployment
-docker compose exec backend npm run seed
-```
-
-Скрипт запросит email и пароль администратора интерактивно (пароль
-печатается только в терминал, не в файлы и не в логи).
-
-## Проверка установки
-
-```bash
-./scripts/preflight.sh deployment/.env
-curl -f https://ваш-домен/health
-```
-
-## Если что-то пошло не так
-
-См. раздел "Диагностика" в [ADMIN_GUIDE.md](ADMIN_GUIDE.md), либо:
-
-```bash
-cd deployment
-docker compose logs -f backend
-docker compose ps
-```
+`docker compose ... down` (данные в томах сохраняются) или `down -v` (удалить данные). Каталог обмена/бэкапы удалите вручную.

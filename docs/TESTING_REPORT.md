@@ -1,3 +1,5 @@
+> **Статус:** документ предыдущей версии (v0.3–0.4), частично устарел. Актуальные материалы v1.0 — в [00-README.md](00-README.md) (architecture.md, feature-matrix.md, current-state.md, SECURITY.md, INSTALL.md).
+
 # Отчёт о тестировании по чек-листу §13 (2026-11-09)
 
 Стенд: 192.168.1.107:8080 (тестовая установка, Docker Compose, Caddy не используется, `compose.demo-lan.yml`).
