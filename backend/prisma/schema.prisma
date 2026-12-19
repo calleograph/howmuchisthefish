@@ -90,6 +90,7 @@ enum TrainingType {
 enum SyncSourceType {
   LDAP
   ODATA
+  TREE
 }
 
 enum SyncRunStatus {
@@ -312,9 +313,24 @@ model MailTemplate {
   createdAt  DateTime @default(now())
   updatedAt  DateTime @updatedAt
 
-  campaigns Campaign[]
+  campaigns   Campaign[]
+  attachments TemplateAttachment[]
 
   @@map("mail_templates")
+}
+
+model TemplateAttachment {
+  id          String       @id @default(uuid())
+  templateId  String
+  template    MailTemplate @relation(fields: [templateId], references: [id], onDelete: Cascade)
+  name        String
+  mime        String
+  sizeBytes   Int
+  storagePath String
+  createdAt   DateTime     @default(now())
+
+  @@index([templateId])
+  @@map("template_attachments")
 }
 
 model LandingPage {
@@ -363,6 +379,7 @@ model SmtpConfig {
   username    String? // @policy:data
   passwordEnc String? // @policy:secret
   fromAddress String // @policy:data
+  maxPerMinute Int? // лимит писем в минуту через этот профиль (per-SMTP throttling)
   isDefault   Boolean   @default(false)
   lastTestAt  DateTime?
   lastTestOk  Boolean?
@@ -411,6 +428,8 @@ model Campaign {
   sendRateLimit          Int             @default(10) // писем в минуту — @policy:data
   allowedDomainsOverride Json? // @policy:data
   postActions            Json            @default("[]") // @policy:data
+  audience               Json? // расширенная аудитория {mode, included*, excluded*}
+  sendWindow             Json? // окно рассылки {days[], timeFrom, timeTo, timezone}
   createdAt              DateTime        @default(now())
   updatedAt              DateTime        @updatedAt
 
@@ -503,6 +522,7 @@ model CampaignEvent {
   @@index([campaignId, type])
   @@index([campaignId, type, createdAt])
   @@index([targetId, type])
+  @@index([targetId, createdAt])
   @@map("campaign_events")
 }
 
@@ -518,6 +538,18 @@ model CapturedCredential {
   @@index([eventId])
   @@index([createdAt])
   @@map("captured_credentials")
+}
+
+// Журнал попыток входа для DB-backed throttle (переживает рестарт и общий для инстансов).
+model LoginAttempt {
+  id        String   @id @default(uuid())
+  email     String
+  ip        String?
+  success   Boolean
+  createdAt DateTime @default(now())
+
+  @@index([email, createdAt])
+  @@map("login_attempts")
 }
 
 model UsedSubmitNonce {

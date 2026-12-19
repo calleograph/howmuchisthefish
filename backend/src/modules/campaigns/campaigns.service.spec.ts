@@ -59,6 +59,7 @@ describe('CampaignsService — планировщик, follow-up, аудитор
         upsert: jest.fn(),
         findMany: jest.fn().mockResolvedValue([]),
         deleteMany: jest.fn(),
+        createMany: jest.fn(async () => ({ count: 1 })),
       },
       campaignEvent: {
         groupBy: jest.fn().mockResolvedValue([]),
@@ -69,6 +70,10 @@ describe('CampaignsService — планировщик, follow-up, аудитор
       group: { findMany: jest.fn().mockResolvedValue([]) },
       employeeGroup: { findMany: jest.fn().mockResolvedValue([]) },
       blocklistEntry: { findMany: jest.fn().mockResolvedValue([]) },
+      mailTemplate: { findUnique: jest.fn(async () => ({ id: 'tpl1' })) },
+      landingPage: { findUnique: jest.fn(async () => ({ id: 'p1' })) },
+      trainingCourse: { findUnique: jest.fn(async () => ({ id: 'tr1' })) },
+      smtpConfig: { findUnique: jest.fn(async () => ({ id: 's1' })) },
       followUpRule: {
         create: jest.fn(async ({ data }: any) => ({ id: 'rule1', ...data })),
         findMany: jest.fn().mockResolvedValue([]),
@@ -354,4 +359,200 @@ describe('CampaignsService — планировщик, follow-up, аудитор
       'запущенной',
     );
   });
+  describe('расширенная аудитория (audience) и preview', () => {
+    const employees = [
+      {
+        id: 'e1',
+        email: 'one@example.org',
+        firstName: 'Один',
+        lastName: 'Первый',
+        department: 'ИТ',
+        position: 'Разработчик',
+      },
+      {
+        id: 'e2',
+        email: 'two@example.org',
+        firstName: 'Два',
+        lastName: 'Второй',
+        department: 'Бухгалтерия',
+        position: 'Бухгалтер',
+      },
+      {
+        id: 'e3',
+        email: 'blocked@example.org',
+        firstName: 'Блок',
+        lastName: 'Список',
+        department: 'ИТ',
+        position: '',
+      },
+    ];
+
+    beforeEach(() => {
+      prisma.employee.findMany.mockResolvedValue(employees);
+      prisma.employeeGroup.findMany.mockImplementation(
+        async ({ where }: any) => {
+          if (where.groupId.in.includes('g-it'))
+            return [{ employeeId: 'e1' }, { employeeId: 'e3' }];
+          if (where.groupId.in.includes('g-acc')) return [{ employeeId: 'e2' }];
+          if (where.groupId.in.includes('g-excl'))
+            return [{ employeeId: 'e2' }];
+          return [];
+        },
+      );
+      prisma.group.findMany.mockResolvedValue([]);
+      prisma.blocklistEntry.findMany.mockResolvedValue([
+        { email: 'blocked@example.org' },
+      ]);
+    });
+
+    it('preview: selected (группа + пользователь) минус исключённая группа и чёрный список', async () => {
+      const g1 = '11111111-1111-4111-8111-111111111111';
+      const g2 = '22222222-2222-4222-8222-222222222222';
+      prisma.employeeGroup.findMany.mockImplementation(
+        async ({ where }: any) => {
+          if (where.groupId.in.includes(g1))
+            return [{ employeeId: 'e1' }, { employeeId: 'e3' }];
+          if (where.groupId.in.includes(g2)) return [{ employeeId: 'e2' }];
+          return [];
+        },
+      );
+      const preview = await service.previewAudience({
+        mode: 'selected',
+        includedGroupIds: [g1],
+        includedUserIds: ['44444444-4444-4444-8444-444444444444'],
+        excludedGroupIds: [g2],
+        excludedUserIds: [],
+      });
+      expect(preview.counts).toEqual({
+        base: 3,
+        included: 2,
+        excluded: 0,
+        blocked: 1,
+        final: 1,
+      });
+      expect(preview.rows.map((r: any) => r.email)).toEqual([
+        'one@example.org',
+      ]);
+    });
+
+    it('preview: mode=all исключает группу и чёрный список', async () => {
+      const gExcl = '22222222-2222-4222-8222-222222222222';
+      prisma.employeeGroup.findMany.mockImplementation(
+        async ({ where }: any) =>
+          where.groupId.in.includes(gExcl) ? [{ employeeId: 'e2' }] : [],
+      );
+      const preview = await service.previewAudience({
+        mode: 'all',
+        excludedGroupIds: [gExcl],
+      });
+      expect(preview.counts).toEqual({
+        base: 3,
+        included: 3,
+        excluded: 1,
+        blocked: 1,
+        final: 1,
+      });
+      expect(preview.rows.map((r: any) => r.email)).toEqual([
+        'one@example.org',
+      ]);
+    });
+
+    it('preview отклоняет конфликт include/exclude и пустой selected', async () => {
+      const id = '11111111-1111-4111-8111-111111111111';
+      await expect(
+        service.previewAudience({
+          mode: 'all',
+          includedUserIds: [id],
+          excludedUserIds: [id],
+        }),
+      ).rejects.toThrow('одновременно включён и исключён');
+      await expect(
+        service.previewAudience({ mode: 'selected' }),
+      ).rejects.toThrow('укажите includedGroupIds');
+    });
+
+    it('create с audience материализует цели и запрещает смешивать с groupIds', async () => {
+      const w = normalizeSendWindowForTest();
+      expect(w.days).toEqual([1, 2, 3, 4, 5]);
+      let createdData: any;
+      prisma.campaign.create.mockImplementation(async ({ data }: any) => {
+        createdData = data;
+        return { id: 'c-new', ...data };
+      });
+      prisma.campaign.findFirst.mockImplementation(async () => ({
+        ...draftCampaign(),
+        id: 'c-new',
+        audience: createdData.audience,
+        targets: [{ employeeId: 'e1' }],
+        smtpConfig: { id: 's1', passwordEnc: null, name: 'SMTP' },
+      }));
+      await expect(
+        service.create({
+          name: 'Смешение',
+          templateId: 'tpl1',
+          pageId: 'p1',
+          smtpConfigId: 's1',
+          groupIds: ['11111111-1111-4111-8111-111111111111'],
+          audience: { mode: 'all' },
+        } as any),
+      ).rejects.toThrow('несовместима');
+
+      const gExcl = '22222222-2222-4222-8222-222222222222';
+      prisma.employeeGroup.findMany.mockImplementation(
+        async ({ where }: any) =>
+          where.groupId.in.includes(gExcl) ? [{ employeeId: 'e2' }] : [],
+      );
+      const result = await service.create({
+        name: 'Расширенная',
+        templateId: 'tpl1',
+        pageId: 'p1',
+        smtpConfigId: 's1',
+        audience: {
+          mode: 'all',
+          excludedGroupIds: ['22222222-2222-4222-8222-222222222222'],
+        },
+        sendWindow: {
+          days: [1, 2, 3, 4, 5],
+          timeFrom: '09:00',
+          timeTo: '18:00',
+          timezone: 'Asia/Yekaterinburg',
+        },
+      } as any);
+      expect(result.id).toBe('c-new');
+      expect(prisma.campaignTarget.createMany).toHaveBeenCalledWith({
+        data: [
+          expect.objectContaining({
+            campaignId: 'c-new',
+            employeeId: 'e1',
+            sourceKind: 'audience',
+          }),
+        ],
+        skipDuplicates: true,
+      });
+      expect(createdData.sendWindow).toEqual(
+        expect.objectContaining({ timezone: 'Asia/Yekaterinburg' }),
+      );
+    });
+
+    it('нельзя добавлять получателей вручную в кампанию с audience', async () => {
+      prisma.campaign.findFirst.mockResolvedValue(
+        draftCampaign({
+          audience: {
+            mode: 'all',
+            includedGroupIds: [],
+            includedUserIds: [],
+            excludedGroupIds: [],
+            excludedUserIds: [],
+          },
+        }),
+      );
+      await expect(
+        service.addTargets('c1', { employeeIds: ['e1'] }),
+      ).rejects.toThrow('расширенную аудиторию');
+    });
+  });
 });
+
+function normalizeSendWindowForTest() {
+  return { days: [1, 2, 3, 4, 5] };
+}

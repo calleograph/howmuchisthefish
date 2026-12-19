@@ -54,6 +54,16 @@ export class CreateSmtpConfigDto {
   @IsOptional()
   @IsBoolean()
   isDefault?: boolean;
+
+  @ApiPropertyOptional({
+    description:
+      'Лимит писем в минуту через этот SMTP-профиль (per-SMTP throttling)',
+  })
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(100000)
+  maxPerMinute?: number;
 }
 
 export class UpdateSmtpConfigDto {
@@ -104,6 +114,16 @@ export class UpdateSmtpConfigDto {
   @IsOptional()
   @IsBoolean()
   isDefault?: boolean;
+
+  @ApiPropertyOptional({
+    description:
+      'Лимит писем в минуту через этот SMTP-профиль (per-SMTP throttling)',
+  })
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(100000)
+  maxPerMinute?: number;
 }
 
 export class TestSmtpConfigDto {

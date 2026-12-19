@@ -4,17 +4,21 @@ import {
   Logger,
   NotFoundException,
 } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import {
   assertTransitionAllowed,
   CampaignStatus,
 } from './campaign-state-machine';
 import {
+  AudienceDto,
   BulkTargetsDto,
   CreateCampaignDto,
   CreateFollowUpDto,
   UpdateCampaignDto,
 } from './dto/campaign.dto';
+import { AudienceRule, normalizeAudience } from './audience';
+import { normalizeSendWindow } from '../mailer/send-window';
 import { MailerQueueService } from '../mailer/mailer-queue.service';
 import { AuthService } from '../auth/auth.service';
 import { WebhooksService } from '../integrations/webhooks.service';
@@ -80,6 +84,14 @@ export class CampaignsService {
     if (dto.trainingCourseId)
       await this.assertTrainingExists(dto.trainingCourseId);
 
+    const audience = dto.audience ? normalizeAudience(dto.audience) : null;
+    if (audience && this.hasManualTargets(dto)) {
+      throw new BadRequestException(
+        'Расширенная аудитория (audience) несовместима с employeeIds/groupIds/segment/random',
+      );
+    }
+    const sendWindow = normalizeSendWindow(dto.sendWindow);
+
     const campaign = await this.prisma.campaign.create({
       data: {
         name: dto.name,
@@ -90,15 +102,18 @@ export class CampaignsService {
         sendRateLimit: dto.sendRateLimit ?? 10,
         allowedDomainsOverride: dto.allowedDomains ?? undefined,
         postActions: (dto.postActions ?? []) as never,
+        ...(audience ? { audience: audience as never } : {}),
+        ...(sendWindow ? { sendWindow: sendWindow as never } : {}),
       },
     });
 
-    if (
-      dto.employeeIds?.length ||
-      dto.groupIds?.length ||
-      dto.segment ||
-      dto.random
-    ) {
+    if (audience) {
+      await this.materializeAudience(
+        campaign.id,
+        audience,
+        dto.allowedDomains ?? null,
+      );
+    } else if (this.hasManualTargets(dto)) {
       await this.addTargets(campaign.id, {
         employeeIds: dto.employeeIds,
         groupIds: dto.groupIds,
@@ -124,6 +139,22 @@ export class CampaignsService {
     if (dto.trainingCourseId)
       await this.assertTrainingExists(dto.trainingCourseId);
 
+    const audienceProvided = dto.audience !== undefined;
+    const audience = dto.audience ? normalizeAudience(dto.audience) : null;
+    const manualTargets =
+      this.hasManualTargets(dto) ||
+      !!dto.excludeEmployeeIds?.length ||
+      !!dto.excludeGroupIds?.length;
+    if (audience && manualTargets) {
+      throw new BadRequestException(
+        'Расширенная аудитория (audience) несовместима с employeeIds/groupIds/segment/random',
+      );
+    }
+    const allowedDomainsForAudience =
+      dto.allowedDomains !== undefined
+        ? dto.allowedDomains
+        : ((campaign.allowedDomainsOverride as string[] | null) ?? null);
+
     await this.prisma.campaign.update({
       where: { id },
       data: {
@@ -139,17 +170,30 @@ export class CampaignsService {
         ...(dto.postActions !== undefined
           ? { postActions: dto.postActions as never }
           : {}),
+        ...(audienceProvided
+          ? { audience: audience ? (audience as never) : Prisma.DbNull }
+          : manualTargets
+            ? { audience: Prisma.DbNull }
+            : {}),
+        ...(dto.sendWindow !== undefined
+          ? {
+              sendWindow: dto.sendWindow
+                ? (normalizeSendWindow(dto.sendWindow) as never)
+                : Prisma.DbNull,
+            }
+          : {}),
       },
     });
 
-    if (
-      dto.employeeIds ||
-      dto.groupIds ||
-      dto.segment ||
-      dto.random ||
-      dto.excludeEmployeeIds ||
-      dto.excludeGroupIds
-    ) {
+    if (audienceProvided) {
+      if (audience) {
+        await this.materializeAudience(id, audience, allowedDomainsForAudience);
+      } else {
+        await this.prisma.campaignTarget.deleteMany({
+          where: { campaignId: id },
+        });
+      }
+    } else if (manualTargets) {
       await this.prisma.campaignTarget.deleteMany({
         where: { campaignId: id },
       });
@@ -170,6 +214,11 @@ export class CampaignsService {
     if (campaign.status !== 'DRAFT') {
       throw new BadRequestException(
         'Добавлять получателей можно только в черновик кампании',
+      );
+    }
+    if (campaign.audience) {
+      throw new BadRequestException(
+        'Кампания использует расширенную аудиторию — измените audience через PATCH /campaigns/:id',
       );
     }
     const allowedDomains = campaign.allowedDomainsOverride as string[] | null;
@@ -360,8 +409,17 @@ export class CampaignsService {
   }
 
   async start(id: string, actorId?: string, ip?: string) {
-    const campaign = await this.get(id);
+    let campaign = await this.get(id);
     assertTransitionAllowed(campaign.status as CampaignStatus, 'RUNNING');
+    // Расширенная аудитория пересобирается на момент запуска (новые сотрудники/чёрный список).
+    if (campaign.audience) {
+      await this.materializeAudience(
+        id,
+        normalizeAudience(campaign.audience),
+        (campaign.allowedDomainsOverride as string[] | null) ?? null,
+      );
+      campaign = await this.get(id);
+    }
     if (campaign.targets.length === 0) {
       throw new BadRequestException('У кампании нет получателей');
     }
@@ -914,6 +972,139 @@ export class CampaignsService {
       if (child) followUps++;
     }
     return { started, followUps };
+  }
+
+  private hasManualTargets(dto: {
+    employeeIds?: string[];
+    groupIds?: string[];
+    segment?: unknown;
+    random?: unknown;
+  }): boolean {
+    return !!(
+      dto.employeeIds?.length ||
+      dto.groupIds?.length ||
+      dto.segment ||
+      dto.random
+    );
+  }
+
+  /**
+   * Резолвер расширенной аудитории (ADR-0011): mode=all или include-группы
+   * (с потомками) + include-пользователи, минус excluded-группы (с потомками)
+   * и excluded-пользователи, минус чёрный список и неактивные сотрудники.
+   */
+  private async resolveAudience(audience: AudienceRule) {
+    const allActive = await this.prisma.employee.findMany({
+      where: { isActive: true },
+      select: {
+        id: true,
+        email: true,
+        firstName: true,
+        lastName: true,
+        department: true,
+        position: true,
+      },
+    });
+    const byId = new Map(allActive.map((e) => [e.id, e]));
+
+    let includedIds: Set<string>;
+    if (audience.mode === 'all') {
+      includedIds = new Set(allActive.map((e) => e.id));
+    } else {
+      includedIds = new Set(
+        audience.includedUserIds.filter((id) => byId.has(id)),
+      );
+      if (audience.includedGroupIds.length) {
+        const groupIds = await this.expandGroupHierarchy(
+          audience.includedGroupIds,
+        );
+        const members = await this.prisma.employeeGroup.findMany({
+          where: { groupId: { in: groupIds } },
+          select: { employeeId: true },
+        });
+        for (const m of members) {
+          if (byId.has(m.employeeId)) includedIds.add(m.employeeId);
+        }
+      }
+    }
+    const includedCount = includedIds.size;
+
+    const excluded = new Set(audience.excludedUserIds);
+    if (audience.excludedGroupIds.length) {
+      const groupIds = await this.expandGroupHierarchy(
+        audience.excludedGroupIds,
+      );
+      const members = await this.prisma.employeeGroup.findMany({
+        where: { groupId: { in: groupIds } },
+        select: { employeeId: true },
+      });
+      for (const m of members) excluded.add(m.employeeId);
+    }
+    for (const id of excluded) includedIds.delete(id);
+
+    const afterExclusions = [...includedIds]
+      .map((id) => byId.get(id))
+      .filter((e): e is NonNullable<typeof e> => !!e);
+    const blockedRows = afterExclusions.length
+      ? await this.prisma.blocklistEntry.findMany({
+          where: {
+            email: { in: afterExclusions.map((e) => e.email.toLowerCase()) },
+          },
+          select: { email: true },
+        })
+      : [];
+    const blockedSet = new Set(blockedRows.map((r) => r.email));
+    const final = afterExclusions.filter(
+      (e) => !blockedSet.has(e.email.toLowerCase()),
+    );
+
+    return {
+      final,
+      counts: {
+        base: allActive.length,
+        included: includedCount,
+        excluded: includedCount - afterExclusions.length,
+        blocked: afterExclusions.length - final.length,
+        final: final.length,
+      },
+    };
+  }
+
+  async previewAudience(input: AudienceDto) {
+    const audience = normalizeAudience(input);
+    const { final, counts } = await this.resolveAudience(audience);
+    return {
+      audience,
+      counts,
+      total: final.length,
+      rows: final.slice(0, 50),
+    };
+  }
+
+  private async materializeAudience(
+    campaignId: string,
+    audience: AudienceRule,
+    allowedDomains: string[] | null,
+  ) {
+    const { final } = await this.resolveAudience(audience);
+    const eligible = allowedDomains?.length
+      ? final.filter((e) =>
+          allowedDomains.some((d) =>
+            e.email.toLowerCase().endsWith(`@${d.toLowerCase()}`),
+          ),
+        )
+      : final;
+    await this.prisma.campaignTarget.deleteMany({ where: { campaignId } });
+    if (eligible.length === 0) return { added: 0 };
+    await this.prisma.campaignTarget.createMany({
+      data: eligible.map((e) => ({
+        campaignId,
+        employeeId: e.id,
+        sourceKind: 'audience',
+      })),
+      skipDuplicates: true,
+    });
+    return { added: eligible.length };
   }
 
   private async assertTemplateExists(id: string) {

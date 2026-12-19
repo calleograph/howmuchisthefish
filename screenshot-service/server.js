@@ -11,9 +11,9 @@
  */
 const http = require('http');
 const crypto = require('crypto');
-const dns = require('dns');
 const { chromium } = require('playwright-core');
 const { assertPublicHttpUrl } = require('./url-policy');
+const { createSafeProxyServer } = require('./safe-proxy');
 
 const PORT = process.env.PORT || 4000;
 const INTERNAL_TOKEN = process.env.INTERNAL_TOKEN || '';
@@ -27,8 +27,6 @@ const MAX_ASSETS = 150;
 const OPERATION_TIMEOUT_MS = 20_000; // клонирование/скриншот целиком
 const REQUEST_TIMEOUT_MS = 10_000; // отдельный сетевой запрос/проверка
 const MAX_CONCURRENT_TASKS = 2;
-const DNS_CACHE_TTL_MS = 30_000;
-const DNS_CACHE_MAX_ENTRIES = 500;
 
 class HttpError extends Error {
   constructor(status, message) {
@@ -37,33 +35,39 @@ class HttpError extends Error {
   }
 }
 
+// Локальный прокси с пиннингом IP: Chromium не резолвит DNS сам — все
+// соединения идут через resolveAndValidateHost (защита от DNS rebinding).
+let proxyPortPromise = null;
+function startSafeProxy() {
+  if (!proxyPortPromise) {
+    const proxy = createSafeProxyServer();
+    proxyPortPromise = new Promise((resolve, reject) => {
+      proxy.once('error', reject);
+      proxy.listen(0, '127.0.0.1', () => resolve(proxy.address().port));
+    });
+  }
+  return proxyPortPromise;
+}
+
 let browserPromise = null;
 function getBrowser() {
   if (!browserPromise) {
-    const args = CHROMIUM_NO_SANDBOX ? ['--no-sandbox'] : [];
-    browserPromise = chromium.launch({ args }).catch((err) => {
+    browserPromise = (async () => {
+      const proxyPort = await startSafeProxy();
+      const args = CHROMIUM_NO_SANDBOX ? ['--no-sandbox'] : [];
+      return chromium.launch({
+        args,
+        proxy: {
+          server: `http://127.0.0.1:${proxyPort}`,
+          bypass: '<-loopback>',
+        },
+      });
+    })().catch((err) => {
       browserPromise = null;
       throw err;
     });
   }
   return browserPromise;
-}
-
-// Кэш DNS для повторных проверок запросов внутри страницы (редиректы,
-// ассеты): одна и та же хоста не резолвится на каждый запрос.
-const dnsCache = new Map();
-async function cachedLookup(hostname, options) {
-  const now = Date.now();
-  const cached = dnsCache.get(hostname);
-  if (cached && cached.expiresAt > now) return cached.records;
-
-  const records = await dns.promises.lookup(hostname, options);
-  if (dnsCache.size >= DNS_CACHE_MAX_ENTRIES) {
-    const oldestKey = dnsCache.keys().next().value;
-    dnsCache.delete(oldestKey);
-  }
-  dnsCache.set(hostname, { records, expiresAt: now + DNS_CACHE_TTL_MS });
-  return records;
 }
 
 function isAuthorized(req) {
@@ -152,8 +156,8 @@ function readJsonBody(req) {
 // случайного/злонамеренного клонирования гигантского сайта, кладущего диск.
 const CLONEABLE_RESOURCE_TYPES = new Set(['stylesheet', 'image', 'font', 'script']);
 
-// Перехват всех запросов страницы (включая редиректы и подресурсы):
-// каждый URL проверяется политикой публичных адресов с кэшированным DNS.
+// Второй уровень защиты (defense in depth) поверх safe-proxy: каждый URL
+// запроса страницы проверяется заново без кэша DNS (ADR-0011).
 async function installNetworkGuard(page, state) {
   await page.route('**/*', async (route) => {
     try {
@@ -176,7 +180,7 @@ async function installNetworkGuard(page, state) {
       }
       try {
         await withTimeout(
-          assertPublicHttpUrl(requestUrl, cachedLookup),
+          assertPublicHttpUrl(requestUrl),
           REQUEST_TIMEOUT_MS,
           'Проверка URL запроса превысила 10 с',
         );
@@ -335,7 +339,7 @@ async function cloneWithLocalAssets(page, url, state) {
 
 async function validateInitialUrl(url) {
   try {
-    return await assertPublicHttpUrl(url, cachedLookup);
+    return await assertPublicHttpUrl(url);
   } catch (err) {
     throw new HttpError(400, err.message);
   }

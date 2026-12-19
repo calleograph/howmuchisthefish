@@ -8,7 +8,7 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev
 
-COPY url-policy.js server.js ./
+COPY url-policy.js safe-proxy.js server.js ./
 
 # В Docker без user-namespace Chromium не стартует с включённым sandbox;
 # код включает --no-sandbox только при CHROMIUM_NO_SANDBOX=true (ADR-0006).

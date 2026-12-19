@@ -45,8 +45,14 @@ export class OidcService {
       const clientId = this.config.get<string>('OIDC_CLIENT_ID')!;
       const clientSecret =
         this.config.get<string>('OIDC_CLIENT_SECRET') || undefined;
+      // http-issuer (например, Dex в локальном docker-compose) допустим только
+      // при явном OIDC_ALLOW_INSECURE=true (dev/test); в production — только https.
+      const options =
+        this.config.get<string>('OIDC_ALLOW_INSECURE') === 'true'
+          ? { execute: [oidc.allowInsecureRequests] }
+          : undefined;
       this.configPromise = oidc
-        .discovery(issuer, clientId, clientSecret)
+        .discovery(issuer, clientId, clientSecret, undefined, options)
         .catch((err) => {
           this.configPromise = undefined;
           throw err;

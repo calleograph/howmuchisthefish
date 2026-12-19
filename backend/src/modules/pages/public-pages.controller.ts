@@ -11,8 +11,8 @@ import {
 import { ApiTags } from '@nestjs/swagger';
 import type { Request, Response } from 'express';
 import { ConfigService } from '@nestjs/config';
-import { createReadStream, existsSync } from 'fs';
-import { basename } from 'path';
+import { createReadStream, existsSync, statSync } from 'fs';
+import { basename, resolve, sep } from 'path';
 import { Public } from '../auth/public.decorator';
 import { PagesService } from './pages.service';
 import { ScreenshotService } from './screenshot.service';
@@ -22,6 +22,7 @@ import {
   buildSafeFormScript,
 } from './safe-form-injector';
 import { EXT_CONTENT_TYPE } from './asset-content-type';
+import { normalizeArchivePath } from './archive.service';
 
 /**
  * Публичная раздача учебных страниц по адресу /lp/{slug}?token=t1... Токен
@@ -99,6 +100,35 @@ export class PublicPagesController {
     }
     res.set('Content-Type', 'text/html; charset=utf-8');
     res.send(html);
+  }
+
+  // Вложенные файлы ZIP-архивов учебных страниц (/lp/{slug}/css/style.css и т.п.).
+  @Get(':slug/*path')
+  @Header('X-Content-Type-Options', 'nosniff')
+  @Header('Cache-Control', 'public, max-age=3600')
+  async pageFile(
+    @Param('slug') slug: string,
+    @Param('path') path: string | string[],
+    @Req() req: Request,
+    @Res() res: Response,
+  ) {
+    const page = await this.pages.getBySlug(slug);
+    this.assertHostAllowed(page.domain?.hostname, req);
+    const rel = normalizeArchivePath(
+      Array.isArray(path) ? path.join('/') : String(path),
+    );
+    if (!rel) throw new NotFoundException('Файл не найден');
+    const dir = resolve(this.screenshots.assetPath(page.id, ''));
+    const target = resolve(dir, rel);
+    if (
+      !target.startsWith(dir + sep) ||
+      !existsSync(target) ||
+      !statSync(target).isFile()
+    ) {
+      throw new NotFoundException('Файл не найден');
+    }
+    res.set('Content-Type', contentTypeByExtension(target));
+    createReadStream(target).pipe(res);
   }
 
   private assertHostAllowed(

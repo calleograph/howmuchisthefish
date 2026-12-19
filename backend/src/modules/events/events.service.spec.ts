@@ -95,6 +95,14 @@ describe('EventsService — подпись, дедупликация, формы
           eventStore.push(e);
           return e;
         }),
+        count: jest.fn(
+          async ({ where }: any) =>
+            eventStore.filter(
+              (e) =>
+                e.targetId === where.targetId &&
+                (!where.createdAt?.gte || e.createdAt >= where.createdAt.gte),
+            ).length,
+        ),
       },
       landingPage: { findUnique: jest.fn(async () => page) },
       capturedCredential: {

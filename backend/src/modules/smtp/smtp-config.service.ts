@@ -84,6 +84,7 @@ export class SmtpConfigService {
         username: dto.username,
         passwordEnc: dto.password ? this.crypto.encrypt(dto.password) : null,
         fromAddress: dto.fromAddress,
+        maxPerMinute: dto.maxPerMinute ?? null,
         isDefault: dto.isDefault ?? false,
       },
     });
@@ -122,6 +123,7 @@ export class SmtpConfigService {
         secure: dto.secure,
         username: dto.username,
         fromAddress: dto.fromAddress,
+        maxPerMinute: dto.maxPerMinute,
         isDefault: dto.isDefault,
         ...(dto.password
           ? { passwordEnc: this.crypto.encrypt(dto.password) }

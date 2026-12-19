@@ -86,7 +86,6 @@ export interface RecordedEventResult {
 @Injectable()
 export class EventsService {
   private readonly logger = new Logger(EventsService.name);
-  private readonly rateBuckets = new Map<string, number[]>();
 
   constructor(
     private readonly prisma: PrismaService,
@@ -96,25 +95,21 @@ export class EventsService {
     private readonly webhooks: WebhooksService,
   ) {}
 
-  private checkRateLimit(rawToken: string) {
-    const now = Date.now();
-    const bucket = (this.rateBuckets.get(rawToken) ?? []).filter(
-      (t) => now - t < RATE_WINDOW_MS,
-    );
-    if (bucket.length >= RATE_MAX_PER_TOKEN) {
-      this.rateBuckets.set(rawToken, bucket);
+  /**
+   * Rate limit по токену (цели) на базе campaign_events: работает при
+   * нескольких инстансах и переживает рестарт (ADR-0011). Индекс
+   * (targetId, createdAt) делает подсчёт дешёвым.
+   */
+  private async checkRateLimit(targetId: string) {
+    const since = new Date(Date.now() - RATE_WINDOW_MS);
+    const count = await this.prisma.campaignEvent.count({
+      where: { targetId, createdAt: { gte: since } },
+    });
+    if (count >= RATE_MAX_PER_TOKEN) {
       throw new HttpException(
         'Слишком много запросов',
         HttpStatus.TOO_MANY_REQUESTS,
       );
-    }
-    bucket.push(now);
-    this.rateBuckets.set(rawToken, bucket);
-    if (this.rateBuckets.size > 5000) {
-      for (const [key, times] of this.rateBuckets) {
-        if (!times.some((t) => now - t < RATE_WINDOW_MS))
-          this.rateBuckets.delete(key);
-      }
     }
   }
 
@@ -245,10 +240,10 @@ export class EventsService {
   }): Promise<RecordedEventResult> {
     const rawToken = this.signer.verifySignedToken(params.signedToken);
     if (!rawToken) return { recorded: false };
-    this.checkRateLimit(rawToken);
 
     const target = await this.loadTarget(rawToken);
     if (!target || !target.employee) return { recorded: false };
+    await this.checkRateLimit(target.id);
     const campaign = target.campaign;
     if (
       campaign.deletedAt ||
@@ -346,7 +341,10 @@ export class EventsService {
       throw new BadRequestException(
         'Недействительный или просроченный токен формы',
       );
-    this.checkRateLimit(rawToken);
+
+    const target = await this.loadTarget(rawToken);
+    if (!target || !target.employee) return { recorded: false };
+    await this.checkRateLimit(target.id);
 
     try {
       await this.prisma.usedSubmitNonce.create({
@@ -358,8 +356,6 @@ export class EventsService {
       throw err;
     }
 
-    const target = await this.loadTarget(rawToken);
-    if (!target || !target.employee) return { recorded: false };
     const campaign = target.campaign;
     if (
       campaign.deletedAt ||

@@ -1,4 +1,7 @@
 import { Test } from '@nestjs/testing';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
 
 // pg-boss и @nestjs/config публикуют ESM, который ts-jest не транспилирует.
 jest.mock('pg-boss', () => ({ PgBoss: class PgBoss {} }));
@@ -119,8 +122,12 @@ describe('MailerQueueService — durable-доставка', () => {
       send: jest.fn().mockResolvedValue('job-1'),
     };
     const config = {
-      get: (key: string, fallback?: string) =>
-        key === 'PUBLIC_BASE_URL' ? 'https://app.example.com' : fallback,
+      get: (key: string, fallback?: string) => {
+        if (key === 'PUBLIC_BASE_URL') return 'https://app.example.com';
+        if (key === 'STORAGE_ROOT')
+          return process.env.HMF_TEST_STORAGE ?? '/tmp/hmf-mailer-test-storage';
+        return fallback;
+      },
     };
 
     const moduleRef = await Test.createTestingModule({
@@ -436,5 +443,103 @@ describe('MailerQueueService — durable-доставка', () => {
         }),
       );
     });
+  });
+  it('вкладывает вложения шаблона в письмо и подставляет переменные в имя файла', async () => {
+    const storage = mkdtempSync(join(tmpdir(), 'hmf-mailer-att-'));
+    process.env.HMF_TEST_STORAGE = storage;
+    mkdirSync(join(storage, 'attachments'), { recursive: true });
+    writeFileSync(join(storage, 'attachments', 'a1'), 'PDF-CONTENT');
+    try {
+      const t = baseTarget();
+      (t.campaign.template as any).attachments = [
+        {
+          name: 'Договор-{{lastName}}.txt',
+          mime: 'text/plain',
+          storagePath: 'attachments/a1',
+        },
+      ];
+      prisma.campaignTarget.findUnique.mockResolvedValue(t);
+      mjml.renderPlain.mockImplementation(
+        (src: string, data: Record<string, string>) =>
+          src.replace(
+            /\{\{\s*(\w+)\s*\}\}/g,
+            (_: string, key: string) => data[key] ?? '',
+          ),
+      );
+      const transport = {
+        sendMail: jest.fn().mockResolvedValue({ messageId: 'm-att' }),
+      };
+      smtp.getTransportForCampaign.mockResolvedValue(transport);
+      await service.handleSend(
+        { campaignId: 'campaign-1', targetId: 'target-1' },
+        0,
+      );
+      const sent = transport.sendMail.mock.calls[0][0];
+      expect(sent.attachments).toEqual([
+        expect.objectContaining({
+          filename: 'Договор-Петров.txt',
+          contentType: 'text/plain',
+        }),
+      ]);
+      expect(sent.attachments[0].content.toString()).toBe('PDF-CONTENT');
+    } finally {
+      delete process.env.HMF_TEST_STORAGE;
+      rmSync(storage, { recursive: true, force: true });
+    }
+  });
+
+  it('per-SMTP throttling в worker: при превышении лимита задача откладывается без сжигания попытки', async () => {
+    const slots = (service as any).acquireSmtpSlot('smtp-1', 1);
+    expect(slots.allowed).toBe(true);
+    const denied = (service as any).acquireSmtpSlot('smtp-1', 1);
+    expect(denied.allowed).toBe(false);
+    expect(denied.retryAfterSeconds).toBeGreaterThan(0);
+
+    // Через handleSend: профиль с maxPerMinute=1, слот уже занят → reschedule
+    smtp.get.mockResolvedValue({
+      fromAddress: 'noreply@example.com',
+      maxPerMinute: 1,
+    });
+    await service.handleSend(
+      { campaignId: 'campaign-1', targetId: 'target-1' },
+      0,
+    );
+    expect(smtp.getTransportForCampaign).not.toHaveBeenCalled();
+    expect(queue.send).toHaveBeenCalledWith(
+      SEND_QUEUE,
+      expect.anything(),
+      expect.objectContaining({ startAfter: expect.any(Number) }),
+    );
+  });
+
+  it('enqueueCampaign учитывает min(лимит кампании, лимит SMTP) и окно рассылки', async () => {
+    prisma.campaign.findUnique.mockResolvedValue({
+      id: 'campaign-1',
+      sendRateLimit: 60,
+      smtpConfig: { maxPerMinute: 2 },
+      sendWindow: {
+        days: [1, 2, 3, 4, 5, 6, 7],
+        timeFrom: '00:00',
+        timeTo: '23:59',
+        timezone: 'UTC',
+      },
+      targets: [
+        { id: 't1', employee: { email: 'one@example.com' } },
+        { id: 't2', employee: { email: 'two@example.com' } },
+        { id: 't3', employee: { email: 'three@example.com' } },
+      ],
+    });
+    prisma.blocklistEntry.findMany.mockResolvedValue([]);
+    prisma.emailDispatch.upsert
+      .mockResolvedValueOnce({ id: 'd1', state: 'PENDING' })
+      .mockResolvedValueOnce({ id: 'd2', state: 'PENDING' })
+      .mockResolvedValueOnce({ id: 'd3', state: 'PENDING' });
+    const res = await service.enqueueCampaign('campaign-1');
+    expect(res).toEqual({ enqueued: 3, skipped: 0 });
+    const startAfters = queue.send.mock.calls.map((c: any) => c[2].startAfter);
+    expect(startAfters[0]).toBe(0);
+    expect(startAfters[1]).toBeGreaterThanOrEqual(29); // 2 письма/мин → 30 c
+    expect(startAfters[1]).toBeLessThanOrEqual(31);
+    expect(startAfters[2]).toBeGreaterThanOrEqual(59);
   });
 });

@@ -1,10 +1,13 @@
 import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { readFile } from 'fs/promises';
+import { join } from 'path';
 import { PrismaService } from '../../prisma/prisma.service';
 import { SmtpConfigService } from '../smtp/smtp-config.service';
 import { MjmlRenderService } from '../templates/mjml-render.service';
 import { TrackingSignerService } from '../auth/tracking-signer.service';
 import { QueueService } from '../queue/queue.service';
+import { normalizeSendWindowSafe, scheduleSendTimes } from './send-window';
 
 export const SEND_QUEUE = 'campaign-send-email';
 export const RETRY_LIMIT = 3;
@@ -24,6 +27,8 @@ export interface SendJobData {
 @Injectable()
 export class MailerQueueService implements OnModuleInit {
   private readonly logger = new Logger(MailerQueueService.name);
+  /** Скользящее окно отправок по SMTP-профилю (per-SMTP throttling, ADR-0011). */
+  private readonly smtpSlots = new Map<string, number[]>();
 
   constructor(
     private readonly config: ConfigService,
@@ -60,11 +65,13 @@ export class MailerQueueService implements OnModuleInit {
   async enqueueCampaign(campaignId: string) {
     const campaign = await this.prisma.campaign.findUnique({
       where: { id: campaignId },
-      include: { targets: { include: { employee: true } } },
+      include: {
+        targets: { include: { employee: true } },
+        smtpConfig: { select: { maxPerMinute: true } },
+      },
     });
     if (!campaign) return { enqueued: 0, skipped: 0 };
 
-    const delaySeconds = Math.ceil(60 / Math.max(campaign.sendRateLimit, 1));
     const emails = campaign.targets
       .map((t) => t.employee?.email?.toLowerCase())
       .filter(Boolean) as string[];
@@ -73,9 +80,8 @@ export class MailerQueueService implements OnModuleInit {
       .then((rows) => new Set(rows.map((r) => r.email)))
       .catch(() => new Set<string>());
 
-    let enqueued = 0;
+    const pending: Array<{ target: any; dispatch: any }> = [];
     let skipped = 0;
-    let i = 0;
     for (const target of campaign.targets) {
       if (!target.employee) continue;
       const dispatch = await this.prisma.emailDispatch.upsert({
@@ -84,7 +90,6 @@ export class MailerQueueService implements OnModuleInit {
         update: {},
       });
       if (dispatch.state === 'SENT' || dispatch.state === 'SKIPPED') continue;
-
       if (blocked.has(target.employee.email.toLowerCase())) {
         await this.prisma.emailDispatch.update({
           where: { id: dispatch.id },
@@ -99,10 +104,35 @@ export class MailerQueueService implements OnModuleInit {
       }
       if (dispatch.state === 'FAILED' || dispatch.state === 'UNCERTAIN')
         continue;
+      pending.push({ target, dispatch });
+    }
 
+    // Per-SMTP throttling: эффективная скорость = min(кампания, лимит SMTP-профиля),
+    // плюс окна рассылки по дням/времени/часовому поясу (ADR-0011).
+    const smtpLimit = campaign.smtpConfig?.maxPerMinute ?? null;
+    const effectiveRate = Math.max(
+      1,
+      Math.min(campaign.sendRateLimit, smtpLimit ?? Number.MAX_SAFE_INTEGER),
+    );
+    const window = normalizeSendWindowSafe(campaign.sendWindow);
+    const now = new Date();
+    const times = scheduleSendTimes({
+      count: pending.length,
+      startAt: now,
+      ratePerMinute: effectiveRate,
+      window,
+    });
+
+    let enqueued = 0;
+    for (let i = 0; i < pending.length; i++) {
+      const { target, dispatch } = pending[i];
+      const startAfter = Math.max(
+        0,
+        Math.round((times[i].getTime() - now.getTime()) / 1000),
+      );
       const jobData: SendJobData = { campaignId, targetId: target.id };
       await this.queue.send(SEND_QUEUE, jobData, {
-        ...this.jobOptions(`dispatch-${dispatch.id}`, i * delaySeconds),
+        ...this.jobOptions(`dispatch-${dispatch.id}`, startAfter),
         singletonKey: `dispatch-${dispatch.id}`,
       });
       await this.prisma.emailDispatch.update({
@@ -110,7 +140,6 @@ export class MailerQueueService implements OnModuleInit {
         data: { state: 'QUEUED' },
       });
       enqueued++;
-      i++;
     }
     return { enqueued, skipped };
   }
@@ -162,7 +191,10 @@ export class MailerQueueService implements OnModuleInit {
       include: {
         employee: true,
         campaign: {
-          include: { template: true, page: { include: { domain: true } } },
+          include: {
+            template: { include: { attachments: true } },
+            page: { include: { domain: true } },
+          },
         },
       },
     });
@@ -219,6 +251,27 @@ export class MailerQueueService implements OnModuleInit {
         data: { state: 'SKIPPED', outcome: 'SKIPPED', lastError: 'blocklist' },
       });
       return;
+    }
+
+    // Per-SMTP throttling в worker: не даём превысить лимит профиля даже при
+    // параллельных кампаниях (в пределах инстанса); при превышении — откладываем задачу.
+    const smtpProfile = await this.smtp
+      .get(campaign.smtpConfigId)
+      .catch(() => null);
+    if (smtpProfile?.maxPerMinute) {
+      const throttle = this.acquireSmtpSlot(
+        campaign.smtpConfigId,
+        smtpProfile.maxPerMinute,
+      );
+      if (!throttle.allowed) {
+        await this.queue.send(SEND_QUEUE, data, {
+          ...this.jobOptions(
+            `dispatch-${dispatch.id}-throttle-${Date.now()}`,
+            throttle.retryAfterSeconds,
+          ),
+        });
+        return;
+      }
     }
 
     const attempt = dispatch.attemptCount + 1;
@@ -280,6 +333,24 @@ export class MailerQueueService implements OnModuleInit {
       });
       throw err;
     }
+  }
+
+  private acquireSmtpSlot(
+    smtpId: string,
+    maxPerMinute: number,
+  ): { allowed: boolean; retryAfterSeconds: number } {
+    const now = Date.now();
+    const hits = (this.smtpSlots.get(smtpId) ?? []).filter(
+      (t) => now - t < 60_000,
+    );
+    if (hits.length >= maxPerMinute) {
+      const waitMs = Math.max(1_000, hits[0] + 60_000 - now);
+      this.smtpSlots.set(smtpId, hits);
+      return { allowed: false, retryAfterSeconds: Math.ceil(waitMs / 1000) };
+    }
+    hits.push(now);
+    this.smtpSlots.set(smtpId, hits);
+    return { allowed: true, retryAfterSeconds: 0 };
   }
 
   private async sendWithFailover(
@@ -367,11 +438,26 @@ export class MailerQueueService implements OnModuleInit {
         `<img src="${pixelUrl}" width="1" height="1" alt="" style="display:none" /></body>`,
       );
 
+    const storageRoot = this.config.get<string>(
+      'STORAGE_ROOT',
+      '/data/storage',
+    );
+    const attachments = [];
+    for (const att of campaign.template.attachments ?? []) {
+      const content = await readFile(join(storageRoot, att.storagePath));
+      attachments.push({
+        filename: this.mjml.renderPlain(att.name, data),
+        content,
+        contentType: att.mime,
+      });
+    }
+
     return transport.sendMail({
       from: smtpConfig.fromAddress,
       to: target.employee.email,
       subject,
       html: htmlWithTracking,
+      ...(attachments.length > 0 ? { attachments } : {}),
     });
   }
 }

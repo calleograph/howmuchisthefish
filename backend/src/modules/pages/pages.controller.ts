@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Body,
   Controller,
   Get,
@@ -7,15 +8,21 @@ import {
   Patch,
   Post,
   Query,
+  Req,
   Res,
+  UploadedFile,
+  UseInterceptors,
 } from '@nestjs/common';
-import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
-import type { Response } from 'express';
+import { FileInterceptor } from '@nestjs/platform-express';
+import { ApiBearerAuth, ApiConsumes, ApiTags } from '@nestjs/swagger';
+import type { Request, Response } from 'express';
 import { createReadStream, existsSync } from 'fs';
 import { basename, join } from 'path';
 import { Permissions } from '../auth/permissions.decorator';
 import { Public } from '../auth/public.decorator';
 import { PagesService } from './pages.service';
+import { PagesArchiveService } from './archive.service';
+import type { Principal } from '../auth/permissions';
 import { ScreenshotService } from './screenshot.service';
 import { CreatePageDto, UpdatePageDto, CloneUrlDto } from './dto/page.dto';
 import { EXT_CONTENT_TYPE } from './asset-content-type';
@@ -27,6 +34,7 @@ export class PagesController {
   constructor(
     private readonly pages: PagesService,
     private readonly screenshots: ScreenshotService,
+    private readonly pagesArchive: PagesArchiveService,
   ) {}
 
   @Get()
@@ -94,6 +102,55 @@ export class PagesController {
   @Post()
   create(@Body() dto: CreatePageDto) {
     return this.pages.create(dto);
+  }
+
+  @Permissions('content:manage')
+  @ApiConsumes('multipart/form-data')
+  @UseInterceptors(
+    FileInterceptor('file', {
+      limits: { fileSize: 10 * 1024 * 1024 },
+    }),
+  )
+  @Post('import-archive')
+  importArchive(
+    @UploadedFile() file: Express.Multer.File,
+    @Body()
+    body: {
+      name?: string;
+      slug?: string;
+      formEnabled?: string;
+      capturesCredentials?: string;
+      domainId?: string;
+    },
+    @Req() req: Request & { user: Principal },
+  ) {
+    if (!file?.buffer?.length)
+      throw new BadRequestException('ZIP-файл не передан');
+    return this.pagesArchive.importArchive(
+      file.buffer,
+      {
+        name: body.name ?? '',
+        slug: body.slug ?? '',
+        formEnabled:
+          body.formEnabled === undefined ? true : body.formEnabled === 'true',
+        capturesCredentials: body.capturesCredentials === 'true',
+        domainId: body.domainId || undefined,
+      },
+      req.user.id,
+      req.ip,
+    );
+  }
+
+  @Permissions('content:read')
+  @Get(':id/export-archive')
+  async exportArchive(@Param('id') id: string, @Res() res: Response) {
+    const { filename, buffer } = await this.pagesArchive.exportArchive(id);
+    res.setHeader('Content-Type', 'application/zip');
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename*=UTF-8''${encodeURIComponent(filename)}`,
+    );
+    res.send(buffer);
   }
 
   // Граббер страниц: получает готовый HTML по URL (headless-рендер, не

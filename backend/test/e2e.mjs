@@ -420,6 +420,19 @@ async function main() {
       assert.equal(tpl.status, 201, JSON.stringify(tpl.body));
       templateId = tpl.body.id;
 
+      // Вложение шаблона: загрузка multipart, затем попадёт в письмо.
+      const attForm = new FormData();
+      attForm.append('file', new Blob(['INVOICE-CONTENT-42'], { type: 'text/plain' }), 'invoice.txt');
+      const attRes = await fetch(`${BASE}/api/templates/${templateId}/attachments`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${operatorToken}` },
+        body: attForm,
+      });
+      const attText = await attRes.text();
+      assert.equal(attRes.status, 201, attText);
+      const att = JSON.parse(attText);
+      assert.equal(att.name, 'invoice.txt');
+
       const page = await api('POST', '/api/pages', {
         token: operatorToken,
         body: {
@@ -528,6 +541,10 @@ async function main() {
       signedToken = decodeURIComponent(tokenMatch[1]);
       assert.match(mail, /\/t\/pixel\.gif\?token=t1\./);
       assert.match(mail, /\/t\/report\?token=t1\./);
+      // вложение шаблона дошло до письма
+      assert.match(mail, /invoice\.txt/);
+      // содержимое вложения в base64 (INVOICE-CONTENT-42)
+      assert.match(mail, /SU5WT0lDRS1DT05URU5ULTQy/);
     });
 
     await step('трекер: неподписанный токен игнорируется, подписанный пишет открытие один раз', async () => {
@@ -744,6 +761,192 @@ async function main() {
       assert.ok([200, 403, 404].includes(res.status));
       const viaApi = await api('GET', '/api/internal/tls-ask?domain=unknown.example.org');
       assert.equal(viaApi.status, 404);
+    });
+
+    await step('CSV-импорт: доп. поля по типам и несколько групп', async () => {
+      const cf = await api('POST', '/api/custom-fields', {
+        token: operatorToken,
+        body: { key: 'officeCity', label: 'Город офиса', type: 'STRING' },
+      });
+      assert.equal(cf.status, 201, JSON.stringify(cf.body));
+      const csv = [
+        'email,firstName,lastName,groupName,officeCity',
+        'csv.one@example.org,Пётр,Импортов,Импорт-группа; Вторая группа,Казань',
+        'csv.two@example.org,Мария,Импортова,Импорт-группа,Москва',
+      ].join('\n');
+      const form = new FormData();
+      form.append('file', new Blob([csv], { type: 'text/csv' }), 'employees.csv');
+      const res = await fetch(`${BASE}/api/employees/import-csv`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${operatorToken}` },
+        body: form,
+      });
+      const body = await res.json();
+      assert.equal(res.status, 201, JSON.stringify(body));
+      assert.equal(body.created, 2);
+      assert.equal(body.groupsCreated, 2);
+      assert.equal(body.errors.length, 0);
+      const emp = await prisma.employee.findUniqueOrThrow({ where: { email: 'csv.one@example.org' } });
+      assert.equal(emp.customFields.officeCity, 'Казань');
+      const groupsOfEmp = await prisma.employeeGroup.findMany({ where: { employeeId: emp.id } });
+      assert.equal(groupsOfEmp.length, 2);
+    });
+
+    await step('расширенная аудитория: preview и материализация целей, окно рассылки сохраняется', async () => {
+      const preview = await api('POST', '/api/campaigns/audience/preview', {
+        token: operatorToken,
+        body: { mode: 'selected', includedGroupIds: [groupId], excludedGroupIds: [] },
+      });
+      assert.equal(preview.status, 201, JSON.stringify(preview.body));
+      assert.equal(preview.body.counts.final, 2);
+      assert.ok(preview.body.counts.base >= 5);
+      assert.equal(preview.body.rows.length, 2);
+
+      const conflict = await api('POST', '/api/campaigns', {
+        token: operatorToken,
+        body: {
+          name: 'Конфликт', templateId, pageId, smtpConfigId: smtpId,
+          groupIds: [groupId], audience: { mode: 'all' },
+        },
+      });
+      assert.equal(conflict.status, 400);
+
+      const created = await api('POST', '/api/campaigns', {
+        token: operatorToken,
+        body: {
+          name: 'Аудитория и окно',
+          templateId,
+          pageId,
+          smtpConfigId: smtpId,
+          audience: { mode: 'selected', includedGroupIds: [groupId], excludedGroupIds: [] },
+          sendWindow: { days: [1, 2, 3, 4, 5], timeFrom: '09:00', timeTo: '18:00', timezone: 'Asia/Yekaterinburg' },
+        },
+      });
+      assert.equal(created.status, 201, JSON.stringify(created.body));
+      assert.equal(created.body.targets.length, 2);
+      assert.equal(created.body.sendWindow.timezone, 'Asia/Yekaterinburg');
+      assert.equal(created.body.sendWindow.timeFrom, '09:00');
+
+      // PATCH audience с исключением пользователя пересобирает цели
+      const patched = await api('PATCH', `/api/campaigns/${created.body.id}`, {
+        token: operatorToken,
+        body: { audience: { mode: 'selected', includedGroupIds: [groupId], excludedUserIds: [employeeIds[1]] } },
+      });
+      assert.equal(patched.status, 200, JSON.stringify(patched.body));
+      assert.equal(patched.body.targets.length, 1);
+      assert.equal(patched.body.targets[0].employee.email, 'anna@example.org');
+
+      const badWindow = await api('POST', '/api/campaigns', {
+        token: operatorToken,
+        body: {
+          name: 'Плохое окно', templateId, pageId, smtpConfigId: smtpId,
+          employeeIds: [employeeIds[1]],
+          sendWindow: { days: [1], timeFrom: '18:00', timeTo: '09:00', timezone: 'UTC' },
+        },
+      });
+      assert.equal(badWindow.status, 400);
+    });
+
+    await step('ZIP-архивы: импорт с вложенными файлами, раздача, экспорт, zip-slip отклоняется', async () => {
+      const AdmZip = require('adm-zip');
+      const zip = new AdmZip();
+      zip.addFile(
+        'index.html',
+        Buffer.from('<html><head><link rel="stylesheet" href="css/app.css"></head><body><form action="https://evil.example" method="get"><input name="login"></form></body></html>'),
+      );
+      zip.addFile('css/app.css', Buffer.from('body{color:red}'));
+      const form = new FormData();
+      form.append('file', new Blob([zip.toBuffer()], { type: 'application/zip' }), 'site.zip');
+      form.append('name', 'Архивная страница');
+      form.append('slug', 'e2e-archive');
+      form.append('formEnabled', 'true');
+      form.append('capturesCredentials', 'false');
+      const imp = await fetch(`${BASE}/api/pages/import-archive`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${operatorToken}` },
+        body: form,
+      });
+      const imported = await imp.json();
+      assert.equal(imp.status, 201, JSON.stringify(imported));
+
+      const css = await fetch(`${BASE}/lp/e2e-archive/css/app.css`);
+      assert.equal(css.status, 200);
+      assert.match(css.headers.get('content-type') || '', /text\/css/);
+      assert.equal(await css.text(), 'body{color:red}');
+
+      const html = await api('GET', '/lp/e2e-archive');
+      assert.equal(html.status, 200);
+      assert.match(html.text, /<base href="\/lp\/e2e-archive\/">/);
+      assert.match(html.text, /<form action="" method="post">/);
+      assert.ok(!html.text.includes('https://evil.example'));
+
+      const exp = await fetch(`${BASE}/api/pages/${imported.id}/export-archive`, {
+        headers: { Authorization: `Bearer ${operatorToken}` },
+      });
+      assert.equal(exp.status, 200);
+      const back = new AdmZip(Buffer.from(await exp.arrayBuffer()));
+      assert.deepEqual(back.getEntries().map((e) => e.entryName).sort(), ['css/app.css', 'index.html']);
+
+      // zip-slip: подменяем имя файла в архиве на ../evil.txt
+      const bad = new AdmZip();
+      bad.addFile('index.html', Buffer.from('<html></html>'));
+      bad.addFile('evil.txt', Buffer.from('<html></html>'));
+      bad.getEntries().find((e) => e.entryName === 'evil.txt').entryName = '../evil.txt';
+      const badForm = new FormData();
+      badForm.append('file', new Blob([bad.toBuffer()], { type: 'application/zip' }), 'bad.zip');
+      badForm.append('name', 'Плохая');
+      badForm.append('slug', 'e2e-bad-archive');
+      const badRes = await fetch(`${BASE}/api/pages/import-archive`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${operatorToken}` },
+        body: badForm,
+      });
+      assert.equal(badRes.status, 400);
+    });
+
+    await step('syncTree: пользователи, иерархия групп, связи, стратегия replace', async () => {
+      const res = await api('POST', '/api/sync-sources/tree', {
+        token: operatorToken,
+        body: {
+          sourceId: 'e2e',
+          groups: [
+            { key: 'root', name: 'Sync Root' },
+            { key: 'it', name: 'Sync IT', parentKey: 'root' },
+          ],
+          users: [
+            { email: 'sync1@example.org', firstName: 'Синк', lastName: 'Один', groupKeys: ['it'] },
+            { email: 'sync2@example.org', firstName: 'Синк', lastName: 'Два' },
+          ],
+          relations: [{ userEmail: 'sync2@example.org', groupKey: 'root' }],
+          strategy: 'add',
+        },
+      });
+      assert.equal(res.status, 201, JSON.stringify(res.body));
+      assert.equal(res.body.status, 'SUCCESS');
+      assert.equal(res.body.stats.created, 2);
+      assert.equal(res.body.stats.groupsCreated, 2);
+      const root = await prisma.group.findUniqueOrThrow({ where: { name: 'Sync Root' } });
+      const it = await prisma.group.findUniqueOrThrow({ where: { name: 'Sync IT' } });
+      assert.equal(it.parentGroupId, root.id);
+      assert.equal(await prisma.employeeGroup.count({ where: { group: { name: { in: ['Sync Root', 'Sync IT'] } } } }), 2);
+
+      const rep = await api('POST', '/api/sync-sources/tree', {
+        token: operatorToken,
+        body: { sourceId: 'e2e', users: [{ email: 'sync1@example.org', firstName: 'Синк', lastName: 'Один' }], strategy: 'replace' },
+      });
+      assert.equal(rep.status, 201, JSON.stringify(rep.body));
+      assert.equal(rep.body.stats.deactivated, 1);
+      const deactivated = await prisma.employee.findUniqueOrThrow({ where: { email: 'sync2@example.org' } });
+      assert.equal(deactivated.isActive, false);
+    });
+
+    await step('DB-backed throttle: после 5 неудачных попыток вход блокируется (429)', async () => {
+      for (let i = 0; i < 5; i++) {
+        const bad = await login('auditor@example.org', 'wrong-password');
+        assert.equal(bad.status, 401);
+      }
+      const locked = await login('auditor@example.org', password);
+      assert.equal(locked.status, 429, JSON.stringify(locked.body));
     });
 
     await step('сессии: список и отзыв чужой (не текущей) сессии', async () => {

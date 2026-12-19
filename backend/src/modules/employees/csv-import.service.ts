@@ -13,22 +13,39 @@ export interface CsvImportResult {
   created: number;
   updated: number;
   skipped: number;
+  groupsCreated: number;
+  groupsAssigned: number;
   errors: CsvImportRowError[];
 }
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const REQUIRED_COLUMNS = ['email', 'firstName', 'lastName'];
+const STANDARD_COLUMNS = new Set([
+  'email',
+  'firstName',
+  'lastName',
+  'department',
+  'position',
+  'groupName',
+  'groupNames',
+]);
 const MAX_ROWS = 20_000; // shortcut: защита от случайной загрузки гигантского файла, поднять при реальной потребности
+
+type CustomFieldDef = {
+  key: string;
+  type: 'STRING' | 'NUMBER' | 'BOOLEAN' | 'ENUM';
+  options: unknown;
+};
 
 @Injectable()
 export class CsvImportService {
   constructor(private readonly prisma: PrismaService) {}
 
   /**
-   * Импортирует сотрудников из CSV. Ожидаемые колонки: email, firstName, lastName,
-   * department (опционально), position (опционально). Разделитель — запятая, первая
-   * строка — заголовки. Невалидные строки не прерывают импорт целиком — собираются
-   * в errors и возвращаются администратору.
+   * Импортирует сотрудников из CSV (ADR-0011). Колонки: email, firstName, lastName
+   * (обязательные), department, position, groupName (несколько групп через `;`),
+   * а также колонки, совпадающие с ключами дополнительных полей (CustomFieldDef) —
+   * значения валидируются по типу поля. Невалидные строки не прерывают импорт.
    */
   async importFromBuffer(
     buffer: Buffer,
@@ -39,6 +56,8 @@ export class CsvImportService {
       created: 0,
       updated: 0,
       skipped: 0,
+      groupsCreated: 0,
+      groupsAssigned: 0,
       errors: [],
     };
 
@@ -48,6 +67,7 @@ export class CsvImportService {
         columns: true,
         skip_empty_lines: true,
         trim: true,
+        bom: true,
       });
     } catch (e: any) {
       result.errors.push({
@@ -81,6 +101,13 @@ export class CsvImportService {
       });
       return result;
     }
+
+    const defs =
+      (await this.prisma.customFieldDef.findMany()) as CustomFieldDef[];
+    const defByKey = new Map(defs.map((d) => [d.key, d]));
+    const customHeaders = headers.filter(
+      (h) => !STANDARD_COLUMNS.has(h) && defByKey.has(h),
+    );
 
     result.totalRows = records.length;
     const seenEmails = new Set<string>();
@@ -117,9 +144,49 @@ export class CsvImportService {
         result.skipped++;
         continue;
       }
-      seenEmails.add(email);
 
-      const data = {
+      // Дополнительные поля: валидация по типу из CustomFieldDef.
+      const parsedCustom: Record<string, unknown> = {};
+      let customError: string | null = null;
+      for (const key of customHeaders) {
+        const rawValue = row[key]?.trim() ?? '';
+        if (rawValue === '') continue;
+        const def = defByKey.get(key)!;
+        const parsed = parseCustomValue(def, rawValue);
+        if (parsed.error) {
+          customError = `Поле «${key}»: ${parsed.error}`;
+          break;
+        }
+        parsedCustom[key] = parsed.value;
+      }
+      if (customError) {
+        result.errors.push({ row: rowNum, email, reason: customError });
+        result.skipped++;
+        continue;
+      }
+
+      // Группы: groupName/groupNames, несколько значений через `;` или `|`.
+      const groupRaw = (row.groupName || row.groupNames || '').trim();
+      const groupNames = [
+        ...new Set(
+          groupRaw
+            .split(/[;|]/)
+            .map((g) => g.trim())
+            .filter(Boolean),
+        ),
+      ];
+      if (groupNames.some((g) => g.length > 200)) {
+        result.errors.push({
+          row: rowNum,
+          email,
+          reason: 'Название группы длиннее 200 символов',
+        });
+        result.skipped++;
+        continue;
+      }
+
+      seenEmails.add(email);
+      const baseData = {
         email,
         firstName: row.firstName.trim(),
         lastName: row.lastName.trim(),
@@ -130,6 +197,16 @@ export class CsvImportService {
       const existing = await this.prisma.employee.findUnique({
         where: { email },
       });
+      const existingCustom =
+        existing &&
+        existing.customFields &&
+        typeof existing.customFields === 'object'
+          ? (existing.customFields as Record<string, unknown>)
+          : {};
+      const customFields = { ...existingCustom, ...parsedCustom };
+      const data = { ...baseData, customFields: customFields as never };
+
+      let employeeId: string;
       if (existing) {
         await this.prisma.employee.update({ where: { email }, data });
         await this.prisma.employeeHistory.create({
@@ -140,6 +217,7 @@ export class CsvImportService {
             diff: data,
           },
         });
+        employeeId = existing.id;
         result.updated++;
       } else {
         const created = await this.prisma.employee.create({ data });
@@ -151,10 +229,57 @@ export class CsvImportService {
             diff: data,
           },
         });
+        employeeId = created.id;
         result.created++;
+      }
+
+      for (const groupName of groupNames) {
+        let group = await this.prisma.group.findUnique({
+          where: { name: groupName },
+        });
+        if (!group) {
+          group = await this.prisma.group.create({
+            data: { name: groupName, source: 'csv' },
+          });
+          result.groupsCreated++;
+        }
+        await this.prisma.employeeGroup.upsert({
+          where: { employeeId_groupId: { employeeId, groupId: group.id } },
+          create: { employeeId, groupId: group.id },
+          update: {},
+        });
+        result.groupsAssigned++;
       }
     }
 
     return result;
+  }
+}
+
+function parseCustomValue(
+  def: CustomFieldDef,
+  rawValue: string,
+): { value?: unknown; error?: string } {
+  switch (def.type) {
+    case 'NUMBER': {
+      const num = Number(rawValue.replace(',', '.'));
+      if (!Number.isFinite(num)) return { error: 'ожидается число' };
+      return { value: num };
+    }
+    case 'BOOLEAN': {
+      const v = rawValue.toLowerCase();
+      if (['true', '1', 'да', 'yes'].includes(v)) return { value: true };
+      if (['false', '0', 'нет', 'no'].includes(v)) return { value: false };
+      return { error: 'ожидается да/нет (true/false)' };
+    }
+    case 'ENUM': {
+      const options = Array.isArray(def.options) ? def.options.map(String) : [];
+      if (options.length > 0 && !options.includes(rawValue)) {
+        return { error: `допустимые значения: ${options.join(', ')}` };
+      }
+      return { value: rawValue };
+    }
+    default:
+      return { value: rawValue };
   }
 }

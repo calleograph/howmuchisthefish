@@ -8,7 +8,7 @@ FROM node:22-alpine AS builder
 WORKDIR /app
 
 COPY package.json package-lock.json ./
-RUN npm ci
+RUN npm ci --no-audit --no-fund
 
 COPY prisma ./prisma
 RUN npx prisma generate
@@ -25,7 +25,7 @@ ENV NODE_ENV=production
 RUN apk add --no-cache dumb-init
 
 COPY package.json package-lock.json ./
-RUN npm ci --omit=dev && npm cache clean --force
+RUN npm ci --omit=dev --no-audit --no-fund && npm cache clean --force
 
 COPY prisma ./prisma
 RUN npx prisma generate

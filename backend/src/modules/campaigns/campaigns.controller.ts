@@ -15,6 +15,7 @@ import { Permissions } from '../auth/permissions.decorator';
 import type { Principal } from '../auth/permissions';
 import { CampaignsService } from './campaigns.service';
 import {
+  AudienceDto,
   BulkTargetsDto,
   CreateCampaignDto,
   CreateFollowUpDto,
@@ -66,6 +67,12 @@ export class CampaignsController {
       Number(page) || 1,
       Number(pageSize) || 50,
     );
+  }
+
+  @Permissions('campaigns:read')
+  @Post('audience/preview')
+  previewAudience(@Body() dto: AudienceDto) {
+    return this.campaigns.previewAudience(dto);
   }
 
   @Permissions('campaigns:manage')

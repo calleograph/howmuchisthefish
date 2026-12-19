@@ -12,7 +12,7 @@ import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import type { Request } from 'express';
 import { Permissions } from '../auth/permissions.decorator';
 import type { Principal } from '../auth/permissions';
-import { CreateSyncSourceDto } from './dto/sync-source.dto';
+import { CreateSyncSourceDto, SyncTreeDto } from './dto/sync-source.dto';
 import { UpdateSyncSourceDto } from './dto/sync-source.dto';
 import { SyncService } from './sync.service';
 
@@ -38,6 +38,15 @@ export class SyncController {
   @Get(':id')
   get(@Param('id') id: string) {
     return this.sync.get(id);
+  }
+
+  @Permissions('sync:manage')
+  @Post('tree')
+  syncTree(
+    @Body() dto: SyncTreeDto,
+    @Req() req: Request & { user: Principal },
+  ) {
+    return this.sync.syncTree(dto, req.user.id, req.ip);
   }
 
   @Permissions('sync:manage')

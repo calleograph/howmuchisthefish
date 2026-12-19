@@ -24,6 +24,7 @@ interface SmtpConfig {
   port: number
   secure: boolean
   fromAddress: string
+  maxPerMinute: number | null
   hasPassword: boolean
   lastTestOk: boolean | null
 }
@@ -38,6 +39,7 @@ export default function SettingsPage() {
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
   const [fromAddress, setFromAddress] = useState('')
+  const [maxPerMinute, setMaxPerMinute] = useState('')
 
   const { data: smtps } = useQuery({
     queryKey: ['smtps'],
@@ -54,6 +56,7 @@ export default function SettingsPage() {
         username: username || undefined,
         password: password || undefined,
         fromAddress,
+        maxPerMinute: maxPerMinute ? Number(maxPerMinute) : undefined,
       }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['smtps'] })
@@ -129,6 +132,12 @@ export default function SettingsPage() {
                     onChange={setFromAddress}
                     placeholder="security-training@example.local"
                   />
+                  <Field
+                    label="Лимит писем в минуту через профиль (опционально)"
+                    value={maxPerMinute}
+                    onChange={setMaxPerMinute}
+                    placeholder="например 60"
+                  />
                   <Button
                     onClick={() => createMutation.mutate()}
                     disabled={!name || !host || !fromAddress || createMutation.isPending}
@@ -156,6 +165,9 @@ export default function SettingsPage() {
                     {smtp.host}:{smtp.port} {smtp.secure && <Badge variant="outline">TLS</Badge>}
                   </p>
                   <p className="text-sm">От: {smtp.fromAddress}</p>
+                  {smtp.maxPerMinute ? (
+                    <p className="text-sm text-muted-foreground">Лимит профиля: {smtp.maxPerMinute} писем/мин</p>
+                  ) : null}
                   <TestButton
                     smtpId={smtp.id}
                     onTest={(toAddress) => testMutation.mutate({ id: smtp.id, toAddress })}

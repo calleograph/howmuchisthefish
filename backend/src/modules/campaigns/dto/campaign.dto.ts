@@ -60,6 +60,61 @@ export class PostActionDto {
   tag?: string;
 }
 
+export class AudienceDto {
+  @ApiProperty({ enum: ['all', 'selected'] })
+  @IsIn(['all', 'selected'])
+  mode!: 'all' | 'selected';
+
+  @ApiPropertyOptional({ type: [String] })
+  @IsOptional()
+  @IsArray()
+  @IsUUID('4', { each: true })
+  includedGroupIds?: string[];
+
+  @ApiPropertyOptional({ type: [String] })
+  @IsOptional()
+  @IsArray()
+  @IsUUID('4', { each: true })
+  includedUserIds?: string[];
+
+  @ApiPropertyOptional({ type: [String] })
+  @IsOptional()
+  @IsArray()
+  @IsUUID('4', { each: true })
+  excludedGroupIds?: string[];
+
+  @ApiPropertyOptional({ type: [String] })
+  @IsOptional()
+  @IsArray()
+  @IsUUID('4', { each: true })
+  excludedUserIds?: string[];
+}
+
+export class SendWindowDto {
+  @ApiProperty({ type: [Number], description: 'Дни недели: 1 = пн … 7 = вс' })
+  @IsArray()
+  @ArrayNotEmpty()
+  @IsInt({ each: true })
+  @Min(1, { each: true })
+  @Max(7, { each: true })
+  days!: number[];
+
+  @ApiProperty({ description: 'Начало окна, HH:MM' })
+  @IsString()
+  @MaxLength(5)
+  timeFrom!: string;
+
+  @ApiProperty({ description: 'Конец окна, HH:MM' })
+  @IsString()
+  @MaxLength(5)
+  timeTo!: string;
+
+  @ApiProperty({ description: 'Часовой пояс IANA, например Europe/Moscow' })
+  @IsString()
+  @MaxLength(64)
+  timezone!: string;
+}
+
 export class SegmentTargetDto {
   @ApiProperty({ description: 'ID кампании-источника' })
   @IsUUID()
@@ -167,6 +222,25 @@ export class CreateCampaignDto {
   @IsArray()
   @IsString({ each: true })
   allowedDomains?: string[];
+
+  @ApiPropertyOptional({
+    type: AudienceDto,
+    description:
+      'Расширенная аудитория include/exclude (несовместима с employeeIds/groupIds/segment/random)',
+  })
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => AudienceDto)
+  audience?: AudienceDto;
+
+  @ApiPropertyOptional({
+    type: SendWindowDto,
+    description: 'Окно рассылки по дням недели и времени',
+  })
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => SendWindowDto)
+  sendWindow?: SendWindowDto;
 }
 
 export class UpdateCampaignDto {
@@ -251,6 +325,18 @@ export class UpdateCampaignDto {
   @IsArray()
   @IsString({ each: true })
   allowedDomains?: string[];
+
+  @ApiPropertyOptional({ type: AudienceDto })
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => AudienceDto)
+  audience?: AudienceDto | null;
+
+  @ApiPropertyOptional({ type: SendWindowDto })
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => SendWindowDto)
+  sendWindow?: SendWindowDto | null;
 }
 
 export class ScheduleCampaignDto {

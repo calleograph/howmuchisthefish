@@ -1,45 +1,91 @@
-import { Injectable, HttpException, HttpStatus } from '@nestjs/common';
+import { HttpException, HttpStatus, Injectable } from '@nestjs/common';
+import { PrismaService } from '../../prisma/prisma.service';
 
-interface Attempt {
-  count: number;
-  lockedUntil?: number;
-}
-
-const MAX_ATTEMPTS = 5;
-const LOCK_MS = 5 * 60 * 1000; // 5 минут
+const MAX_FAILURES_PER_EMAIL = 5;
+const MAX_FAILURES_PER_IP = 50;
+const WINDOW_MS = 5 * 60 * 1000;
+const RETENTION_MS = 24 * 60 * 60 * 1000;
 
 /**
- * Защита от перебора учётных записей (задание §3): после 5 неудачных попыток логина
- * с одного email блокирует попытки на 5 минут. In-memory — достаточно для одного
- * процесса backend (монолит, без горизонтального масштабирования в версии 0.1.0);
- * shortcut: счётчик сбрасывается при перезапуске процесса, не переживает несколько
- * инстансов backend — если появится горизонтальное масштабирование, перенести в БД/кэш.
+ * Защита от перебора учётных записей (ADR-0011): попытки входа хранятся в
+ * PostgreSQL (`login_attempts`), поэтому блокировка переживает перезапуск
+ * backend и работает при нескольких инстансах. После 5 неудач по email или
+ * 50 неудач с одного IP за 5 минут — 429 до истечения окна.
  */
 @Injectable()
 export class LoginThrottleService {
-  private attempts = new Map<string, Attempt>();
+  constructor(private readonly prisma: PrismaService) {}
 
-  assertNotLocked(email: string) {
-    const entry = this.attempts.get(email);
-    if (entry?.lockedUntil && entry.lockedUntil > Date.now()) {
-      const secondsLeft = Math.ceil((entry.lockedUntil - Date.now()) / 1000);
-      throw new HttpException(
-        `Слишком много неудачных попыток входа. Повторите через ${secondsLeft} секунд.`,
-        HttpStatus.TOO_MANY_REQUESTS,
-      );
+  async assertNotLocked(email: string, ip?: string | null) {
+    const normalized = email.trim().toLowerCase();
+    const now = Date.now();
+    const windowStart = new Date(now - WINDOW_MS);
+
+    const [emailFailures, ipFailures] = await Promise.all([
+      this.countFailures({ email: normalized }, windowStart),
+      ip
+        ? this.countFailures({ ip }, windowStart)
+        : Promise.resolve({ count: 0, oldest: null as Date | null }),
+    ]);
+
+    let overflow = false;
+    let oldestFailure: Date | null = null;
+    if (emailFailures.count >= MAX_FAILURES_PER_EMAIL) {
+      overflow = true;
+      oldestFailure = emailFailures.oldest ?? new Date(now);
+    } else if (ipFailures.count >= MAX_FAILURES_PER_IP) {
+      overflow = true;
+      oldestFailure = ipFailures.oldest ?? new Date(now);
+    }
+    if (!overflow) return;
+
+    const lockedUntil = (oldestFailure?.getTime() ?? now) + WINDOW_MS;
+    const secondsLeft = Math.max(1, Math.ceil((lockedUntil - now) / 1000));
+    throw new HttpException(
+      `Слишком много неудачных попыток входа. Повторите через ${secondsLeft} секунд.`,
+      HttpStatus.TOO_MANY_REQUESTS,
+    );
+  }
+
+  private async countFailures(
+    where: { email?: string; ip?: string },
+    since: Date,
+  ): Promise<{ count: number; oldest: Date | null }> {
+    const failures = await this.prisma.loginAttempt.findMany({
+      where: { ...where, success: false, createdAt: { gte: since } },
+      select: { createdAt: true },
+      orderBy: { createdAt: 'asc' },
+      take: where.email ? MAX_FAILURES_PER_EMAIL : MAX_FAILURES_PER_IP,
+    });
+    return {
+      count: failures.length,
+      oldest: failures[0]?.createdAt ?? null,
+    };
+  }
+
+  async recordFailure(email: string, ip?: string | null) {
+    const normalized = email.trim().toLowerCase();
+    await this.prisma.loginAttempt.create({
+      data: { email: normalized, ip: ip ?? null, success: false },
+    });
+    // Лёгкая очистка старых записей (не чаще, чем нужно): удаляем старше суток.
+    if (Math.random() < 0.05) {
+      await this.prisma.loginAttempt
+        .deleteMany({
+          where: { createdAt: { lt: new Date(Date.now() - RETENTION_MS) } },
+        })
+        .catch(() => undefined);
     }
   }
 
-  recordFailure(email: string) {
-    const entry = this.attempts.get(email) ?? { count: 0 };
-    entry.count += 1;
-    if (entry.count >= MAX_ATTEMPTS) {
-      entry.lockedUntil = Date.now() + LOCK_MS;
-    }
-    this.attempts.set(email, entry);
-  }
-
-  recordSuccess(email: string) {
-    this.attempts.delete(email);
+  async recordSuccess(email: string, ip?: string | null) {
+    const normalized = email.trim().toLowerCase();
+    await this.prisma.loginAttempt.create({
+      data: { email: normalized, ip: ip ?? null, success: true },
+    });
+    // Успешный вход сбрасывает счётчик неудач по email (история остаётся).
+    await this.prisma.loginAttempt
+      .deleteMany({ where: { email: normalized, success: false } })
+      .catch(() => undefined);
   }
 }

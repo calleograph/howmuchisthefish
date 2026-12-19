@@ -65,7 +65,7 @@ export class AuthController {
     @Res({ passthrough: true }) res: Response,
   ) {
     const email = dto.email.toLowerCase();
-    this.throttle.assertNotLocked(email);
+    await this.throttle.assertNotLocked(email, req.ip);
     try {
       const result = await this.auth.login(
         email,
@@ -73,7 +73,7 @@ export class AuthController {
         dto.totp,
         this.meta(req),
       );
-      this.throttle.recordSuccess(email);
+      await this.throttle.recordSuccess(email, req.ip);
       setRefreshCookie(res, result.refreshToken, this.refreshMaxAge());
       await this.auth.audit(
         result.user.id,
@@ -87,7 +87,7 @@ export class AuthController {
       delete body.refreshToken;
       return body;
     } catch (err) {
-      this.throttle.recordFailure(email);
+      await this.throttle.recordFailure(email, req.ip);
       throw err;
     }
   }
