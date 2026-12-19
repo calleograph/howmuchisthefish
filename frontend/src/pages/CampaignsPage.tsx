@@ -60,7 +60,7 @@ export default function CampaignsPage() {
         </div>
         <div className="flex gap-2">
           <ReportButton type="campaigns" label="Отчёт по кампаниям" />
-          <Button render={<Link to="/campaigns/new" />}>
+          <Button nativeButton={false} render={<Link to="/campaigns/new" />}>
             <Plus className="size-4" />
             Новая кампания
           </Button>

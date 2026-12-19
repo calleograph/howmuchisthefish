@@ -36,7 +36,7 @@ export default function PagesPage() {
         </div>
         <div className="flex gap-2">
           <ReportButton type="pages" label="Отчёт по страницам" />
-          <Button render={<Link to="/pages/new" />}>
+          <Button nativeButton={false} render={<Link to="/pages/new" />}>
             <Plus className="size-4" />
             Новая страница
           </Button>

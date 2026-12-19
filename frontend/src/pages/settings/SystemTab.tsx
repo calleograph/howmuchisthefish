@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api, errorMessage } from '@/lib/api'
 import { useAuth } from '@/hooks/use-auth'
@@ -14,27 +14,23 @@ interface SettingsData {
 }
 
 export function SystemTab() {
-  const { hasPermission } = useAuth()
-  const canManage = hasPermission('settings:manage')
-  const queryClient = useQueryClient()
-  const { data } = useQuery({
+  const { data, isLoading } = useQuery({
     queryKey: ['settings'],
     queryFn: () => api.get<SettingsData>('/settings').then((r) => r.data),
   })
-  const [title, setTitle] = useState('')
-  const [primaryColor, setPrimaryColor] = useState('#2563eb')
-  const [eventsDays, setEventsDays] = useState('365')
-  const [auditDays, setAuditDays] = useState('365')
-  const [credentialsDays, setCredentialsDays] = useState('30')
+  if (isLoading || !data) return <p className="text-sm text-muted-foreground">Загрузка настроек…</p>
+  return <SystemForm data={data} />
+}
 
-  useEffect(() => {
-    if (!data) return
-    setTitle(data.branding.title)
-    setPrimaryColor(data.branding.primaryColor)
-    setEventsDays(String(data.retention.eventsDays))
-    setAuditDays(String(data.retention.auditDays))
-    setCredentialsDays(String(data.retention.credentialsDays))
-  }, [data])
+function SystemForm({ data }: { data: SettingsData }) {
+  const { hasPermission } = useAuth()
+  const canManage = hasPermission('settings:manage')
+  const queryClient = useQueryClient()
+  const [title, setTitle] = useState(data.branding.title)
+  const [primaryColor, setPrimaryColor] = useState(data.branding.primaryColor)
+  const [eventsDays, setEventsDays] = useState(String(data.retention.eventsDays))
+  const [auditDays, setAuditDays] = useState(String(data.retention.auditDays))
+  const [credentialsDays, setCredentialsDays] = useState(String(data.retention.credentialsDays))
 
   const save = useMutation({
     mutationFn: () =>

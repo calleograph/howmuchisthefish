@@ -97,7 +97,7 @@ export default function SecurityPage() {
   }
 
   if (!user) return null
-  const isSession = user.authType === 'session'
+  const isSession = user.authType !== 'api_token'
 
   return (
     <div className="flex flex-col gap-6">

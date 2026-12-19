@@ -77,7 +77,7 @@ describe('SmtpConfigService — TLS-политика и секреты', () => {
       fromAddress: 'a@example.org',
       password: 'example-pass-123',
     } as any);
-    expect(crypto.encrypt).toHaveBeenCalledWith('secret-password');
+    expect(crypto.encrypt).toHaveBeenCalledWith('example-pass-123');
     expect(created).not.toHaveProperty('passwordEnc');
     expect(created).toEqual(expect.objectContaining({ hasPassword: true }));
   });

@@ -39,6 +39,7 @@ export interface AuthTokens {
     mfaEnabled: boolean;
     mfaPending: boolean;
     permissions: string[];
+    authType: 'session';
   };
 }
 
@@ -177,6 +178,7 @@ export class AuthService {
         mfaEnabled: user.mfaEnabled,
         mfaPending,
         permissions: permissionsForRole(user.role),
+        authType: 'session' as const,
       },
     };
   }
