@@ -54,6 +54,20 @@
 - Новые экраны выдержаны в дизайн-системе v1.0.0: `PageHeader`, карточки/таблицы/бейджи, 3-колоночная сетка карточек, адаптив; проверено в Chromium 1440×900 и 390×844 (agent-browser): все маршруты и диалоги, 0 ошибок консоли, горизонтального скролла нет; страница предупреждения проверена визуально.
 - Проверки (будут дополнены итогами релиза): backend `tsc`/lint/unit (27 сьютов, 238 тестов), e2e (31 сценарий), frontend build/oxlint, screenshot-service 17 тестов, `private_data_scan.sh`, `gitleaks`, `npm audit --omit=dev` (high/critical 0), compose smoke.
 
+## Этап 6 (фактические проверки)
+
+- Backend: `tsc --noEmit` — чисто; `npm run lint` — чисто; `jest --runInBand` — **27 сьютов, 238 тестов passed** (новые: `geoip.service.spec.ts`, `analytics.service.spec.ts`, `public-warning.controller.spec.ts`, `timeline.service.spec.ts`, дополнены `events.service.spec.ts`, `mailer-queue.service.spec.ts`).
+- E2E: `TEST_DATABASE_URL=... npm run test:e2e` — **31 сценарий passed** (добавлены GeoIP/предупреждение, timeline/reveal/review/экспорт/аналитика, PDF analytics с диаграммами, пост-кампанийное письмо/идемпотентность).
+- Frontend: `tsc -b --force`, `npm run build` (WorldMap — отдельный чанк ~148 КБ gzip), `oxlint` — без ошибок. Screenshot-service: 17/17.
+- Аудит зависимостей: backend `npm audit --omit=dev` — high 0 / critical 0 (49 moderate — прежние, R-04); frontend — 0.
+- Сканеры: `scripts/ci/private_data_scan.sh` — пройден; `gitleaks 8.24.3` — no leaks.
+- Живые контейнеры (dev-стек, чистый `docker compose down -v && up -d`): `tests/live/compose-smoke.mjs` — **9/9**, `tests/live/v11-smoke.mjs` — **7/7** (настройка курса, страница с захватом, кампания без post-actions → `/warning/:token` с кнопкой курса и `WARNING_VIEWED`/`geoInternal`, timeline + reveal + review + экспорт + аналитика, `FINISHED` → пост-кампанийное письмо со ссылкой на курс в Mailpit + `NOTIFICATION_SENT` + ручной запуск `queued:0`).
+- GeoIP live: DB-IP Lite City база 120 МБ скачана `scripts/update-geoip.sh` и смонтирована; backend лог «GeoIP база загружена»; Reader возвращает страну/регион/город/координаты для публичных IP; на dev-стенде с тестовыми гео-данными проверены карта мира, топ городов и диаграммы (скриншоты 1440×900 и 390×844).
+- UI-проверка (agent-browser): обзор, дашборд кампании, активность участника, настройки «Курс и предупреждение» (сохранение URL, диалог шаблона), мастер кампании (шаги 1–7, новые поля), страница предупреждения; 1440×900 и 390×844 — `scrollWidth == innerWidth`, 0 ошибок консоли.
+- Независимое ревью (read-only): 4 minor-замечания — IPv4-mapped IPv6 в hex-форме (`::ffff:7f00:1`), CSV formula injection в экспорте timeline, доля подразделения считалась от всех участников, подавление ошибки аудита при `credential.reveal`; все исправлены (коммит `e1f99b2`), unit-тесты дополнены.
+
 ## Этап 7. Публикация и обновление стенда
 
-_(заполняется после релиза v1.1.0 и обновления стенда 192.168.1.107)_
+- Коммиты ветки: `0852b09` (backend/инфраструктура), `4120c3a` (UI), `adf7a90` (docs/ADR/OpenAPI/1.1.0), `e1f99b2` (фиксы ревью), `0268fec` (COOKIE_SECURE/HTTP-стенд + v11-smoke), `d3f3739` (гео в CSV отчётов).
+- PR `feat/geoip-dashboards-post-campaign` → `main`, merge, тег `v1.1.0`, GitHub Release и образы GHCR `ghcr.io/calleograph/howmuchisthefish-backend:1.1.0`, `...-frontend:1.1.0` (+ `:latest`) — см. финальную запись ниже.
+- Стенд `192.168.1.107` (`ubuntu`, `~/howmuchisthefish`, 0.4.0 → 1.1.0): процедура — бэкап, `git fetch/checkout v1.1.0`, настройка `.env` для HTTP-стенда (`COOKIE_SECURE=false`, `REQUIRE_MFA_FOR_ADMINS=false` до настройки TOTP, `TRUST_PROXY=1`), загрузка GeoIP-базы, образы backend/frontend 1.1.0, `prisma migrate deploy`, `docker compose -f compose.yml -f compose.demo-lan.yml up -d postgres backend frontend`, проверка `/health`, входа и новых функций.
