@@ -21,7 +21,7 @@ source "$SCRIPT_DIR/lib/prereqlib.sh"
 # shellcheck source=lib/envlib.sh
 source "$SCRIPT_DIR/lib/envlib.sh"
 
-STAGES=(prerequisites dirs secrets build database migrations seed services healthcheck proxy root_helper done)
+STAGES=(prerequisites dirs secrets build database migrations seed geoip services healthcheck proxy root_helper done)
 FROM_STAGE="prerequisites"
 DRY_RUN=0
 PROXY_MODE="caddy"
@@ -151,6 +151,14 @@ stage_seed() {
   cd "$DEPLOY_DIR"
   # shellcheck disable=SC2046
   docker compose $(compose_files) run --rm backend node prisma/seed.js
+}
+
+stage_geoip() {
+  # Необязательный этап: при отсутствии сети установка не прерывается,
+  # система работает без геообогащения до запуска scripts/update-geoip.sh.
+  if ! bash "$SCRIPT_DIR/update-geoip.sh"; then
+    log "GeoIP база не скачана — геообогащение временно недоступно (scripts/update-geoip.sh)"
+  fi
 }
 
 stage_services() {

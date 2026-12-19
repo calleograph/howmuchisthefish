@@ -13,7 +13,18 @@ async function bootstrap() {
   });
   app.useLogger(app.get(Logger));
   // За reverse-proxy (Caddy/nginx) доверяем первому хопу для req.ip.
-  app.set('trust proxy', 1);
+  // Число доверенных прокси настраивается TRUST_PROXY (по умолчанию 1;
+  // false/0 — не доверять X-Forwarded-For; true — доверять всем хопам).
+  const trustProxyRaw = (process.env.TRUST_PROXY ?? '1').trim();
+  const trustProxy =
+    trustProxyRaw === 'false' || trustProxyRaw === '0'
+      ? false
+      : trustProxyRaw === 'true'
+        ? true
+        : Number.isFinite(Number(trustProxyRaw)) && Number(trustProxyRaw) > 0
+          ? Number(trustProxyRaw)
+          : 1;
+  app.set('trust proxy', trustProxy);
 
   app.use(
     helmet({
@@ -65,6 +76,7 @@ async function bootstrap() {
       'lp/*path',
       't/*path',
       'q/*path',
+      'warning/*path',
       'internal/*path',
     ],
   });
@@ -72,7 +84,7 @@ async function bootstrap() {
   const config = new DocumentBuilder()
     .setTitle('HowMuchIsTheFish API')
     .setDescription('REST API платформы учебных фишинговых кампаний')
-    .setVersion(process.env.APP_VERSION ?? '1.0.0')
+    .setVersion(process.env.APP_VERSION ?? '1.1.0')
     .addBearerAuth()
     .build();
   const document = SwaggerModule.createDocument(app, config);

@@ -8,8 +8,10 @@ import { MjmlRenderService } from '../templates/mjml-render.service';
 import { TrackingSignerService } from '../auth/tracking-signer.service';
 import { QueueService } from '../queue/queue.service';
 import { normalizeSendWindowSafe, scheduleSendTimes } from './send-window';
+import { SettingsService } from '../integrations/settings.service';
 
 export const SEND_QUEUE = 'campaign-send-email';
+export const NOTIFY_QUEUE = 'campaign-post-notify';
 export const RETRY_LIMIT = 3;
 const PAUSE_REDELAY_SECONDS = 60;
 
@@ -37,6 +39,7 @@ export class MailerQueueService implements OnModuleInit {
     private readonly mjml: MjmlRenderService,
     private readonly signer: TrackingSignerService,
     private readonly queue: QueueService,
+    private readonly settings: SettingsService,
   ) {}
 
   async onModuleInit() {
@@ -46,6 +49,13 @@ export class MailerQueueService implements OnModuleInit {
     });
     await this.queue.work<SendJobData>(SEND_QUEUE, async ([job]) =>
       this.handleSend(job.data, job.retryCount ?? 0),
+    );
+    await this.queue.createQueue(NOTIFY_QUEUE, {
+      retryLimit: RETRY_LIMIT,
+      retryBackoff: true,
+    });
+    await this.queue.work<SendJobData>(NOTIFY_QUEUE, async ([job]) =>
+      this.handlePostNotify(job.data, job.retryCount ?? 0),
     );
   }
 
@@ -287,16 +297,9 @@ export class MailerQueueService implements OnModuleInit {
 
     try {
       const info = await this.sendWithFailover(campaign, target, retryCount);
-      await this.prisma.emailDispatch.update({
-        where: { id: dispatch.id },
-        data: {
-          state: 'SENT',
-          outcome: 'ACCEPTED',
-          sentAt: new Date(),
-          lastError: null,
-          messageId: info?.messageId ?? null,
-        },
-      });
+      // Сначала фиксируем идемпотентное событие EMAIL_SENT, затем переводим
+      // dispatch в SENT: наблюдатель, увидевший SENT, гарантированно видит и
+      // событие (без гонки между двумя записями).
       const alreadySent = await this.prisma.campaignEvent.findFirst({
         where: {
           campaignId: campaign.id,
@@ -313,6 +316,16 @@ export class MailerQueueService implements OnModuleInit {
           },
         });
       }
+      await this.prisma.emailDispatch.update({
+        where: { id: dispatch.id },
+        data: {
+          state: 'SENT',
+          outcome: 'ACCEPTED',
+          sentAt: new Date(),
+          lastError: null,
+          messageId: info?.messageId ?? null,
+        },
+      });
     } catch (err: any) {
       const message = String(err?.message ?? err).slice(0, 500);
       const finalAttempt = attempt >= RETRY_LIMIT;
@@ -333,6 +346,185 @@ export class MailerQueueService implements OnModuleInit {
       });
       throw err;
     }
+  }
+
+  /**
+   * Пост-кампанийные уведомления (ADR-0015): ставит в очередь цели, которым
+   * ещё не отправляли письмо (notifiedAt == null) и которые подходят под
+   * аудиторию кампании (SUBMITTED — ввели данные; CLICKED — также кликнувшие).
+   * Идемпотентно: повторный вызов не дублирует уже отправленные.
+   */
+  async enqueuePostCampaignNotifications(campaignId: string) {
+    const campaign = await this.prisma.campaign.findUnique({
+      where: { id: campaignId },
+      include: {
+        targets: {
+          include: { events: { select: { type: true } } },
+        },
+      },
+    });
+    if (!campaign || campaign.status !== 'FINISHED' || campaign.deletedAt) {
+      return { queued: 0, total: 0 };
+    }
+    const audience = campaign.postCampaignAudience || 'SUBMITTED';
+    const eligible = campaign.targets.filter((t) => {
+      if (t.notifiedAt || !t.employeeId) return false;
+      if (audience === 'CLICKED') {
+        return t.events.some(
+          (e) => e.type === 'FORM_SUBMITTED' || e.type === 'LINK_CLICKED',
+        );
+      }
+      return t.events.some((e) => e.type === 'FORM_SUBMITTED');
+    });
+    if (eligible.length === 0) {
+      return { queued: 0, total: campaign.targets.length };
+    }
+    await this.prisma.campaign.update({
+      where: { id: campaignId },
+      data: { notificationsSentAt: campaign.notificationsSentAt ?? new Date() },
+    });
+    for (const target of eligible) {
+      await this.queue.send(
+        NOTIFY_QUEUE,
+        { campaignId, targetId: target.id } satisfies SendJobData,
+        {
+          ...this.jobOptions(`notify-${target.id}`),
+          singletonKey: `notify-${target.id}`,
+        },
+      );
+    }
+    return { queued: eligible.length, total: campaign.targets.length };
+  }
+
+  async handlePostNotify(data: SendJobData, retryCount: number) {
+    void retryCount;
+    const target = await this.prisma.campaignTarget.findUnique({
+      where: { id: data.targetId },
+      include: {
+        employee: true,
+        campaign: true,
+      },
+    });
+    if (!target || !target.employee || target.notifiedAt) return;
+    const campaign = target.campaign;
+    if (
+      campaign.id !== data.campaignId ||
+      campaign.status !== 'FINISHED' ||
+      campaign.deletedAt
+    ) {
+      return;
+    }
+    const smtpProfile = await this.smtp
+      .get(campaign.smtpConfigId)
+      .catch(() => null);
+    if (smtpProfile?.maxPerMinute) {
+      const throttle = this.acquireSmtpSlot(
+        campaign.smtpConfigId,
+        smtpProfile.maxPerMinute,
+      );
+      if (!throttle.allowed) {
+        await this.queue.send(
+          NOTIFY_QUEUE,
+          data,
+          this.jobOptions(
+            `notify-${target.id}-throttle-${Date.now()}`,
+            throttle.retryAfterSeconds,
+          ),
+        );
+        return;
+      }
+    }
+    const [settings, training, branding] = await Promise.all([
+      this.settings.getPostCampaignNotification(),
+      this.settings.getTraining(),
+      this.settings.getBranding(),
+    ]);
+    const courseUrl = safeHttpUrl(
+      campaign.trainingCourseUrl || training.courseUrl,
+    );
+    const esc = (v: string) =>
+      v
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    const courseButton = courseUrl
+      ? `<a href="${esc(courseUrl)}" target="_blank" rel="noopener noreferrer" style="display:inline-block;padding:12px 22px;border-radius:8px;background:${/^#[0-9a-fA-F]{6}$/.test(branding.primaryColor) ? branding.primaryColor : '#2563eb'};color:#ffffff;font-weight:600;text-decoration:none">Пройти курс обучения</a>`
+      : '';
+    const vars: Record<string, string> = {
+      firstName: target.employee.firstName ?? '',
+      lastName: target.employee.lastName ?? '',
+      campaignName: campaign.name,
+      trainingCourseUrl: courseUrl ?? '',
+      courseButton,
+    };
+    const render = (tpl: string, htmlEscape: boolean) =>
+      tpl.replace(/\{\{(\w+)\}\}/g, (_m, key: string) => {
+        const value = vars[key] ?? '';
+        // courseButton — заранее безопасный HTML (URL экранирован при сборке).
+        if (htmlEscape) return key === 'courseButton' ? value : esc(value);
+        return value;
+      });
+    const subject = render(settings.subject, false)
+      .replace(/[\r\n]+/g, ' ')
+      .slice(0, 300);
+    let body = render(settings.bodyHtml, true);
+    if (
+      courseUrl &&
+      !settings.bodyHtml.includes('{{courseButton}}') &&
+      !body.includes(courseUrl)
+    ) {
+      body += `<p>${courseButton}</p>`;
+    }
+    const html = `<!doctype html><html lang="ru"><head><meta charset="utf-8"><title>${esc(subject)}</title></head><body style="margin:0;background:#f3f4f6;font-family:system-ui,-apple-system,'Segoe UI',Roboto,Arial,sans-serif;color:#111827"><div style="max-width:640px;margin:24px auto;background:#ffffff;border-radius:14px;padding:28px 32px"><p style="font-size:13px;color:#6b7280;margin:0 0 16px">${esc(branding.title)} · учебная проверка бдительности</p>${body}</div></body></html>`;
+    const transport = await this.smtp.getTransportForCampaign(
+      campaign.smtpConfigId,
+    );
+    const smtpConfig = await this.smtp.get(campaign.smtpConfigId);
+    await transport.sendMail({
+      from: smtpConfig.fromAddress,
+      to: target.employee.email,
+      subject,
+      html,
+    });
+    // Сначала событие и аудит, затем notifiedAt: наблюдатель, увидевший
+    // notifiedAt, гарантированно видит и NOTIFICATION_SENT (без гонки).
+    const already = await this.prisma.campaignEvent.findFirst({
+      where: {
+        campaignId: campaign.id,
+        targetId: target.id,
+        type: 'NOTIFICATION_SENT',
+      },
+    });
+    if (!already) {
+      await this.prisma.campaignEvent.create({
+        data: {
+          campaignId: campaign.id,
+          targetId: target.id,
+          type: 'NOTIFICATION_SENT',
+        },
+      });
+    }
+    await this.prisma.auditLog
+      .create({
+        data: {
+          userId: null,
+          action: 'campaign.notification_sent',
+          entityType: 'CampaignTarget',
+          entityId: target.id,
+          metadata: {
+            campaignId: campaign.id,
+            email: target.employee.email,
+            subject,
+          },
+        },
+      })
+      .catch(() => undefined);
+    await this.prisma.campaignTarget.update({
+      where: { id: target.id },
+      data: { notifiedAt: new Date() },
+    });
   }
 
   private acquireSmtpSlot(
@@ -459,5 +651,17 @@ export class MailerQueueService implements OnModuleInit {
       html: htmlWithTracking,
       ...(attachments.length > 0 ? { attachments } : {}),
     });
+  }
+}
+
+function safeHttpUrl(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  try {
+    const url = new URL(raw.trim());
+    return url.protocol === 'http:' || url.protocol === 'https:'
+      ? url.toString()
+      : null;
+  } catch {
+    return null;
   }
 }

@@ -51,6 +51,20 @@
 
 План и фактические результаты: [finalization-plan.md](finalization-plan.md), [FINALIZATION_LOG.md](FINALIZATION_LOG.md), [FINAL_REPORT.md](FINAL_REPORT.md), чек-лист выпуска — [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md).
 
+## Улучшения v1.1 (19.12.2026)
+
+Реализовано (подробно — `improvement-plan.md`, `IMPROVEMENT_LOG.md`, ADR-0012…0015):
+
+| # | Задача | Статус |
+|---|---|---|
+| 1.1-1 | GeoIP offline (DB-IP Lite City, `maxmind`), обогащение событий, приватные IP, маскирование IP/координат, скрипт обновления | ✅ |
+| 1.1-2 | Расширенный трекинг: timeline участника/сотрудника, экспорт JSON/CSV, ручной статус проверки пароля, `WARNING_VIEWED`/`NOTIFICATION_SENT` | ✅ |
+| 1.1-3 | Дашборды: круговые диаграммы Recharts, разрез по подразделениям, города/страны, offline SVG-карта, таблица попавшихся, PDF с диаграммами, TTL-кэш | ✅ |
+| 1.1-4 | Страница предупреждения `/warning/:token`, настраиваемые шаблоны, URL курса (глобально + кампания), post-action `warning`, дефолт после формы | ✅ |
+| 1.1-5 | Пост-кампанийные уведомления (FINISHED, pg-boss, SMTP TLS, throttling, идемпотентность, ручной запуск, аудит/трекинг) | ✅ |
+| 1.1-6 | Дизайн-полировка, ревью, релиз v1.1.0, GHCR, обновление стенда | ✅ |
+| — | Автоматическая проверка введённых паролей | ❌ осознанный отказ (D-27) |
+
 ## Definition of Done для v1
 
 - `npm test` (backend, unit) и integration-тесты на реальном PostgreSQL зелёные; frontend `tsc -b && vite build` и oxlint зелёные; миграции применяются на чистой БД.

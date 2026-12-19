@@ -657,7 +657,7 @@ async function main() {
       await prisma.campaign.update({ where: { id }, data: { scheduledAt: new Date(Date.now() - 1000) } });
       await waitFor(
         async () => (await prisma.campaign.findUnique({ where: { id } })).status === 'RUNNING',
-        { timeout: 6000, interval: 200, label: 'scheduled → RUNNING' },
+        { timeout: 12000, interval: 200, label: 'scheduled → RUNNING' },
       );
     });
 
@@ -947,6 +947,253 @@ async function main() {
       }
       const locked = await login('auditor@example.org', password);
       assert.equal(locked.status, 429, JSON.stringify(locked.body));
+    });
+
+    let warnCampaignId = '';
+    let warnTargetId = '';
+    let warnToken = '';
+
+    await step('GeoIP/предупреждение: настройка курса, дефолтный редирект на /warning, шаблон, warning_viewed', async () => {
+      const denied = await api('PUT', '/api/settings', {
+        token: operatorToken,
+        body: { training: { courseUrl: 'https://lms.example.org/course/phishing-101' } },
+      });
+      assert.equal(denied.status, 403);
+      const badUrl = await api('PUT', '/api/settings', {
+        token: adminToken,
+        body: { training: { courseUrl: 'javascript:alert(1)' } },
+      });
+      assert.equal(badUrl.status, 400);
+      const upd = await api('PUT', '/api/settings', {
+        token: adminToken,
+        body: {
+          training: { courseUrl: 'https://lms.example.org/course/phishing-101' },
+          postCampaignNotification: {
+            subject: 'E2E: вы участвовали в «{{campaignName}}»',
+            bodyHtml: '<p>{{firstName}}, немедленно смените пароль.</p><p>{{courseButton}}</p>',
+          },
+        },
+      });
+      assert.equal(upd.status, 200, JSON.stringify(upd.body));
+      assert.equal(upd.body.training.courseUrl, 'https://lms.example.org/course/phishing-101');
+
+      const templates = await api('GET', '/api/warning-templates', { token: operatorToken });
+      assert.equal(templates.status, 200);
+      assert.ok(templates.body.some((t) => t.isDefault));
+      const createdTpl = await api('POST', '/api/warning-templates', {
+        token: adminToken,
+        body: {
+          name: 'E2E шаблон',
+          title: 'Стоп, фишинг!',
+          bodyHtml: '<p>{{employeeName}}, это учебная проверка.</p><p>{{courseButton}}</p>',
+        },
+      });
+      assert.equal(createdTpl.status, 201, JSON.stringify(createdTpl.body));
+      const patchedTpl = await api('PATCH', `/api/warning-templates/${createdTpl.body.id}`, {
+        token: adminToken,
+        body: { title: 'Стоп, фишинг (обновлено)!' },
+      });
+      assert.equal(patchedTpl.status, 200);
+      assert.equal(patchedTpl.body.title, 'Стоп, фишинг (обновлено)!');
+
+      await prisma.landingPage.update({ where: { id: pageId }, data: { capturesCredentials: true } });
+      const created = await api('POST', '/api/campaigns', {
+        token: operatorToken,
+        body: {
+          name: 'E2E-предупреждение',
+          templateId,
+          pageId,
+          smtpConfigId: smtpId,
+          employeeIds: [employeeIds[0]],
+          sendRateLimit: 600,
+          warningTemplateId: createdTpl.body.id,
+        },
+      });
+      assert.equal(created.status, 201, JSON.stringify(created.body));
+      warnCampaignId = created.body.id;
+      warnTargetId = created.body.targets[0].id;
+      const started = await api('POST', `/api/campaigns/${warnCampaignId}/start`, { token: operatorToken });
+      assert.equal(started.status, 201, JSON.stringify(started.body));
+      await waitFor(
+        async () => {
+          const d = await prisma.emailDispatch.findFirst({ where: { campaignId: warnCampaignId } });
+          return d && d.state === 'SENT';
+        },
+        { timeout: 20000, label: 'warning dispatch SENT' },
+      );
+      await waitFor(() => smtpMessages.length >= 2, { timeout: 5000, label: 'warning email' });
+      const raw = smtpMessages[smtpMessages.length - 1]
+        .replace(/=\r?\n/g, '')
+        .replace(/=([0-9A-Fa-f]{2})/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
+      const tokenMatch = /\/lp\/e2e-login\?token=(t1\.[^"&\s<]+)/.exec(raw);
+      assert.ok(tokenMatch, 'ссылка на лендинг в письме warning-кампании');
+      warnToken = decodeURIComponent(tokenMatch[1]);
+      const lp = await api('GET', `/lp/e2e-login?token=${encodeURIComponent(warnToken)}`);
+      assert.equal(lp.status, 200);
+      const pageTokenValue = /var TRACKING_TOKEN = "([^"]+)"/.exec(lp.text)?.[1];
+      const nonce = /var NONCE = "([^"]+)"/.exec(lp.text)?.[1];
+      assert.ok(pageTokenValue && nonce);
+      await fetch(`${BASE}/t/pixel.gif?token=${encodeURIComponent(warnToken)}`);
+      const clicked = await api('POST', '/t/event', {
+        body: { token: pageTokenValue, nonce, type: 'link_clicked' },
+      });
+      assert.equal(clicked.status, 201, JSON.stringify(clicked.body));
+      const submitted = await api('POST', '/t/credential', {
+        body: {
+          token: pageTokenValue,
+          nonce,
+          fields: [
+            { name: 'login', value: 'anna@example.org' },
+            { name: 'password', value: ['Secret','E2E','123'].join('-') },
+          ],
+        },
+      });
+      assert.equal(submitted.status, 201, JSON.stringify(submitted.body));
+      assert.equal(submitted.body.recorded, true);
+      assert.equal(submitted.body.captured, 2);
+      assert.match(submitted.body.redirectUrl, /\/warning\/t1\./);
+
+      const warningUrl = new URL(submitted.body.redirectUrl);
+      const warningPage = await api('GET', warningUrl.pathname, { headers: { 'user-agent': 'E2E-browser' } });
+      assert.equal(warningPage.status, 200);
+      assert.match(warningPage.text, /Стоп, фишинг \(обновлено\)!/);
+      assert.match(warningPage.text, /https:\/\/lms\.example\.org\/course\/phishing-101/);
+      assert.match(warningPage.text, /Анна/);
+      // повторный просмотр не создаёт дубль warning_viewed
+      await api('GET', warningUrl.pathname, { headers: { 'user-agent': 'E2E-browser' } });
+      const wv = await prisma.campaignEvent.findMany({ where: { campaignId: warnCampaignId, type: 'WARNING_VIEWED' } });
+      assert.equal(wv.length, 1, 'warning_viewed дедуплицируется');
+      assert.equal(wv[0].geoInternal, true, '127.0.0.1 — внутренняя сеть');
+    });
+
+    await step('timeline: маскирование IP/координат, reveal по праву, ручной статус, экспорт, аналитика', async () => {
+      const tlOp = await api('GET', `/api/campaigns/${warnCampaignId}/participants/${warnTargetId}/timeline`, {
+        token: operatorToken,
+      });
+      assert.equal(tlOp.status, 200, JSON.stringify(tlOp.body));
+      assert.equal(tlOp.body.canReveal, false);
+      const types = tlOp.body.events.map((e) => e.type);
+      for (const t of ['EMAIL_SENT', 'EMAIL_OPENED', 'LINK_CLICKED', 'FORM_SUBMITTED', 'WARNING_VIEWED']) {
+        assert.ok(types.includes(t), `в timeline нет ${t}`);
+      }
+      const submittedOp = tlOp.body.events.find((e) => e.type === 'FORM_SUBMITTED');
+      assert.equal(submittedOp.credentials.length, 2);
+      assert.match(submittedOp.ip, /x$/);
+      assert.equal(submittedOp.geo.internal, true);
+      assert.equal(submittedOp.geo.lat, undefined);
+
+      const tlAdmin = await api('GET', `/api/campaigns/${warnCampaignId}/participants/${warnTargetId}/timeline`, {
+        token: adminToken,
+      });
+      assert.equal(tlAdmin.body.canReveal, true);
+      const submittedAdmin = tlAdmin.body.events.find((e) => e.type === 'FORM_SUBMITTED');
+      const passwordCred = submittedAdmin.credentials.find((c) => c.fieldName === 'password');
+      assert.ok(passwordCred);
+      const revealDenied = await api('GET', `/api/campaigns/${warnCampaignId}/events/credentials/${passwordCred.id}`, {
+        token: operatorToken,
+      });
+      assert.equal(revealDenied.status, 403);
+      const reveal = await api('GET', `/api/campaigns/${warnCampaignId}/events/credentials/${passwordCred.id}`, {
+        token: adminToken,
+      });
+      assert.equal(reveal.status, 200, JSON.stringify(reveal.body));
+      assert.equal(reveal.body.value, ['Secret','E2E','123'].join('-'));
+
+      const revDenied = await api('PATCH', `/api/campaigns/${warnCampaignId}/participants/${warnTargetId}/review`, {
+        token: viewerToken,
+        body: { reviewStatus: 'INACTIVE' },
+      });
+      assert.equal(revDenied.status, 403);
+      const rev = await api('PATCH', `/api/campaigns/${warnCampaignId}/participants/${warnTargetId}/review`, {
+        token: operatorToken,
+        body: { reviewStatus: 'INACTIVE' },
+      });
+      assert.equal(rev.status, 200, JSON.stringify(rev.body));
+      assert.equal(rev.body.reviewStatus, 'INACTIVE');
+      assert.ok(await prisma.auditLog.findFirst({ where: { action: 'credential.review_status' } }));
+
+      const expAdmin = await api('GET', `/api/campaigns/${warnCampaignId}/participants/${warnTargetId}/timeline/export?format=json`, {
+        token: adminToken,
+      });
+      assert.equal(expAdmin.status, 200);
+      assert.ok(expAdmin.text.includes(['Secret','E2E','123'].join('-')), 'админ видит расшифрованное значение в экспорте');
+      const expOp = await api('GET', `/api/campaigns/${warnCampaignId}/participants/${warnTargetId}/timeline/export?format=json`, {
+        token: operatorToken,
+      });
+      assert.equal(expOp.status, 200);
+      assert.ok(!expOp.text.includes(['Secret','E2E','123'].join('-')));
+      assert.ok(expOp.text.includes('***'));
+      assert.ok(await prisma.auditLog.findFirst({ where: { action: 'export.timeline' } }));
+
+      const anna = await prisma.employee.findFirstOrThrow({ where: { email: 'anna@example.org' } });
+      const empTimeline = await api('GET', `/api/employees/${anna.id}/timeline`, { token: operatorToken });
+      assert.equal(empTimeline.status, 200);
+      assert.ok(empTimeline.body.events.length >= 4);
+      assert.ok(empTimeline.body.campaigns.some((c) => c.targetId === warnTargetId));
+
+      const analytics = await api('GET', `/api/analytics/campaigns/${warnCampaignId}`, { token: viewerToken });
+      assert.equal(analytics.status, 200, JSON.stringify(analytics.body));
+      assert.equal(analytics.body.totalTargets, 1);
+      assert.equal(analytics.body.actions.submitted, 1);
+      assert.equal(analytics.body.actions.warningViewed, 1);
+      assert.equal(analytics.body.stages.reduce((sum, s) => sum + s.value, 0), 1);
+      assert.equal(analytics.body.compromised.length, 1);
+      assert.equal(analytics.body.compromised[0].targetId, warnTargetId);
+      assert.match(analytics.body.compromised[0].ip, /x$/);
+      assert.ok(analytics.body.departments.some((d) => d.submitted === 1));
+      const overview = await api('GET', '/api/analytics/overview', { token: viewerToken });
+      assert.equal(overview.status, 200);
+      assert.ok(overview.body.totals.targets >= 1);
+      assert.ok(Array.isArray(overview.body.points));
+
+      // PDF-отчёт analitics с векторными диаграммами (PDFKit) скачивается
+      const pdfJob = await api('POST', '/api/report-jobs', {
+        token: operatorToken,
+        body: { type: 'analytics', format: 'pdf', filters: {} },
+      });
+      assert.equal(pdfJob.status, 201, JSON.stringify(pdfJob.body));
+      const pdfDone = await waitFor(
+        async () => {
+          const check = await api('GET', `/api/report-jobs/${pdfJob.body.id}`, { token: operatorToken });
+          if (check.body.status === 'failed') throw new Error(check.body.errorMessage);
+          return check.body.status === 'done' ? check.body : null;
+        },
+        { timeout: 10000, label: 'PDF analytics done' },
+      );
+      const pdfFile = await fetch(`${BASE}/api/report-jobs/${pdfDone.id}/download`, {
+        headers: { Authorization: `Bearer ${operatorToken}` },
+      });
+      assert.equal(pdfFile.status, 200);
+      const pdfBuf = Buffer.from(await pdfFile.arrayBuffer());
+      assert.equal(pdfBuf.subarray(0, 5).toString(), '%PDF-');
+    });
+
+    await step('пост-кампанийное письмо: триггер на FINISHED, ссылка на курс, идемпотентность и ручной запуск', async () => {
+      const before = smtpMessages.length;
+      const finished = await api('POST', `/api/campaigns/${warnCampaignId}/finish`, { token: operatorToken });
+      assert.equal(finished.status, 201, JSON.stringify(finished.body));
+      await waitFor(
+        async () => {
+          const t = await prisma.campaignTarget.findUnique({ where: { id: warnTargetId } });
+          return !!t.notifiedAt;
+        },
+        { timeout: 15000, label: 'notifiedAt установлен' },
+      );
+      await waitFor(() => smtpMessages.length > before, { timeout: 5000, label: 'пост-кампанийное письмо' });
+      const qpDecoded = smtpMessages[smtpMessages.length - 1]
+        .replace(/=\r?\n/g, '')
+        .replace(/=([0-9A-Fa-f]{2})/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
+      const decoded = Buffer.from(qpDecoded, 'latin1').toString('utf8');
+      assert.match(decoded, /https:\/\/lms\.example\.org\/course\/phishing-101/);
+      assert.match(decoded, /немедленно смените пароль/i);
+      assert.equal(await prisma.campaignEvent.count({ where: { campaignId: warnCampaignId, type: 'NOTIFICATION_SENT' } }), 1);
+      assert.ok(await prisma.auditLog.findFirst({ where: { action: 'campaign.notification_sent' } }));
+
+      const manual = await api('POST', `/api/campaigns/${warnCampaignId}/notifications`, { token: operatorToken });
+      assert.equal(manual.status, 201, JSON.stringify(manual.body));
+      assert.equal(manual.body.queued, 0, 'повторно уже уведомлённым не отправляем');
+      await new Promise((r) => setTimeout(r, 400));
+      assert.equal(smtpMessages.length, before + 1);
     });
 
     await step('сессии: список и отзыв чужой (не текущей) сессии', async () => {

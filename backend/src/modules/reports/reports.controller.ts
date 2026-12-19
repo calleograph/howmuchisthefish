@@ -1,7 +1,16 @@
 import { Permissions } from '../auth/permissions.decorator';
-import { Controller, Get, Header, Param, Query, Res } from '@nestjs/common';
+import {
+  Controller,
+  Get,
+  Header,
+  Param,
+  Query,
+  Req,
+  Res,
+} from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
-import type { Response } from 'express';
+import type { Request, Response } from 'express';
+import type { Principal } from '../auth/permissions';
 import { ReportsService } from './reports.service';
 
 @ApiTags('reports')
@@ -27,8 +36,11 @@ export class ReportsController {
   // количество/варианты по хешу) — для этого отдельный ADMIN-only reveal в
   // EventsController.
   @Get('employees/:id/detail')
-  employeeDetail(@Param('id') id: string) {
-    return this.reports.employeeDetail(id);
+  employeeDetail(
+    @Param('id') id: string,
+    @Req() req: Request & { user: Principal },
+  ) {
+    return this.reports.employeeDetail(id, req.user);
   }
 
   @Get('by-group')
@@ -49,8 +61,12 @@ export class ReportsController {
   @Get('campaigns/:id/export.csv')
   @Permissions('reports:export')
   @Header('Content-Type', 'text/csv; charset=utf-8')
-  async exportCampaign(@Param('id') id: string, @Res() res: Response) {
-    const csv = await this.reports.exportCampaignEventsCsv(id);
+  async exportCampaign(
+    @Param('id') id: string,
+    @Req() req: Request & { user: Principal },
+    @Res() res: Response,
+  ) {
+    const csv = await this.reports.exportCampaignEventsCsv(id, req.user);
     res.set(
       'Content-Disposition',
       `attachment; filename="campaign-${id}-events.csv"`,

@@ -31,9 +31,11 @@ export class PostActionDto {
   @IsIn(['click', 'submit', 'any'])
   trigger?: 'click' | 'submit' | 'any';
 
-  @ApiProperty({ enum: ['redirect', 'training', 'blocklist', 'tag'] })
-  @IsIn(['redirect', 'training', 'blocklist', 'tag'])
-  type!: 'redirect' | 'training' | 'blocklist' | 'tag';
+  @ApiProperty({
+    enum: ['redirect', 'training', 'warning', 'blocklist', 'tag'],
+  })
+  @IsIn(['redirect', 'training', 'warning', 'blocklist', 'tag'])
+  type!: 'redirect' | 'training' | 'warning' | 'blocklist' | 'tag';
 
   @ApiPropertyOptional({ description: 'URL для type=redirect (http/https)' })
   @IsOptional()
@@ -241,6 +243,35 @@ export class CreateCampaignDto {
   @ValidateNested()
   @Type(() => SendWindowDto)
   sendWindow?: SendWindowDto;
+
+  @ApiPropertyOptional({
+    description:
+      'Внешний URL курса обучения (переопределяет глобальную настройку)',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(2000)
+  trainingCourseUrl?: string | null;
+
+  @ApiPropertyOptional({ description: 'ID шаблона страницы предупреждения' })
+  @IsOptional()
+  @IsUUID()
+  warningTemplateId?: string | null;
+
+  @ApiPropertyOptional({
+    description: 'Отправлять пост-кампанийное уведомление (по умолчанию true)',
+  })
+  @IsOptional()
+  @IsBoolean()
+  postCampaignNotify?: boolean;
+
+  @ApiPropertyOptional({
+    enum: ['SUBMITTED', 'CLICKED'],
+    description: 'Кому отправлять пост-кампанийное письмо',
+  })
+  @IsOptional()
+  @IsIn(['SUBMITTED', 'CLICKED'])
+  postCampaignAudience?: 'SUBMITTED' | 'CLICKED';
 }
 
 export class UpdateCampaignDto {
@@ -337,6 +368,30 @@ export class UpdateCampaignDto {
   @ValidateNested()
   @Type(() => SendWindowDto)
   sendWindow?: SendWindowDto | null;
+
+  @ApiPropertyOptional({
+    description:
+      'Внешний URL курса обучения (null/пусто — использовать глобальный)',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(2000)
+  trainingCourseUrl?: string | null;
+
+  @ApiPropertyOptional({ description: 'ID шаблона страницы предупреждения' })
+  @IsOptional()
+  @IsUUID()
+  warningTemplateId?: string | null;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsBoolean()
+  postCampaignNotify?: boolean;
+
+  @ApiPropertyOptional({ enum: ['SUBMITTED', 'CLICKED'] })
+  @IsOptional()
+  @IsIn(['SUBMITTED', 'CLICKED'])
+  postCampaignAudience?: 'SUBMITTED' | 'CLICKED';
 }
 
 export class ScheduleCampaignDto {

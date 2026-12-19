@@ -1,7 +1,7 @@
 import * as ExcelJS from 'exceljs';
 import { existsSync } from 'fs';
 import { join } from 'path';
-import type { ReportTable } from './report-data.service';
+import type { ReportChart, ReportTable } from './report-data.service';
 
 export function serializeCsv(table: ReportTable): string {
   const header = table.headers.join(',') + '\n';
@@ -111,6 +111,14 @@ export async function serializePdf(
       );
     doc.moveDown(0.5);
 
+    if (table.charts?.length) {
+      drawPdfCharts(doc, table.charts, left, pageWidth, {
+        bodyFont,
+        boldFont,
+      });
+      doc.moveDown(0.6);
+    }
+
     const bottom = () => doc.page.height - doc.page.margins.bottom - 14;
     const drawHeader = () => {
       let x = left;
@@ -172,4 +180,133 @@ export async function serializePdf(
     }
     doc.end();
   });
+}
+
+const CHART_COLORS = [
+  '#2563eb',
+  '#0f766e',
+  '#d97706',
+  '#dc2626',
+  '#7c3aed',
+  '#64748b',
+  '#0891b2',
+  '#65a30d',
+];
+
+/**
+ * Векторные диаграммы в PDF (ADR-0013): горизонтальные столбцы и круговая
+ * диаграмма через PDFKit, без внешних картинок/шрифтов и без сети.
+ */
+function drawPdfCharts(
+  doc: any,
+  charts: ReportChart[],
+  left: number,
+  pageWidth: number,
+  fonts: { bodyFont: string; boldFont: string },
+): void {
+  const shown = charts.slice(0, 2);
+  const gap = 16;
+  const boxWidth = (pageWidth - gap * (shown.length - 1)) / shown.length;
+  const boxHeight = 150;
+  const startY = doc.y;
+  shown.forEach((chart, idx) => {
+    const x = left + idx * (boxWidth + gap);
+    const y = startY;
+    doc
+      .font(fonts.boldFont)
+      .fontSize(9.5)
+      .fillColor('#111827')
+      .text(chart.title, x, y, {
+        width: boxWidth,
+        height: 14,
+        ellipsis: true,
+        lineBreak: false,
+      });
+    const items = chart.items.slice(0, 8);
+    const maxValue = Math.max(1, ...items.map((i) => i.value));
+    if (chart.type === 'pie') {
+      const total = items.reduce((sum, i) => sum + i.value, 0);
+      const cx = x + 56;
+      const cy = y + 78;
+      const radius = 46;
+      if (total <= 0) {
+        doc.circle(cx, cy, radius).fill('#e5e7eb');
+      } else {
+        let angle = -Math.PI / 2;
+        items.forEach((item, i) => {
+          const delta = (item.value / total) * Math.PI * 2;
+          if (item.value <= 0) return;
+          doc
+            .moveTo(cx, cy)
+            .arc(cx, cy, radius, angle, angle + delta)
+            .lineTo(cx, cy)
+            .closePath()
+            .fill(CHART_COLORS[i % CHART_COLORS.length]);
+          angle += delta;
+        });
+      }
+      doc.circle(cx, cy, radius * 0.52).fill('#ffffff');
+      doc
+        .font(fonts.boldFont)
+        .fontSize(12)
+        .fillColor('#111827')
+        .text(String(total), cx - 30, cy - 8, {
+          width: 60,
+          align: 'center',
+          lineBreak: false,
+        });
+      // Легенда справа от круга
+      let ly = y + 24;
+      items.forEach((item, i) => {
+        doc
+          .rect(x + 120, ly + 2, 7, 7)
+          .fill(CHART_COLORS[i % CHART_COLORS.length]);
+        doc
+          .font(fonts.bodyFont)
+          .fontSize(7.5)
+          .fillColor('#374151')
+          .text(`${item.label}: ${item.value}`, x + 131, ly, {
+            width: Math.max(20, boxWidth - 132),
+            height: 10,
+            ellipsis: true,
+            lineBreak: false,
+          });
+        ly += 13;
+      });
+    } else {
+      let ly = y + 24;
+      const barX = x + 96;
+      const barMaxWidth = Math.max(30, boxWidth - 136);
+      items.forEach((item, i) => {
+        doc
+          .font(fonts.bodyFont)
+          .fontSize(7.5)
+          .fillColor('#374151')
+          .text(item.label, x, ly + 2, {
+            width: 92,
+            height: 10,
+            ellipsis: true,
+            lineBreak: false,
+          });
+        const barW = Math.max(1, (item.value / maxValue) * barMaxWidth);
+        doc.rect(barX, ly + 1, barMaxWidth, 10).fill('#f3f4f6');
+        doc
+          .rect(barX, ly + 1, barW, 10)
+          .fill(CHART_COLORS[i % CHART_COLORS.length]);
+        doc
+          .font(fonts.boldFont)
+          .fontSize(7.5)
+          .fillColor('#111827')
+          .text(String(item.value), barX + barMaxWidth + 4, ly + 2, {
+            width: 28,
+            height: 10,
+            lineBreak: false,
+          });
+        ly += 15;
+      });
+    }
+  });
+  doc.x = left;
+  doc.y = startY + boxHeight;
+  void doc;
 }

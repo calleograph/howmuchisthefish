@@ -15,9 +15,22 @@ export const REPORT_TYPES = [
 ] as const;
 export type ReportType = (typeof REPORT_TYPES)[number];
 
+export interface ReportChartItem {
+  label: string;
+  value: number;
+}
+
+export interface ReportChart {
+  title: string;
+  type: 'pie' | 'bar';
+  items: ReportChartItem[];
+}
+
 export interface ReportTable {
   headers: string[];
   rows: (string | number | boolean)[][];
+  /** Необязательные диаграммы — рисуются в PDF (CSV/XLSX используют таблицу). */
+  charts?: ReportChart[];
 }
 
 /**
@@ -83,6 +96,9 @@ export class ReportDataService {
         ['events_opened', eventCounts.EMAIL_OPENED ?? 0],
         ['events_clicked', eventCounts.LINK_CLICKED ?? 0],
         ['events_submitted', eventCounts.FORM_SUBMITTED ?? 0],
+        ['events_warning_viewed', eventCounts.WARNING_VIEWED ?? 0],
+        ['events_course_viewed', eventCounts.COURSE_VIEWED ?? 0],
+        ['events_notification_sent', eventCounts.NOTIFICATION_SENT ?? 0],
         ['events_reported_phishing', eventCounts.REPORTED_PHISHING ?? 0],
       ],
     };
@@ -237,47 +253,117 @@ export class ReportDataService {
       {
         email: string;
         name: string;
+        department: string;
         opened: number;
         clicked: number;
         submitted: number;
+        warning: number;
+        course: number;
         reported: number;
       }
     >();
+    const departments = new Map<string, number>();
+    const totals = {
+      opened: 0,
+      clicked: 0,
+      submitted: 0,
+      warning: 0,
+      course: 0,
+      reported: 0,
+    };
     for (const t of targets) {
       if (!t.employee) continue;
+      const dept = (t.employee.department ?? '').trim() || 'Не определено';
       const entry = byEmployee.get(t.employee.id) ?? {
         email: t.employee.email,
         name: `${t.employee.firstName} ${t.employee.lastName}`,
+        department: dept,
         opened: 0,
         clicked: 0,
         submitted: 0,
+        warning: 0,
+        course: 0,
         reported: 0,
       };
-      for (const ev of t.events) {
-        if (ev.type === 'EMAIL_OPENED') entry.opened++;
-        if (ev.type === 'LINK_CLICKED') entry.clicked++;
-        if (ev.type === 'FORM_SUBMITTED') entry.submitted++;
-        if (ev.type === 'REPORTED_PHISHING') entry.reported++;
+      const has = (type: string) => t.events.some((ev) => ev.type === type);
+      if (has('EMAIL_OPENED')) {
+        entry.opened++;
+        totals.opened++;
+      }
+      if (has('LINK_CLICKED')) {
+        entry.clicked++;
+        totals.clicked++;
+      }
+      if (has('FORM_SUBMITTED')) {
+        entry.submitted++;
+        totals.submitted++;
+        departments.set(dept, (departments.get(dept) ?? 0) + 1);
+      }
+      if (has('WARNING_VIEWED')) {
+        entry.warning++;
+        totals.warning++;
+      }
+      if (has('COURSE_VIEWED')) {
+        entry.course++;
+        totals.course++;
+      }
+      if (has('REPORTED_PHISHING')) {
+        entry.reported++;
+        totals.reported++;
       }
       byEmployee.set(t.employee.id, entry);
     }
+    const maxDept = 8;
+    const deptItems = [...departments.entries()]
+      .map(([label, value]) => ({ label, value }))
+      .sort((a, b) => b.value - a.value)
+      .slice(0, maxDept);
     return {
       headers: [
         'email',
         'name',
+        'department',
         'opened',
         'clicked',
         'submitted',
+        'warning_viewed',
+        'course_viewed',
         'reported_phishing',
       ],
       rows: [...byEmployee.values()].map((e) => [
         e.email,
         e.name,
+        e.department,
         e.opened,
         e.clicked,
         e.submitted,
+        e.warning,
+        e.course,
         e.reported,
       ]),
+      charts: [
+        {
+          title: 'Действия сотрудников',
+          type: 'bar',
+          items: [
+            { label: 'Открыли', value: totals.opened },
+            { label: 'Перешли', value: totals.clicked },
+            { label: 'Ввели данные', value: totals.submitted },
+            { label: 'Предупреждение', value: totals.warning },
+            { label: 'Курс', value: totals.course },
+            { label: 'Сообщили в ИБ', value: totals.reported },
+          ],
+        },
+        ...(deptItems.length > 0
+          ? [
+              {
+                title: 'Ввели данные по подразделениям',
+                type: 'pie' as const,
+                items: deptItems,
+              },
+            ]
+          : []),
+      ],
     };
   }
 

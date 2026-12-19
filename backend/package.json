@@ -1,6 +1,6 @@
 {
   "name": "backend",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "",
   "author": "",
   "private": true,
@@ -41,6 +41,7 @@
     "exceljs": "^4.4.0",
     "helmet": "^8.3.0",
     "ldapts": "^9.3.6",
+    "maxmind": "^5.1.1",
     "mjml": "^5.4.1",
     "multer": "^2.5.0",
     "nestjs-pino": "^5.3.1",

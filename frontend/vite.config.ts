@@ -20,6 +20,7 @@ export default defineConfig({
       '/lp': 'http://localhost:3000',
       '/t': 'http://localhost:3000',
       '/q': 'http://localhost:3000',
+      '/warning': 'http://localhost:3000',
       '/metrics': 'http://localhost:3000',
       '/health': 'http://localhost:3000',
     },

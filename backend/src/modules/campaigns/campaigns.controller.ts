@@ -139,6 +139,19 @@ export class CampaignsController {
   }
 
   @Permissions('campaigns:manage')
+  @Post(':id/notifications')
+  sendNotifications(
+    @Param('id') id: string,
+    @Req() req: Request & { user: Principal },
+  ) {
+    return this.campaigns.sendPostCampaignNotifications(
+      id,
+      req.user.id,
+      req.ip,
+    );
+  }
+
+  @Permissions('campaigns:manage')
   @Post(':id/archive')
   archive(@Param('id') id: string, @Req() req: Request & { user: Principal }) {
     return this.campaigns.archive(id, req.user.id, req.ip);

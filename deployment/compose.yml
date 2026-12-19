@@ -51,7 +51,8 @@ services:
       SEED_ADMIN_EMAIL: ${SEED_ADMIN_EMAIL:-admin@example.local}
       SEED_ADMIN_PASSWORD: ${SEED_ADMIN_PASSWORD:-}
       TRACKING_SECRET: ${TRACKING_SECRET:-}
-      COOKIE_SECURE: "true"
+      # В production по умолчанию true (HTTPS); для локального HTTP-стенда можно COOKIE_SECURE=false
+      COOKIE_SECURE: ${COOKIE_SECURE:-true}
       REQUIRE_MFA_FOR_ADMINS: ${REQUIRE_MFA_FOR_ADMINS:-true}
       METRICS_TOKEN: ${METRICS_TOKEN:-}
       STORAGE_ROOT: /data/storage
@@ -73,8 +74,14 @@ services:
       # request.json, root-служба на хосте читает и выполняет обновление/
       # бэкап (у контейнера нет доступа к Docker socket, см. docs/UPDATE.md).
       SAP_EXCHANGE_DIR: /var/lib/howmuchisthefish/updater
+      # Offline GeoIP база (DB-IP Lite City, скачивается scripts/update-geoip.sh).
+      # Если файла нет — геообогащение просто отключено, backend не падает.
+      GEOIP_DB_PATH: /data/geoip/dbip-city-lite.mmdb
+      # Число доверенных reverse-proxy перед backend (X-Forwarded-For → req.ip).
+      TRUST_PROXY: ${TRUST_PROXY:-1}
     volumes:
       - app-storage:/data/storage
+      - ./geoip:/data/geoip:ro
       # Bind mount на хостовый путь (не Docker volume) — тот же физический
       # путь, что видит root-helper systemd-служба вне контейнера. Папка
       # создаётся install.sh на хосте с правами 1777 до первого старта.

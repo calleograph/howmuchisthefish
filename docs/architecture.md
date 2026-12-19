@@ -223,3 +223,14 @@ sequenceDiagram
 - **Локально**: корневой `docker-compose.yml` (Postgres, backend с `prisma migrate deploy` + demo seed, frontend, Mailpit, screenshot-service, Caddy опционально).
 - **Production**: `deployment/compose.yml` + `compose.caddy.yml` (авто-HTTPS Caddy on-demand через `/internal/tls-ask`) или `compose.external-proxy.yml`; `scripts/install.sh`; бэкапы `scripts/backup.sh`/`restore.sh`; обновление через root-helper.
 - **Kubernetes**: не входит в v1 (ADR-0001); контейнеры stateless относительно тома storage, БД внешняя/StatefulSet — миграция возможна без изменения кода.
+
+## 9. Модули и потоки v1.1
+
+- **GeoipModule** (глобальный) — offline Reader DB-IP Lite `.mmdb`; `EventsService` обогащает `CampaignEvent` гео-полями; `TRUST_PROXY` регулирует `req.ip`.
+- **EventsModule/TimelineController** — лента активности участника/сотрудника (`/campaigns/:campaignId/participants/:targetId/timeline`, `/employees/:id/timeline`, `/review`, `/export`); маскирование IP/координат по `secrets:reveal`; `WARNING_VIEWED`, `NOTIFICATION_SENT` в `CampaignEventType`.
+- **WarningsModule** — CRUD `/api/warning-templates` и публичный `GET /warning/:token` (серверный HTML, CSP без скриптов, шаблон + URL курса, запись `WARNING_VIEWED`). `EventsService.applyPostActions` по умолчанию для `form_submitted` возвращает `/warning/:token`; post-action `warning` (ADR-0014).
+- **AnalyticsModule** — агрегации `/api/analytics/overview` и `/api/analytics/campaigns/:id` (стадии, воронка, подразделения, гео-точки, попавшиеся), in-memory TTL-кэш 30 с. Frontend: `DonutChart` (Recharts), `WorldMap` (offline SVG world-atlas/d3-geo), `CampaignAnalyticsSection` и блок на `DashboardPage`.
+- **Post-campaign notifications** — очередь pg-boss `campaign-post-notify` в `MailerQueueService`: при `finish` (если `postCampaignNotify`) и по `POST /api/campaigns/:id/notifications` ставит письма целям по аудитории (`SUBMITTED`/`CLICKED`), SMTP-профиль кампании с TLS/throttling, шаблон `postCampaignNotification`, `NOTIFICATION_SENT` + аудит, идемпотентность по `CampaignTarget.notifiedAt` (ADR-0015).
+- **PDF-отчёты** — `ReportTable.charts` рисуются PDFKit в `serializePdf` (векторные диаграммы); отчёт `analytics` содержит действия/подразделения и диаграммы.
+- **Прокси** — nginx/Caddy/vite проксируют `/warning/` на backend наряду с `/lp/`, `/t/`, `/q/`.
+

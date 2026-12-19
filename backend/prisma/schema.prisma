@@ -48,6 +48,8 @@ enum CampaignEventType {
   FORM_SUBMITTED
   REPORTED_PHISHING // сотрудник сам сообщил о подозрительном письме — положительная метрика
   COURSE_VIEWED // открыта обучающая страница после инцидента
+  WARNING_VIEWED // открыта страница предупреждения после ввода данных
+  NOTIFICATION_SENT // отправлено пост-кампанийное письмо «вы попали на фишинг»
 }
 
 enum DispatchState {
@@ -420,6 +422,12 @@ model Campaign {
   smtpConfig             SmtpConfig      @relation(fields: [smtpConfigId], references: [id])
   trainingCourseId       String?
   trainingCourse         TrainingCourse? @relation(fields: [trainingCourseId], references: [id], onDelete: SetNull)
+  trainingCourseUrl      String? // внешний URL курса (переопределяет глобальную настройку) — @policy:data
+  warningTemplateId      String?
+  warningTemplate        WarningTemplate? @relation(fields: [warningTemplateId], references: [id], onDelete: SetNull)
+  postCampaignNotify     Boolean         @default(true) // отправлять письмо после завершения — @policy:data
+  postCampaignAudience   String          @default("SUBMITTED") // SUBMITTED | CLICKED — @policy:data
+  notificationsSentAt    DateTime? // когда запускалась рассылка уведомлений — @policy:data
   scheduledAt            DateTime?
   startedAt              DateTime?
   finishedAt             DateTime?
@@ -454,6 +462,9 @@ model CampaignTarget {
   trackingToken    String    @unique @default(uuid())
   sourceKind       String    @default("manual") // manual | group | segment | random
   sourceCampaignId String?
+  reviewStatus     String    @default("UNREVIEWED") // UNREVIEWED | ACTIVE | INACTIVE — ручная проверка владельцем
+  reviewedAt       DateTime?
+  notifiedAt       DateTime? // когда отправлено пост-кампанийное уведомление
   createdAt        DateTime  @default(now())
 
   events   CampaignEvent[]
@@ -515,6 +526,14 @@ model CampaignEvent {
   isSuspiciousAutomated Boolean           @default(false)
   userAgent             String?
   ipAddress             String?
+  // Геоданные из offline GeoIP-базы (ADR-0012). Для приватных IP geoInternal=true.
+  geoCountry            String?
+  geoRegion             String?
+  geoCity               String?
+  geoLat                Float?
+  geoLon                Float?
+  geoTimezone           String?
+  geoInternal           Boolean           @default(false)
   createdAt             DateTime          @default(now())
 
   credentials CapturedCredential[]
@@ -523,6 +542,8 @@ model CampaignEvent {
   @@index([campaignId, type, createdAt])
   @@index([targetId, type])
   @@index([targetId, createdAt])
+  @@index([campaignId, geoCountry])
+  @@index([campaignId, geoCity])
   @@map("campaign_events")
 }
 
@@ -538,6 +559,21 @@ model CapturedCredential {
   @@index([eventId])
   @@index([createdAt])
   @@map("captured_credentials")
+}
+
+model WarningTemplate {
+  id         String   @id @default(uuid())
+  name       String
+  title      String
+  bodyHtml   String
+  isDefault  Boolean  @default(false)
+  isArchived Boolean  @default(false)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  campaigns Campaign[]
+
+  @@map("warning_templates")
 }
 
 // Журнал попыток входа для DB-backed throttle (переживает рестарт и общий для инстансов).

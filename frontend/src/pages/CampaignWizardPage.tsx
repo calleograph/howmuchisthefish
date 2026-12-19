@@ -74,6 +74,10 @@ export default function CampaignWizardPage() {
   const [randomCount, setRandomCount] = useState('10')
   const [randomGroupId, setRandomGroupId] = useState('')
   const [trainingCourseId, setTrainingCourseId] = useState('')
+  const [trainingCourseUrl, setTrainingCourseUrl] = useState('')
+  const [warningTemplateId, setWarningTemplateId] = useState('')
+  const [postCampaignNotify, setPostCampaignNotify] = useState(true)
+  const [postCampaignAudience, setPostCampaignAudience] = useState<'SUBMITTED' | 'CLICKED'>('SUBMITTED')
   const [sendRateLimit, setSendRateLimit] = useState('10')
   const [scheduledAt, setScheduledAt] = useState('')
   const [audienceMode, setAudienceMode] = useState<'selected' | 'all'>('selected')
@@ -120,6 +124,13 @@ export default function CampaignWizardPage() {
     queryKey: ['training-courses'],
     queryFn: () => api.get<NamedOption[]>('/training-courses').then((r) => r.data),
   })
+  const { data: warningTemplates } = useQuery({
+    queryKey: ['warning-templates'],
+    queryFn: () =>
+      api
+        .get<{ id: string; name: string; isDefault: boolean; isArchived: boolean }[]>('/warning-templates')
+        .then((r) => r.data),
+  })
 
   const selectedPage = pages?.find((p) => p.id === pageId)
   const selectedPageDomain = selectedPage?.domainId
@@ -135,6 +146,10 @@ export default function CampaignWizardPage() {
         smtpConfigId,
         sendRateLimit: sendRateLimit ? Number(sendRateLimit) : undefined,
         trainingCourseId: trainingCourseId || undefined,
+        trainingCourseUrl: trainingCourseUrl.trim() || undefined,
+        warningTemplateId: warningTemplateId || undefined,
+        postCampaignNotify,
+        postCampaignAudience,
         postActions: trainingCourseId ? [{ trigger: 'submit', type: 'training' }] : undefined,
         groupIds: targetMode === 'group' && groupId ? [groupId] : undefined,
         segment:
@@ -437,9 +452,43 @@ export default function CampaignWizardPage() {
                   options={trainingCourses}
                 />
                 <p className="mt-1 text-sm text-muted-foreground">
-                  Post-action «Обучение»: сотрудник увидит разбор инцидента. Другие post-actions (редирект, тег,
-                  чёрный список) можно добавить в карточке кампании.
+                  Post-action «Обучение»: сотрудник увидит разбор инцидента. Если не выбирать обучение и не задавать
+                  другие post-actions, после отправки формы сотрудник попадёт на страницу предупреждения.
                 </p>
+              </div>
+              <div className="flex flex-col gap-2">
+                <Label htmlFor="wiz-course-url">Ссылка на курс обучения (необязательно)</Label>
+                <Input
+                  id="wiz-course-url"
+                  value={trainingCourseUrl}
+                  onChange={(e) => setTrainingCourseUrl(e.target.value)}
+                  placeholder="https://lms.company.com/course/phishing-101"
+                />
+                <p className="text-sm text-muted-foreground">
+                  Переопределяет глобальную ссылку из настроек для страницы предупреждения и письма после кампании.
+                </p>
+              </div>
+              <div className="flex flex-col gap-2">
+                <Label>Шаблон страницы предупреждения</Label>
+                <Select value={warningTemplateId || 'default'} onValueChange={(v) => setWarningTemplateId(v === 'default' ? '' : (v ?? ''))}>
+                  <SelectTrigger>
+                    <SelectValue>
+                      {(v: string) =>
+                        v === 'default'
+                          ? 'По умолчанию'
+                          : warningTemplates?.find((t) => t.id === v)?.name ?? 'По умолчанию'
+                      }
+                    </SelectValue>
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="default">По умолчанию</SelectItem>
+                    {warningTemplates
+                      ?.filter((t) => !t.isArchived)
+                      .map((t) => (
+                        <SelectItem key={t.id} value={t.id}>{t.name}</SelectItem>
+                      ))}
+                  </SelectContent>
+                </Select>
               </div>
             </div>
           )}
@@ -519,6 +568,32 @@ export default function CampaignWizardPage() {
                   </>
                 )}
               </div>
+              <div className="mt-3 flex flex-col gap-3 rounded-md border p-3">
+                <label className="flex items-center gap-2 text-sm font-medium">
+                  <input
+                    type="checkbox"
+                    checked={postCampaignNotify}
+                    onChange={(e) => setPostCampaignNotify(e.target.checked)}
+                  />
+                  Отправить письмо «вы попали на фишинг» после завершения кампании
+                </label>
+                {postCampaignNotify && (
+                  <div className="flex flex-col gap-2">
+                    <Label>Кому отправлять</Label>
+                    <Select value={postCampaignAudience} onValueChange={(v) => setPostCampaignAudience((v as 'SUBMITTED' | 'CLICKED') ?? 'SUBMITTED')}>
+                      <SelectTrigger>
+                        <SelectValue>
+                          {(v: string) => (v === 'CLICKED' ? 'Введшие данные и перешедшие по ссылке' : 'Только введшие данные')}
+                        </SelectValue>
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="SUBMITTED">Только введшие данные</SelectItem>
+                        <SelectItem value="CLICKED">Введшие данные и перешедшие по ссылке</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                )}
+              </div>
             </div>
           )}
 
@@ -546,6 +621,17 @@ export default function CampaignWizardPage() {
               />
               <SummaryRow label="SMTP" value={smtps?.find((s) => s.id === smtpConfigId)?.name ?? '—'} />
               <SummaryRow label="Обучение после формы" value={trainingCourses?.find((c) => c.id === trainingCourseId)?.name ?? '—'} />
+              <SummaryRow label="Ссылка на курс" value={trainingCourseUrl.trim() || 'Из настроек системы'} />
+              <SummaryRow
+                label="Письмо после кампании"
+                value={
+                  postCampaignNotify
+                    ? postCampaignAudience === 'CLICKED'
+                      ? 'Да — введшие данные и перешедшие по ссылке'
+                      : 'Да — только введшие данные'
+                    : 'Нет'
+                }
+              />
               <SummaryRow label="Скорость отправки" value={`${sendRateLimit} писем/мин`} />
               <SummaryRow
                 label="Расписание"

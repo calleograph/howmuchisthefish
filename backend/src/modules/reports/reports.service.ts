@@ -1,5 +1,7 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
+import { Principal, hasPermission } from '../auth/permissions';
+import { maskIp } from '../events/events.service';
 
 @Injectable()
 export class ReportsService {
@@ -114,7 +116,8 @@ export class ReportsService {
    * (по хешу, значения НЕ возвращаются — для них отдельный reveal-эндпоинт
    * с ADMIN-ролью и audit-логом, см. EventsController.reveal).
    */
-  async employeeDetail(employeeId: string) {
+  async employeeDetail(employeeId: string, actor?: Principal) {
+    const canReveal = actor ? hasPermission(actor, 'secrets:reveal') : false;
     const employee = await this.prisma.employee.findUnique({
       where: { id: employeeId },
       include: { groups: { include: { group: true } } },
@@ -156,6 +159,9 @@ export class ReportsService {
         'EMAIL_OPENED',
         'LINK_CLICKED',
         'FORM_SUBMITTED',
+        'WARNING_VIEWED',
+        'COURSE_VIEWED',
+        'NOTIFICATION_SENT',
         'REPORTED_PHISHING',
       ];
       const actions = ALL_TYPES.map((type) => {
@@ -164,9 +170,21 @@ export class ReportsService {
           type,
           occurred: !!ev,
           at: ev?.createdAt ?? null,
-          ipAddress: ev?.ipAddress ?? null,
+          ipAddress: canReveal
+            ? (ev?.ipAddress ?? null)
+            : maskIp(ev?.ipAddress),
+          ipMasked: maskIp(ev?.ipAddress),
           userAgent: ev?.userAgent ?? null,
           isSuspiciousAutomated: ev?.isSuspiciousAutomated ?? null,
+          geo: ev
+            ? {
+                internal: ev.geoInternal,
+                country: ev.geoCountry,
+                region: ev.geoRegion,
+                city: ev.geoCity,
+                ...(canReveal ? { lat: ev.geoLat, lon: ev.geoLon } : {}),
+              }
+            : null,
         };
       });
 
@@ -199,9 +217,12 @@ export class ReportsService {
       }
 
       return {
+        targetId: target.id,
         campaignId: target.campaign.id,
         campaignName: target.campaign.name,
         campaignStatus: target.campaign.status,
+        reviewStatus: target.reviewStatus,
+        notifiedAt: target.notifiedAt,
         actions,
         capturedVariants: [...uniqueCredentials.values()],
       };
@@ -352,23 +373,41 @@ export class ReportsService {
     });
   }
 
-  /** Экспорт событий кампании в CSV (задание §2.6). */
-  async exportCampaignEventsCsv(campaignId: string): Promise<string> {
+  /**
+   * Экспорт событий кампании в CSV (задание §2.6). Включает гео-данные
+   * (ADR-0012); полный IP — только при праве secrets:reveal, иначе маска.
+   */
+  async exportCampaignEventsCsv(
+    campaignId: string,
+    actor?: Principal,
+  ): Promise<string> {
+    const canReveal = actor ? hasPermission(actor, 'secrets:reveal') : false;
     const events = await this.prisma.campaignEvent.findMany({
       where: { campaignId },
       include: { target: { include: { employee: true } } },
       orderBy: { createdAt: 'asc' },
     });
 
-    const header = 'email,event_type,is_suspicious_automated,created_at\n';
+    const header =
+      'email,event_type,is_suspicious_automated,created_at,ip_address,geo_country,geo_region,geo_city,geo_lat,geo_lon,geo_internal\n';
     const rows = events
       .map((e) => {
         const email = e.target.employee?.email ?? '';
+        const ip = canReveal
+          ? (e.ipAddress ?? '')
+          : (maskIp(e.ipAddress) ?? '');
         return [
           csvEscape(email),
           e.type,
           e.isSuspiciousAutomated,
           e.createdAt.toISOString(),
+          csvEscape(ip),
+          csvEscape(e.geoCountry ?? ''),
+          csvEscape(e.geoRegion ?? ''),
+          csvEscape(e.geoCity ?? ''),
+          e.geoLat ?? '',
+          e.geoLon ?? '',
+          e.geoInternal,
         ].join(',');
       })
       .join('\n');

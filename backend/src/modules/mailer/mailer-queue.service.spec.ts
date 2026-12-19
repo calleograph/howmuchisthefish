@@ -26,10 +26,14 @@ jest.mock('../auth/tracking-signer.service', () => ({
 jest.mock('../queue/queue.service', () => ({
   QueueService: class QueueService {},
 }));
+jest.mock('../integrations/settings.service', () => ({
+  SettingsService: class SettingsService {},
+}));
 
 import { ConfigService } from '@nestjs/config';
 import {
   MailerQueueService,
+  NOTIFY_QUEUE,
   RETRY_LIMIT,
   SEND_QUEUE,
 } from './mailer-queue.service';
@@ -38,6 +42,7 @@ import { SmtpConfigService } from '../smtp/smtp-config.service';
 import { MjmlRenderService } from '../templates/mjml-render.service';
 import { TrackingSignerService } from '../auth/tracking-signer.service';
 import { QueueService } from '../queue/queue.service';
+import { SettingsService } from '../integrations/settings.service';
 
 const baseTarget = () => ({
   id: 'target-1',
@@ -73,6 +78,7 @@ describe('MailerQueueService — durable-доставка', () => {
   let mjml: any;
   let signer: any;
   let queue: any;
+  let settings: any;
 
   beforeEach(async () => {
     prisma = {
@@ -100,8 +106,13 @@ describe('MailerQueueService — durable-доставка', () => {
         findFirst: jest.fn().mockResolvedValue(null),
         create: jest.fn().mockResolvedValue({}),
       },
-      campaign: { findUnique: jest.fn() },
+      campaign: {
+        findUnique: jest.fn(),
+        update: jest.fn().mockResolvedValue({}),
+      },
+      auditLog: { create: jest.fn().mockResolvedValue({}) },
     };
+    prisma.campaignTarget.update = jest.fn().mockResolvedValue({});
     smtp = {
       getTransportForCampaign: jest.fn().mockResolvedValue({
         sendMail: jest.fn().mockResolvedValue({ messageId: 'm-1' }),
@@ -121,6 +132,19 @@ describe('MailerQueueService — durable-доставка', () => {
       work: jest.fn(),
       send: jest.fn().mockResolvedValue('job-1'),
     };
+    settings = {
+      getPostCampaignNotification: jest.fn().mockResolvedValue({
+        subject: 'Уведомление: {{campaignName}}',
+        bodyHtml:
+          '<p>{{firstName}}, вы ввели данные.</p><p>{{courseButton}}</p>',
+      }),
+      getTraining: jest
+        .fn()
+        .mockResolvedValue({ courseUrl: 'https://lms.example.org/course' }),
+      getBranding: jest
+        .fn()
+        .mockResolvedValue({ title: 'HMF', primaryColor: '#2563eb' }),
+    };
     const config = {
       get: (key: string, fallback?: string) => {
         if (key === 'PUBLIC_BASE_URL') return 'https://app.example.com';
@@ -139,6 +163,7 @@ describe('MailerQueueService — durable-доставка', () => {
         { provide: TrackingSignerService, useValue: signer },
         { provide: QueueService, useValue: queue },
         { provide: ConfigService, useValue: config },
+        { provide: SettingsService, useValue: settings },
       ],
     }).compile();
     service = moduleRef.get(MailerQueueService);
@@ -541,5 +566,132 @@ describe('MailerQueueService — durable-доставка', () => {
     expect(startAfters[1]).toBeGreaterThanOrEqual(29); // 2 письма/мин → 30 c
     expect(startAfters[1]).toBeLessThanOrEqual(31);
     expect(startAfters[2]).toBeGreaterThanOrEqual(59);
+  });
+
+  describe('пост-кампанийные уведомления', () => {
+    function finishedCampaign(audience = 'SUBMITTED') {
+      return {
+        id: 'campaign-1',
+        name: 'Кампания',
+        status: 'FINISHED',
+        deletedAt: null,
+        postCampaignNotify: true,
+        postCampaignAudience: audience,
+        notificationsSentAt: null,
+        smtpConfigId: 'smtp-1',
+        trainingCourseUrl: null,
+        targets: [
+          {
+            id: 't-sub',
+            employeeId: 'e1',
+            notifiedAt: null,
+            events: [{ type: 'FORM_SUBMITTED' }],
+          },
+          {
+            id: 't-click',
+            employeeId: 'e2',
+            notifiedAt: null,
+            events: [{ type: 'LINK_CLICKED' }],
+          },
+          {
+            id: 't-done',
+            employeeId: 'e3',
+            notifiedAt: new Date(),
+            events: [{ type: 'FORM_SUBMITTED' }],
+          },
+        ],
+      };
+    }
+
+    it('enqueue: только попавшиеся (SUBMITTED), уже уведомлённые пропускаются', async () => {
+      prisma.campaign.findUnique.mockResolvedValue(
+        finishedCampaign('SUBMITTED'),
+      );
+      const res = await service.enqueuePostCampaignNotifications('campaign-1');
+      expect(res).toEqual({ queued: 1, total: 3 });
+      expect(queue.send).toHaveBeenCalledWith(
+        NOTIFY_QUEUE,
+        { campaignId: 'campaign-1', targetId: 't-sub' },
+        expect.objectContaining({ singletonKey: 'notify-t-sub' }),
+      );
+      expect(prisma.campaign.update).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { id: 'campaign-1' } }),
+      );
+    });
+
+    it('enqueue: аудитория CLICKED включает и кликнувших', async () => {
+      prisma.campaign.findUnique.mockResolvedValue(finishedCampaign('CLICKED'));
+      const res = await service.enqueuePostCampaignNotifications('campaign-1');
+      expect(res).toEqual({ queued: 2, total: 3 });
+      expect(queue.send).toHaveBeenCalledTimes(2);
+    });
+
+    it('handlePostNotify: письмо с курсом, notifiedAt, событие и аудит; повторно не отправляет', async () => {
+      prisma.campaignTarget.findUnique.mockResolvedValue({
+        id: 't-sub',
+        employeeId: 'e1',
+        notifiedAt: null,
+        employee: baseTarget().employee,
+        campaign: {
+          id: 'campaign-1',
+          name: 'Кампания',
+          status: 'FINISHED',
+          deletedAt: null,
+          smtpConfigId: 'smtp-1',
+          trainingCourseUrl: null,
+        },
+      });
+      await service.handlePostNotify(
+        { campaignId: 'campaign-1', targetId: 't-sub' },
+        0,
+      );
+      const sendMail = smtp.getTransportForCampaign.mock.results[0].value;
+      await expect(sendMail).resolves.toBeDefined();
+      const transport =
+        await smtp.getTransportForCampaign.mock.results[0].value;
+      expect(transport.sendMail).toHaveBeenCalledWith(
+        expect.objectContaining({
+          to: 'ivan@example.com',
+          subject: 'Уведомление: Кампания',
+          html: expect.stringContaining('https://lms.example.org/course'),
+        }),
+      );
+      expect(prisma.campaignTarget.update).toHaveBeenCalledWith({
+        where: { id: 't-sub' },
+        data: { notifiedAt: expect.any(Date) },
+      });
+      expect(prisma.campaignEvent.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ type: 'NOTIFICATION_SENT' }),
+        }),
+      );
+      expect(prisma.auditLog.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            action: 'campaign.notification_sent',
+          }),
+        }),
+      );
+
+      // повторный вызов: notifiedAt уже заполнен → ничего не отправляем
+      prisma.campaignTarget.findUnique.mockResolvedValue({
+        id: 't-sub',
+        employeeId: 'e1',
+        notifiedAt: new Date(),
+        employee: baseTarget().employee,
+        campaign: {
+          id: 'campaign-1',
+          name: 'Кампания',
+          status: 'FINISHED',
+          deletedAt: null,
+          smtpConfigId: 'smtp-1',
+        },
+      });
+      await service.handlePostNotify(
+        { campaignId: 'campaign-1', targetId: 't-sub' },
+        0,
+      );
+      expect(smtp.getTransportForCampaign).toHaveBeenCalledTimes(1);
+    });
   });
 });

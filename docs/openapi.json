@@ -2508,6 +2508,192 @@
         ]
       }
     },
+    "/api/campaigns/{campaignId}/participants/{targetId}/timeline": {
+      "get": {
+        "operationId": "TimelineController_timelineForTarget",
+        "parameters": [
+          {
+            "name": "campaignId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "targetId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "page",
+            "required": true,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "pageSize",
+            "required": true,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "tags": [
+          "timeline"
+        ]
+      }
+    },
+    "/api/campaigns/{campaignId}/participants/{targetId}/review": {
+      "patch": {
+        "operationId": "TimelineController_review",
+        "parameters": [
+          {
+            "name": "campaignId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "targetId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReviewParticipantDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "tags": [
+          "timeline"
+        ]
+      }
+    },
+    "/api/campaigns/{campaignId}/participants/{targetId}/timeline/export": {
+      "get": {
+        "operationId": "TimelineController_exportTimeline",
+        "parameters": [
+          {
+            "name": "campaignId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "targetId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "format",
+            "required": true,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "tags": [
+          "timeline"
+        ]
+      }
+    },
+    "/api/employees/{id}/timeline": {
+      "get": {
+        "operationId": "TimelineController_timelineForEmployee",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "page",
+            "required": true,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "pageSize",
+            "required": true,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "tags": [
+          "timeline"
+        ]
+      }
+    },
     "/api/domains": {
       "get": {
         "operationId": "DomainsController_list",
@@ -3322,6 +3508,34 @@
     "/api/campaigns/{id}/finish": {
       "post": {
         "operationId": "CampaignsController_finish",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "tags": [
+          "campaigns"
+        ]
+      }
+    },
+    "/api/campaigns/{id}/notifications": {
+      "post": {
+        "operationId": "CampaignsController_sendNotifications",
         "parameters": [
           {
             "name": "id",
@@ -4440,12 +4654,218 @@
           "sync"
         ]
       }
+    },
+    "/api/warning-templates": {
+      "get": {
+        "operationId": "WarningsController_list",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "tags": [
+          "warning-templates"
+        ]
+      },
+      "post": {
+        "operationId": "WarningsController_create",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateWarningTemplateDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "tags": [
+          "warning-templates"
+        ]
+      }
+    },
+    "/api/warning-templates/{id}": {
+      "get": {
+        "operationId": "WarningsController_get",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "tags": [
+          "warning-templates"
+        ]
+      },
+      "patch": {
+        "operationId": "WarningsController_update",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateWarningTemplateDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "tags": [
+          "warning-templates"
+        ]
+      },
+      "delete": {
+        "operationId": "WarningsController_remove",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "tags": [
+          "warning-templates"
+        ]
+      }
+    },
+    "/api/warning/{token}": {
+      "get": {
+        "operationId": "PublicWarningController_serve",
+        "parameters": [
+          {
+            "name": "token",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "tags": [
+          "warning"
+        ]
+      }
+    },
+    "/api/analytics/overview": {
+      "get": {
+        "operationId": "AnalyticsController_overview",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "tags": [
+          "analytics"
+        ]
+      }
+    },
+    "/api/analytics/campaigns/{id}": {
+      "get": {
+        "operationId": "AnalyticsController_campaign",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "tags": [
+          "analytics"
+        ]
+      }
     }
   },
   "info": {
     "title": "HowMuchIsTheFish API",
     "description": "REST API платформы учебных фишинговых кампаний",
-    "version": "1.0.0",
+    "version": "1.1.0",
     "contact": {}
   },
   "tags": [],
@@ -4689,6 +5109,28 @@
           }
         }
       },
+      "TrainingSettingsDto": {
+        "type": "object",
+        "properties": {
+          "courseUrl": {
+            "type": "string",
+            "description": "URL внешнего курса обучения (http/https) или пустая строка"
+          }
+        }
+      },
+      "PostCampaignNotificationDto": {
+        "type": "object",
+        "properties": {
+          "subject": {
+            "type": "string",
+            "description": "Тема письма после завершения кампании"
+          },
+          "bodyHtml": {
+            "type": "string",
+            "description": "HTML-тело письма; поддерживает {{firstName}}, {{lastName}}, {{campaignName}}, {{trainingCourseUrl}}, {{courseButton}}"
+          }
+        }
+      },
       "UpdateSettingsDto": {
         "type": "object",
         "properties": {
@@ -4697,6 +5139,12 @@
           },
           "retention": {
             "$ref": "#/components/schemas/RetentionDto"
+          },
+          "training": {
+            "$ref": "#/components/schemas/TrainingSettingsDto"
+          },
+          "postCampaignNotification": {
+            "$ref": "#/components/schemas/PostCampaignNotificationDto"
           }
         }
       },
@@ -5084,6 +5532,22 @@
           "fields"
         ]
       },
+      "ReviewParticipantDto": {
+        "type": "object",
+        "properties": {
+          "reviewStatus": {
+            "type": "string",
+            "enum": [
+              "UNREVIEWED",
+              "ACTIVE",
+              "INACTIVE"
+            ]
+          }
+        },
+        "required": [
+          "reviewStatus"
+        ]
+      },
       "CreateDomainDto": {
         "type": "object",
         "properties": {
@@ -5256,6 +5720,7 @@
             "enum": [
               "redirect",
               "training",
+              "warning",
               "blocklist",
               "tag"
             ]
@@ -5425,6 +5890,26 @@
                 "$ref": "#/components/schemas/SendWindowDto"
               }
             ]
+          },
+          "trainingCourseUrl": {
+            "type": "string",
+            "description": "Внешний URL курса обучения (переопределяет глобальную настройку)"
+          },
+          "warningTemplateId": {
+            "type": "string",
+            "description": "ID шаблона страницы предупреждения"
+          },
+          "postCampaignNotify": {
+            "type": "boolean",
+            "description": "Отправлять пост-кампанийное уведомление (по умолчанию true)"
+          },
+          "postCampaignAudience": {
+            "type": "string",
+            "enum": [
+              "SUBMITTED",
+              "CLICKED"
+            ],
+            "description": "Кому отправлять пост-кампанийное письмо"
           }
         },
         "required": [
@@ -5502,6 +5987,24 @@
           },
           "sendWindow": {
             "$ref": "#/components/schemas/SendWindowDto"
+          },
+          "trainingCourseUrl": {
+            "type": "string",
+            "description": "Внешний URL курса обучения (null/пусто — использовать глобальный)"
+          },
+          "warningTemplateId": {
+            "type": "string",
+            "description": "ID шаблона страницы предупреждения"
+          },
+          "postCampaignNotify": {
+            "type": "boolean"
+          },
+          "postCampaignAudience": {
+            "type": "string",
+            "enum": [
+              "SUBMITTED",
+              "CLICKED"
+            ]
           }
         }
       },
@@ -5921,6 +6424,49 @@
             "description": "Пароль/токен; хранится в зашифрованном виде"
           },
           "isActive": {
+            "type": "boolean"
+          }
+        }
+      },
+      "CreateWarningTemplateDto": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "bodyHtml": {
+            "type": "string",
+            "description": "HTML-содержимое; поддерживает {{employeeName}}, {{campaignName}}, {{courseUrl}}, {{courseButton}}"
+          },
+          "isDefault": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "name",
+          "title",
+          "bodyHtml"
+        ]
+      },
+      "UpdateWarningTemplateDto": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "bodyHtml": {
+            "type": "string"
+          },
+          "isDefault": {
+            "type": "boolean"
+          },
+          "isArchived": {
             "type": "boolean"
           }
         }
