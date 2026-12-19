@@ -120,3 +120,20 @@
 6. Трекер: подписанные HMAC-токены, дедупликация, `/t/redirect`, одноразовый submit-token (вместо fail-open).
 7. Аудит: единая таблица `AuditLog` + экспорт; вместо доменных файлов и `log_records`.
 8. Хранение перехваченных значений форм: opt-in за страницу, отдельный ключ, раскрытие только с правом `secrets:reveal` и аудитом, retention 30 дней по умолчанию.
+
+
+## 9. Улучшения v1.1 (сверх паритета со StopPhish)
+
+| ID | Функция | Приоритет | Решение | Источник |
+|---|---|---|---|---|
+| GEO-01 | Геолокация событий по IP (страна, регион, город, координаты) offline | must (v1.1) | DB-IP Lite City `.mmdb` + `maxmind`, колонки `CampaignEvent.geo*`, `geoInternal` для приватных IP, graceful degradation (ADR-0012) | новое ТЗ v1.1; ADR-0012 |
+| GEO-02 | Приватность IP/гео | must | Полный IP/координаты — только по `secrets:reveal`, иначе маска; агрегированные точки для карты; аудит экспорта timeline | новое ТЗ v1.1; `SECURITY.md §5a` |
+| TRK-10 | Расширенная лента активности участника/сотрудника | must | `GET /campaigns/:id/participants/:targetId/timeline`, `GET /employees/:id/timeline`, экспорт JSON/CSV, UI `ParticipantTimelinePage` | новое ТЗ v1.1; ADR-0013 |
+| TRK-11 | Ручной статус проверки введённых данных | must | `CampaignTarget.reviewStatus` (`UNREVIEWED/ACTIVE/INACTIVE`), `PATCH .../review` с аудитом; автопроверка паролей запрещена (D-27) | новое ТЗ v1.1; ADR-0013 |
+| ANL-01 | Дашборды: круговые диаграммы, подразделения, города/страны, карта мира | must | `/api/analytics/overview`, `/api/analytics/campaigns/:id`, Recharts `DonutChart`, offline SVG `WorldMap`, TTL-кэш 30 с; PDF с диаграммами (ADR-0013) | новое ТЗ v1.1 |
+| CNT-01 | Страница предупреждения после фишинга | must | `GET /warning/:token`, настраиваемые `warning_templates` + CRUD, CSP без скриптов, post-action `warning`, дефолт после `form_submitted` (ADR-0014) | новое ТЗ v1.1 |
+| CNT-02 | URL курса обучения (глобально и на кампанию) | must | `training.courseUrl` + `Campaign.trainingCourseUrl`, подстановка в предупреждение и письмо; UI «Настройки → Курс и предупреждение» | новое ТЗ v1.1; ADR-0014 |
+| NTF-01 | Пост-кампанийные письма «вы попали на фишинг» | must | Триггер на `FINISHED`, pg-boss очередь, SMTP TLS + throttling, шаблон `postCampaignNotification`, идемпотентность по `notifiedAt`, ручной запуск, `NOTIFICATION_SENT` + аудит (ADR-0015) | новое ТЗ v1.1 |
+| NTF-02 | Настройки уведомлений на кампании | must | `postCampaignNotify`, `postCampaignAudience` (`SUBMITTED`/`CLICKED`), мастер и Post-actions | новое ТЗ v1.1 |
+
+Осознанные отказы v1.1: автоматическая проверка активности паролей (D-27), шаблон письма на кампанию (D-28), кастомный CSS/логотип (D-29), внешние карт-API (D-30). Ревизия полноты и подтверждённые drop-ы — `completeness-audit.md`.

@@ -1,0 +1,59 @@
+# Журнал улучшений v1.1.0
+
+Дата: 19.12.2026. Ветка: `feat/geoip-dashboards-post-campaign` (от `main` v1.0.0, `5a42a39`).
+План — `docs/improvement-plan.md`, ревизия полноты — `docs/completeness-audit.md`, решения — ADR-0012…0015.
+
+## Этап 0. Ревизия полноты миграции с StopPhish
+
+- Изучены `docs/deviations.md`, `feature-matrix.md`, `requirements.md`, `roadmap.md`, `risk-register.md`, схема Prisma, модули backend и страницы frontend, а также разделы разведки `stopfish-recon/00, 03, 04, 06, 07, 08, 09`.
+- Созданы `docs/completeness-audit.md` (таблица «функция StopPhish → статус у нас → решение») и `docs/improvement-plan.md` (P0/P1/P2, этапы, критерии приёмки).
+- Подтверждены как осознанные drop-ы: playbooks, LMS/SCORM/iSpring/Эквио, лицензия/тарифы/реестр/data-пакеты, периодический повтор, XLSX-импорт, WYSIWYG, fingerprint, маршруты `domain+path_prefix`/UA-антибот, legacy-mailserver, NATS/Redis/K8s/Helm, файловый аудит, надстройки Outlook/Thunderbird/Р7, Яндекс 360 (см. `deviations.md`, раздел «Подтверждение drop-ов после ревизии v1.1»).
+- Выявлены и запланированы улучшения: GeoIP, timeline, дашборды/карта, страница предупреждения + URL курса, пост-кампанийные письма, ручной статус проверки пароля, маскирование IP/координат.
+
+## Этап 1. GeoIP и геолокация (ADR-0012)
+
+- Зависимость backend: `maxmind@5.1.1`. Новый глобальный модуль `backend/src/modules/geoip` (`GeoipService`): `Reader` над DB-IP Lite City `.mmdb`, нормализация IPv4/IPv6/`::ffff:`/порт, приватные диапазоны → `geoInternal=true` без запроса к базе, при отсутствии/битой базе — graceful degradation (`null`), lookup не бросает исключений.
+- Схема: `CampaignEvent.geoCountry`, `geoRegion`, `geoCity`, `geoLat`, `geoLon`, `geoTimezone`, `geoInternal` + индексы `(campaignId, geoCountry)`, `(campaignId, geoCity)`; миграция `20261219150000_v1_1_geo_dashboards_notifications` (идемпотентна, проверена на чистой PostgreSQL 16 и поверх v1.0.0).
+- Обогащение: `EventsService.record` и `recordCredentials` пишут гео из `ipAddress`; IP определяется `req.ip` с настраиваемым `TRUST_PROXY` (по умолчанию 1 — один доверенный reverse-proxy).
+- Загрузка базы: `scripts/update-geoip.sh` (DB-IP Lite City, проверка gzip/размера, идемпотентно раз в 30 дней, `--force`; атрибуция DB-IP CC BY 4.0), этап `geoip` в `install.sh` (не фатальный), том `deployment/geoip` в compose, `GEOIP_DB_PATH`, `TRUST_PROXY` в `.env.example`. База в `.gitignore`.
+- Приватность: `maskIp` в событиях/timeline (полный IP только при `secrets:reveal`), координаты в timeline/событиях только при `secrets:reveal`; аналитика отдаёт агрегированные точки для карты.
+- Тесты: `geoip.service.spec.ts` (парсинг, приватные диапазоны, mock-reader, отсутствие базы), тесты `events.service.spec.ts` на обогащение (публичный/приватный), `timeline.service.spec.ts` на маскирование; e2e проверяет `geoInternal` для 127.0.0.1 и отсутствие базы (graceful degradation). Живая проверка на dev-стенде: DB-IP база 120 МБ загружена, Reader возвращает страну/город/координаты (на публичных адресах), backend лог «GeoIP база загружена».
+
+## Этап 2. Расширенный трекинг и timeline (ADR-0013/0014)
+
+- Новые типы событий: `WARNING_VIEWED` (дедуплицируется), `NOTIFICATION_SENT`.
+- API (`TimelineController`): `GET /api/campaigns/:campaignId/participants/:targetId/timeline?page=&pageSize=`, `GET /api/employees/:id/timeline`, `PATCH /api/campaigns/:campaignId/participants/:targetId/review` (`UNREVIEWED/ACTIVE/INACTIVE`, право `campaigns:manage`, аудит `credential.review_status`), `GET .../timeline/export?format=json|csv` (право `reports:export`, полные IP/координаты/значения только при `secrets:reveal`, аудит `export.timeline`).
+- `CampaignTarget.reviewStatus/reviewedAt/notifiedAt`; в `ReportsService.employeeDetail` добавлены `targetId`, `reviewStatus`, гео и маскирование IP/новые типы действий; `EventsService.listForCampaign` маскирует IP и координаты без `secrets:reveal`.
+- UI: страница `/campaigns/:campaignId/participants/:targetId` (`ParticipantTimelinePage`) — ключевые моменты, ручной статус проверки (Select, с пояснением «автопроверка не выполняется»), лента событий с иконками, гео, маскированным IP, раскрытием/копированием полей по праву (`Показать` → reveal с аудитом → `Копировать`), экспорт JSON/CSV; ссылки «Активность» из таблицы участников, событий кампании и карточки сотрудника; в карточке сотрудника — общая лента по всем кампаниям, гео и маскированный IP.
+- Тесты: `timeline.service.spec.ts` (порядок, маскирование, reveal, review+аудит, экспорт, employee timeline), e2e — timeline, маскирование, reveal (403 для OPERATOR, 200 для ADMIN), review, экспорт, employee timeline.
+
+## Этап 3. Дашборды, диаграммы, карта (ADR-0013)
+
+- Backend: модуль `analytics` (`AnalyticsService`, `AnalyticsController`): `GET /api/analytics/overview`, `GET /api/analytics/campaigns/:id` (право `analytics:read`): стадии (взаимоисключающие, сумма = числу целей), воронка, действия, подразделения, страны, города, точки с координатами, сводка гео (internal/located/unlocated), попавшиеся (маска IP, имена полей), горячие точки. In-memory TTL-кэш 30 с. Подразделение берётся из `Employee.department` (мапится LDAP/OData/CSV; fallback «Не определено»).
+- PDF: `ReportTable.charts`; `ReportDataService.buildAnalytics()` включает действия/подразделения и диаграммы, `serializePdf` рисует векторные столбцы/круговую диаграмму PDFKit без сети и картинок. E2E проверяет PDF-отчёт `analytics`.
+- Frontend: `components/analytics/DonutChart` (Recharts PieChart, легенда, проценты, tooltip, пустое состояние), `WorldMap` (offline SVG: `world-atlas` countries-110m + `topojson-client` + `d3-geo`, маркеры по координатам, размер = события, красные — ввели данные, легенда, пустое состояние), `CampaignAnalyticsSection` (дашборд кампании: 2 доната, карта, города/страны, подразделения, таблица «Попавшиеся» со статусом проверки и ссылкой на активность). Общий обзор (`DashboardPage`) дополнен блоком «География и подразделения» (2 доната, карта, топ городов/подразделений). Маршруты страниц и модальные окна сохраняют ритм и выравнивание v1.0.0.
+- Тесты: `analytics.service.spec.ts` (агрегации, стадии, маскирование, кэш, 404), e2e (аналитика кампании/обзор, стадии, compromised, точки).
+
+## Этап 4. Страница предупреждения и URL курса (ADR-0014)
+
+- Схема: `warning_templates` (`name`, `title`, `bodyHtml`, `isDefault`, `isArchived`), `Campaign.warningTemplateId`, `Campaign.trainingCourseUrl`; дефолтный шаблон создаётся миграцией/seed и гарантируется сервисом.
+- Backend: модуль `warnings` (`WarningsController` CRUD `/api/warning-templates` с правами `content:read/manage` и аудитом; `PublicWarningController` `GET /warning/:token` — вне `/api`, проверка подписанного токена, выбор шаблона кампании/по умолчанию, URL курса (кампания → глобальный), плейсхолдеры `{{employeeName}}` (экранируется), `{{campaignName}}`, `{{courseUrl}}`, `{{courseButton}}`, CSP без скриптов, брендинг, запись `warning_viewed`).
+- Настройки: `SettingsService` — `training.courseUrl` (валидация http/https), `postCampaignNotification`, `PUT /api/settings`; валидация URL/пустых полей. Post-action `warning` в DTO/`EventsService`; для `form_submitted` без явного redirect/training/warning возвращается URL `/warning/:token` (дефолт для новых кампаний). В `main.ts` `/warning/*path` исключён из `/api`; nginx/vite/Caddy проксируют `/warning/`.
+- UI: вкладка «Курс и предупреждение» в настройках (`LearningTab`): курс обучения, тема/HTML письма после кампании, список шаблонов предупреждения с бейджами и действиями (изменить, сделать основным, архив, удалить), диалог редактирования (`sm:max-w-[720px]`); в мастере кампании и Post-actions — ссылка на курс и выбор шаблона; в настройках кампании — уведомления.
+- Тесты: `public-warning.controller.spec.ts` (рендер, курс, 404, экранирование), e2e (CRUD шаблонов, дефолтный редирект на `/warning`, переопределение URL кампании, `WARNING_VIEWED` дедупликация).
+
+## Этап 5. Пост-кампанийные уведомления (ADR-0015)
+
+- Схема: `Campaign.postCampaignNotify` (default true), `postCampaignAudience` (`SUBMITTED`/`CLICKED`), `notificationsSentAt`; `CampaignTarget.notifiedAt`.
+- Backend: очередь pg-boss `campaign-post-notify` в `MailerQueueService`: `enqueuePostCampaignNotifications` (аудитория, пропуск уже уведомлённых, `notificationsSentAt`), `handlePostNotify` (проверка `FINISHED`, throttling `maxPerMinute` с перестановкой задачи, SMTP-транспорт кампании с TLS, рендер темы/HTML из `postCampaignNotification` с экранированием и кнопкой курса, событие `NOTIFICATION_SENT`, аудит `campaign.notification_sent`, `notifiedAt` последним — без гонки наблюдателей). `CampaignsService.finish` запускает рассылку при `postCampaignNotify=true`; ручной запуск `POST /api/campaigns/:id/notifications` (только `FINISHED`, возвращает `{queued,total}`); `stats` дополнен `submittedTargets`, `notifiedTargets`, `warningViewed`, `courseViewed`, `notificationsSent`; в `finish` также пишутся поля кампании.
+- UI: карточка «Пост-кампанийные уведомления» в `CampaignDetailPage` (статус, «Отправлено X из Y», дата последнего запуска, кнопка «Отправить уведомления» для завершённой кампании), поля `postCampaignNotify`/`postCampaignAudience`/`trainingCourseUrl` в Post-actions и мастере кампании, отображение событий `NOTIFICATION_SENT` (с обновлением подписей).
+- Тесты: `mailer-queue.service.spec.ts` (enqueue по аудиториям, отправка, идемпотентность, содержимое письма/курс), e2e (триггер на FINISHED, письмо со ссылкой на курс, `NOTIFICATION_SENT`, аудит, ручной повтор → `queued: 0`).
+
+## Этап 6. Дизайн-полировка и проверки
+
+- Новые экраны выдержаны в дизайн-системе v1.0.0: `PageHeader`, карточки/таблицы/бейджи, 3-колоночная сетка карточек, адаптив; проверено в Chromium 1440×900 и 390×844 (agent-browser): все маршруты и диалоги, 0 ошибок консоли, горизонтального скролла нет; страница предупреждения проверена визуально.
+- Проверки (будут дополнены итогами релиза): backend `tsc`/lint/unit (27 сьютов, 238 тестов), e2e (31 сценарий), frontend build/oxlint, screenshot-service 17 тестов, `private_data_scan.sh`, `gitleaks`, `npm audit --omit=dev` (high/critical 0), compose smoke.
+
+## Этап 7. Публикация и обновление стенда
+
+_(заполняется после релиза v1.1.0 и обновления стенда 192.168.1.107)_

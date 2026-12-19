@@ -40,6 +40,16 @@
 - **Скрапер** (`screenshot-service`): внутренний токен `X-Internal-Token`; Chromium ходит через локальный `safe-proxy.js` (HTTP/CONNECT), который резолвит хост без кэша, отклоняет хост при любом приватном адресе и соединяется только с проверенным публичным IP (защита от DNS rebinding); проверка TLS, лимиты (HTML 5 МБ, ассеты 5 МБ/25 МБ/150 шт., 20 с), семафор 2 задач; `--no-sandbox` только при `CHROMIUM_NO_SANDBOX=true`.
 - **SMTP**: TLS обязателен (465 implicit / STARTTLS + `requireTLS`), `rejectUnauthorized: true` (самоподписанные сертификаты отклоняются — проверено на живом STARTTLS-релее); `secure=false` запрещён API, кроме dev с `SMTP_ALLOW_INSECURE=true`. Таймауты подключения/сокета.
 
+
+## 5a. GeoIP, timeline, предупреждение и уведомления (v1.1)
+
+- **GeoIP (ADR-0012):** offline DB-IP Lite `.mmdb` (`maxmind`), без внешних HTTP-вызовов; приватные IP не геолоцируются (`geoInternal`), при отсутствии базы — событие сохраняется без гео. `TRUST_PROXY` (по умолчанию 1) определяет доверие к `X-Forwarded-For`; backend не публикуется наружу в external-proxy.
+- **Приватность IP/координат:** в `/api/campaigns/:id/events` и timeline полный IP и координаты отдаются только при праве `secrets:reveal` (ADMIN); остальным — маска (`a.b.c.x`) и гео без координат. Аналитика для карты отдаёт только агрегированные точки. Экспорт timeline требует `reports:export`, полные значения/координаты — только с `secrets:reveal` (иначе `***`), каждая выгрузка пишет `export.timeline` в аудит. Раскрытие значения — существующий `/events/credentials/:id` с аудитом `credential.reveal`.
+- **Ручная проверка:** активность введённых паролей не проверяется автоматически (D-27); статус `UNREVIEWED/ACTIVE/INACTIVE` меняется через `PATCH .../review` (право `campaigns:manage`) с аудитом `credential.review_status`.
+- **Страница предупреждения (`/warning/:token`, ADR-0014):** только подписанный токен цели, CSP `default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'` (скрипты запрещены), `Referrer-Policy: no-referrer`, `X-Content-Type-Options: nosniff`; пользовательские плейсхолдеры (`{{employeeName}}`, `{{campaignName}}`) экранируются, URL курса валидируется http/https и экранируется. HTML шаблона — доверенный контент роли `content:manage` (как MJML-шаблоны писем).
+- **Пост-кампанийные уведомления (ADR-0015):** отправляются только после `FINISHED`, через SMTP-профиль кампании с TLS и per-SMTP throttling, идемпотентно по `CampaignTarget.notifiedAt`, с событием `NOTIFICATION_SENT` и аудитом `campaign.notification_sent`; HTML шаблона задаёт ADMIN (`settings:manage`), значения экранируются, `courseButton` формируется сервером из валидированного URL.
+- **Аналитика:** `GET /api/analytics/*` требует `analytics:read`; кэш in-memory TTL 30 с (R-25).
+
 ## 6. Инфраструктура
 
 - PostgreSQL не публикуется на хост (только сеть compose); backend/frontend в external-proxy слушают `127.0.0.1`.
@@ -49,4 +59,4 @@
 
 ## 7. Остаточные риски
 
-См. `docs/risk-register.md`: доставляемость через реальный почтовый релей (SPF/DKIM/DMARC) зависит от владельца, отсутствие HA (одна ВМ), остаточные moderate-находки `npm audit` в dev/транзитивных зависимостях, живой TLS Caddy/ACME не проверялся без публичного домена.
+См. `docs/risk-register.md` (R-01…R-30): доставляемость через реальный почтовый релей (SPF/DKIM/DMARC) зависит от владельца, отсутствие HA (одна ВМ), остаточные moderate-находки `npm audit` в dev/транзитивных зависимостях, живой TLS Caddy/ACME не проверялся без публичного домена, актуальность/точность GeoIP-базы (R-21), приватность IP/координат (R-22), CSP/HTML шаблона предупреждения (R-23), at-least-once уведомления (R-24), in-memory кэш аналитики (R-25), отсутствие автопроверки паролей (R-30).

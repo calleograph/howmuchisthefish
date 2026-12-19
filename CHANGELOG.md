@@ -3,6 +3,34 @@
 Формат на основе [Keep a Changelog](https://keepachangelog.com/ru/1.0.0/),
 версии по [Semantic Versioning](https://semver.org/lang/ru/).
 
+## [1.1.0] — 2026-12-19
+
+Улучшение функциональности: GeoIP, расширенный трекинг и timeline, дашборды с диаграммами и offline-картой, страница предупреждения после фишинга, пост-кампанийные уведомления, ручная проверка введённых данных.
+
+### Добавлено
+
+- **GeoIP (offline, ADR-0012):** обогащение событий трекинга (`CampaignEvent`: `geoCountry`, `geoRegion`, `geoCity`, `geoLat`, `geoLon`, `geoTimezone`, `geoInternal`) через DB-IP Lite City (`.mmdb`, пакет `maxmind`); приватные/служебные IP помечаются «Внутренняя сеть» и не геолоцируются; без базы — graceful degradation. Скрипт `scripts/update-geoip.sh` (загрузка/обновление, идемпотентно), этап `geoip` в `install.sh`, том `deployment/geoip` в compose, env `GEOIP_DB_PATH`, `TRUST_PROXY`.
+- **Приватность IP и гео:** в API событий/ timeline полный IP отдаётся только с правом `secrets:reveal`, иначе маскируется (`1.2.3.x`); координаты в timeline/событиях — только при `secrets:reveal`; агрегированные точки для карты отдаёт analytics API; экспорт timeline пишет аудит `export.timeline` и маскирует значения без права.
+- **Расширенный трекинг и timeline (ADR-0013):** новые типы событий `WARNING_VIEWED`, `NOTIFICATION_SENT`; API `GET /api/campaigns/:campaignId/participants/:targetId/timeline`, `GET /api/employees/:id/timeline`, `PATCH /api/campaigns/:campaignId/participants/:targetId/review`, `GET .../timeline/export?format=json|csv`; страница «Активность участника» с лентой действий, гео, маскированным IP, раскрытием/копированием введённых полей по праву и ручным статусом проверки (`UNREVIEWED/ACTIVE/INACTIVE`); автоматическая проверка паролей не выполняется.
+- **Дашборды и карта (ADR-0013):** модуль `analytics` (`GET /api/analytics/overview`, `GET /api/analytics/campaigns/:id`, in-memory TTL-кэш 30 с): стадии действий, воронка, разрез по подразделениям, страны/города/точки, сводка гео, список попавшихся; на фронте — круговые диаграммы Recharts (`DonutChart`), offline SVG-карта мира (`WorldMap` на `world-atlas`/`topojson-client`/`d3-geo`), блоки «География и подразделения» на общем обзоре и «Дашборд кампании» в карточке кампании; PDF-отчёт `analytics` с векторными диаграммами (PDFKit).
+- **Страница предупреждения и курс обучения (ADR-0014):** публичный `GET /warning/:token` (CSP без скриптов, адаптивный дизайн, брендинг), настраиваемые шаблоны `warning_templates` + CRUD `/api/warning-templates` (права `content:*`, аудит), глобальная настройка `training.courseUrl` и переопределение на кампанию `Campaign.trainingCourseUrl`, `Campaign.warningTemplateId`; post-action `warning`; дефолт после `form_submitted` — страница предупреждения; событие `WARNING_VIEWED`.
+- **Пост-кампанийные уведомления (ADR-0015):** письмо «вы попали на фишинговую кампанию — смените пароль, пройдите курс» после завершения кампании (`FINISHED`) через pg-boss очередь `campaign-post-notify` и SMTP кампании; настройки кампании `postCampaignNotify` (по умолчанию true), `postCampaignAudience` (`SUBMITTED`/`CLICKED`); глобальный редактируемый шаблон `postCampaignNotification` (тема/HTML, плейсхолдеры `{{firstName}}`, `{{campaignName}}`, `{{courseButton}}` и др.); идемпотентность по `CampaignTarget.notifiedAt`, событие `NOTIFICATION_SENT`, аудит `campaign.notification_sent`; ручной запуск `POST /api/campaigns/:id/notifications` и кнопка в карточке завершённой кампании.
+- **Настройки «Курс и предупреждение»:** новая вкладка в «Настройках» — URL курса, тема/HTML письма после кампании, список и редактор шаблонов предупреждения (создать/изменить/сделать основным/архив/удалить).
+- **Документация:** `docs/completeness-audit.md`, `docs/improvement-plan.md`, `docs/IMPROVEMENT_LOG.md`, ADR-0012…0015, обновлены `docs/openapi.json`, `deviations.md`, `risk-register.md`, `open-questions.md`, `roadmap.md`, `requirements.md`, `feature-matrix.md`, `SECURITY.md`, `architecture.md`, `OPERATIONS.md`, `INSTALL.md`, `README.md`.
+
+### Изменено
+
+- `EventsService.applyPostActions`: для `form_submitted` без явного redirect/training/warning возвращается URL страницы предупреждения.
+- `MailerQueueService`: `EMAIL_SENT` пишется до перевода dispatch в `SENT` (устранена гонка наблюдателей); добавлена очередь и обработчик пост-кампанийных писем с per-SMTP throttling.
+- `ReportsService.employeeDetail`: добавлены `targetId`, `reviewStatus`, гео и маскирование IP, новые типы действий.
+- `frontend`: маршрут `/campaigns/:campaignId/participants/:targetId`, ссылки на активность из карточки кампании/сотрудника, поля кампании в мастере и Post-actions, отображение уведомлений; `vite`/`nginx`/`Caddyfile` проксируют `/warning`.
+- Версия поднята до `1.1.0`.
+
+### Исправлено
+
+- Устранены гонки при проверке наблюдателями `EMAIL_SENT`/`NOTIFICATION_SENT` (событие создаётся до перевода статуса/`notifiedAt`).
+- Устранена ложная тень таблиц и горизонтальный оверфлоу журнала аудита (v1.0.0), добавлены русские подписи Select в новых местах.
+
 ## [1.0.0] — 2026-12-19
 
 Переработка продукта по результатам разведки legacy-продукта (пакет `stopfish-recon/`). Подробности — `docs/RECON_APPLICATION_LOG.md`.

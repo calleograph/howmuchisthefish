@@ -29,6 +29,9 @@
 	handle /q/* {
 		reverse_proxy backend:3000
 	}
+	handle /warning/* {
+		reverse_proxy backend:3000
+	}
 
 	# Всё остальное — статика SPA фронтенда.
 	handle {

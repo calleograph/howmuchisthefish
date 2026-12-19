@@ -59,6 +59,18 @@
 | Инфраструктура | Локальный запуск `docker compose up` | есть | Корневой `docker-compose.yml`: Postgres, backend (миграции+сид), frontend, Mailpit, скрапер |
 | API | OpenAPI/Swagger | есть (базово) | `/api/docs`, экспорт `docs/openapi.json` скриптом |
 
+## Улучшения v1.1
+
+| Домен | Функция | Статус | Решение / где |
+|---|---|---|---|
+| GeoIP | Геолокация событий offline (страна, регион, город, координаты), приватные IP, graceful degradation | есть | DB-IP Lite City `.mmdb` + `maxmind`, колонки `CampaignEvent.geo*`, `scripts/update-geoip.sh`, ADR-0012 |
+| Приватность | Маскирование IP, координаты только по праву/в агрегатах, аудит экспорта | есть | `maskIp`, `secrets:reveal`, `export.timeline` |
+| Трекинг | Timeline участника и сотрудника, раскрытие/копирование полей, ручной статус проверки | есть | `/campaigns/:id/participants/:targetId/timeline`, `/employees/:id/timeline`, `ParticipantTimelinePage`, ADR-0013 |
+| Дашборды | Круговые диаграммы, подразделения, города/страны, offline-карта, PDF с диаграммами | есть | `/api/analytics/*`, Recharts `DonutChart`, `WorldMap` (world-atlas/d3-geo), PDFKit charts |
+| Предупреждение | `/warning/:token`, шаблоны в админке, URL курса (глобально/кампания), post-action `warning`, дефолт | есть | `warning_templates`, `WarningsModule`, `training.courseUrl`, ADR-0014 |
+| Уведомления | Пост-кампанийное письмо (FINISHED), шаблон, аудитория, идемпотентность, ручной запуск | есть | pg-boss `campaign-post-notify`, `MailerQueueService`, `postCampaignNotification`, ADR-0015 |
+| Безопасность | Автопроверка активности паролей | нет (осознанно) | D-27: только ручная проверка владельцем, статус с аудитом |
+
 ## Не реализовано в v1.0 (честно)
 
 SAML 2.0 (ADR-0009), fingerprint браузера и WYSIWYG-редакторы (ADR-0010), шаблонизация содержимого вложений и шифрованные ZIP с паролем (D-24), макросы дат `{{dmy}}`/`{{mdy}}`, XLSX-импорт сотрудников, маршруты `domain+path_prefix`, playbooks, LMS/SCORM/Яндекс 360/надстройки (drop), кастомный CSS/логотип, Helm-чарт.

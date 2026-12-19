@@ -101,6 +101,12 @@ groups:
 
 | Симптом | Диагностика | Действия |
 |---|---|---|
+| Карта/гео пустые | лог backend `GeoIP база не найдена`; `ls deployment/geoip/` | `./scripts/update-geoip.sh`, перезапустить backend (R-21/Q-09) |
+| Письма после кампании не уходят | статус кампании `FINISHED`; `audit_logs action=campaign.notification_sent`; логи backend/почтовой очереди; SMTP-профиль | проверить SMTP, нажать «Отправить уведомления» (дошлёт неуведомлённым), проверить `CampaignTarget.notifiedAt` |
+| Сотрудник не видит значения полей | у пользователя нет права `secrets:reveal` (обычно только ADMIN) | войти администратором/выдать право, раскрытие пишется в аудит |
+
+| Симптом | Диагностика | Действия |
+|---|---|---|
 | Кампания RUNNING, письма не уходят | `GET /api/campaigns/:id/dispatches`; `hmf_queue_jobs_pending`; логи backend (`pg-boss error`, `SMTP`) | Проверить SMTP-профиль («Настройки → SMTP → Тест»), лимит `maxPerMinute`, окно рассылки; при FAILED/UNCERTAIN — «Повторить» в карточке кампании (только RUNNING) |
 | Письма отклоняются SMTP | Логи: `rejectUnauthorized`, `self-signed certificate`, `535` | Проверить TLS/сертификат релея (самоподписанные не принимаются), логин/пароль; обновить пароль в профиле |
 | Кастомный домен не получает сертификат | `GET /api/domains`, `dig TXT _howmuchisthefish-challenge.<host>`; логи Caddy | Убедиться, что домен VERIFIED, DNS указывает на сервер, порт 80 доступен для HTTP-01; проверить `curl http://127.0.0.1:3000/internal/tls-ask?domain=<host>` (в режиме caddy) |
@@ -129,13 +135,28 @@ groups:
 - **OIDC (Dex)**: `docker compose -f docker-compose.yml -f docker-compose.oidc.yml up -d`; добавить `127.0.0.1 dex` в `/etc/hosts` (dev-issuer `http://dex:5556/dex`); на странице входа появится кнопка «Войти через корпоративный IdP (OIDC)»; тестовый пользователь `oidc.user@example.local / Password123!` (роль `VIEWER`). В production — `OIDC_*` реального IdP с HTTPS.
 - **SMTP TLS**: `./tests/live/smtp-tls-certs.sh`; `docker compose -f docker-compose.yml -f docker-compose.smtp-tls.yml up -d`; SMTP-профиль `smtp-tls:587` (STARTTLS, доверенный CA) проходит тест, `smtp-tls:588` (самоподписанный) — отклоняется.
 
+
+## 7a. GeoIP-база (v1.1)
+
+- Файл `deployment/geoip/dbip-city-lite.mmdb` (~120 МБ) монтируется в backend read-only (`/data/geoip/dbip-city-lite.mmdb`, env `GEOIP_DB_PATH`); в git/образ не входит.
+- Загрузка/обновление: `./scripts/update-geoip.sh` (скачивает DB-IP Lite City за текущий/предыдущий месяц, проверяет gzip и размер, не скачивает повторно чаще 30 дней; `--force` — принудительно). Этап `geoip` в `install.sh` вызывает скрипт, но при отсутствии сети установка не прерывается.
+- Cron-пример (раз в месяц, 04:30): `30 4 1 * * cd /opt/howmuchisthefish && ./scripts/update-geoip.sh >> /var/log/hmf-geoip.log 2>&1` (после обновления перезапустить backend: `docker compose ... restart backend`, чтобы Reader перечитал файл).
+- Без базы backend пишет предупреждение в лог и работает без геообогащения (события сохраняются, `geoInternal=true` только для приватных IP). Атрибуция данных: **IP Geolocation by DB-IP (https://db-ip.com), CC BY 4.0**.
+- `TRUST_PROXY` (env, по умолчанию `1`) — число доверенных reverse-proxy перед backend для корректного `X-Forwarded-For`; при прямой публикации backend задайте `TRUST_PROXY=false`.
+
+## 7b. Страница предупреждения, курс обучения и пост-кампанийные уведомления
+
+- «Настройки → Курс и предупреждение»: URL курса обучения (подставляется в `/warning/:token` и письмо после кампании; можно переопределить на кампании), тема/HTML письма «вы попали на фишинг», шаблоны страницы предупреждения (создать/изменить/сделать основным/архив; основной удалить нельзя).
+- После отправки формы на учебной странице без явных post-actions сотрудник попадает на `/warning/:token` (событие `WARNING_VIEWED`); при post-action `training`/`redirect` поведение прежнее. Страница и письмо не содержат скриптов (CSP), значения плейсхолдеров экранируются.
+- Пост-кампанийное письмо отправляется при завершении кампании (`FINISHED`), если `postCampaignNotify=true` (по умолчанию); аудитория — `SUBMITTED` (введшие данные) или `CLICKED` (также перешедшие по ссылке). Идемпотентность — по `CampaignTarget.notifiedAt`; ручной запуск — кнопка «Отправить уведомления» в карточке завершённой кампании или `POST /api/campaigns/:id/notifications` (дошлёт только ещё не уведомлённым; `{queued:0}`, если все уведомлены). Каждое письмо: событие `NOTIFICATION_SENT` + запись `audit_logs` (`campaign.notification_sent`).
+
 ## 8. Масштабирование и HA (рекомендации)
 
 Для пилота принята одна ВМ (ADR-0001): простота, бэкапы, отсутствие распределённых систем. Для production с требованиями SLA:
 
 1. **PostgreSQL** — вынести на управляемый/отдельный сервер с PITR (WAL-архивация), синхронной/асинхронной репликой; pg-boss и данные переезжают вместе (изменить `DATABASE_URL`).
 2. **Backend** — можно запускать несколько реплик за балансировщиком: JWT stateless, сессии/refresh, throttle логина и rate limit трекинга хранятся в PostgreSQL; pg-boss поддерживает несколько worker-ов. Учесть: in-memory окно per-SMTP throttle действует в пределах инстанса (для строгого лимита на профиль задавайте `maxPerMinute` с запасом или запускайте один worker рассылки).
-3. **Storage** — том `app-storage` должен быть общим для всех реплик (NFS/сетевой диск) либо backend-реплики без скрапера/вложений не поддерживаются — в v1.0 используется локальный том. Для полноценного HA потребуется вынести файлы в S3-совместимое хранилище (изменение кода).
+3. **Storage** — том `app-storage` должен быть общим для всех реплик (NFS/сетевой диск) либо backend-реплики без скрапера/вложений не поддерживаются — в v1.x используется локальный том. Для полноценного HA потребуется вынести файлы в S3-совместимое хранилище (изменение кода). Кэш аналитики — in-memory TTL 30 с на инстанс (R-25); GeoIP-база (~120 МБ) читается каждым инстансом.
 4. **Reverse-proxy/TLS** — несколько инстансов Caddy/nginx с общим ACME-хранилищем или внешний балансировщик; `/health` для readiness.
 5. **Очередь/воркеры** — при росте рассылок вынести worker в отдельный процесс/контейнер (тот же образ, другая команда) — pg-boss допускает несколько consumer-ов; ограничение скорости задаётся `sendRateLimit`/`maxPerMinute`.
 6. **Мониторинг** — Prometheus + Alertmanager + централизованные логи; проверка restore минимум ежемесячно.

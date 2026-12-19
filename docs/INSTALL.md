@@ -74,6 +74,12 @@ docker compose -f docker-compose.yml -f docker-compose.oidc.yml up -d
 
 SAML 2.0 в v1.0 не входит (ADR-0009): OIDC покрывает корпоративные IdP (Keycloak, Entra ID, Google Workspace, Okta).
 
+## GeoIP и настройки после фишинга (v1.1)
+
+- `install.sh` на этапе `geoip` пытается скачать offline-базу DB-IP Lite City (~120 МБ) в `deployment/geoip/dbip-city-lite.mmdb` (том монтируется в backend read-only). Если сети нет — установка продолжится, геообогащение можно включить позже: `./scripts/update-geoip.sh && docker compose ... restart backend`. Источник данных: DB-IP (https://db-ip.com), лицензия CC BY 4.0; обновление — раз в месяц (см. `OPERATIONS.md §7a`).
+- В `deployment/.env` при необходимости задайте `GEOIP_DB_PATH=/data/geoip/dbip-city-lite.mmdb` и `TRUST_PROXY=1` (число доверенных reverse-proxy; для нескольких прокси — увеличить).
+- После входа: «Настройки → Курс и предупреждение» — укажите URL курса обучения, при необходимости отредактируйте текст письма после кампании и шаблон страницы предупреждения `/warning/:token`. Новые кампании без post-actions после отправки формы ведут на страницу предупреждения.
+
 ## Проверка после установки
 
 ```bash
