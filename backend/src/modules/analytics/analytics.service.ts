@@ -290,7 +290,11 @@ export class AnalyticsService {
     const pct = (n: number) =>
       totalTargets > 0 ? Math.round((n / totalTargets) * 1000) / 10 : 0;
     const departments = [...deptMap.values()]
-      .map((d) => ({ ...d, rate: pct(d.submitted) }))
+      .map((d) => ({
+        ...d,
+        // Доля внутри подразделения (а не от всех участников кампании).
+        rate: d.total > 0 ? Math.round((d.submitted / d.total) * 1000) / 10 : 0,
+      }))
       .sort((a, b) => b.submitted - a.submitted || b.total - a.total);
     const cities = [...geoMap.values()]
       .map((g) => ({

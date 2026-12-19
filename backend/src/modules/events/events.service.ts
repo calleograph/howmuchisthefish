@@ -501,25 +501,23 @@ export class EventsService {
       where: { id: credentialId, event: { campaignId } },
     });
     const actorUserId = actor.authType === 'session' ? actor.id : null;
-    try {
-      await this.prisma.auditLog.create({
-        data: {
-          userId: actorUserId,
-          action: 'credential.reveal',
-          entityType: 'CapturedCredential',
-          entityId: credentialId,
-          metadata: {
-            campaignId,
-            credentialId,
-            found: !!credential,
-            actor: actor.email,
-          },
-          ipAddress: actorIp ?? null,
+    // Аудит раскрытия обязателен: при сбое записи значение не расшифровываем
+    // (fail-closed), иначе секрет был бы показан без следа в журнале.
+    await this.prisma.auditLog.create({
+      data: {
+        userId: actorUserId,
+        action: 'credential.reveal',
+        entityType: 'CapturedCredential',
+        entityId: credentialId,
+        metadata: {
+          campaignId,
+          credentialId,
+          found: !!credential,
+          actor: actor.email,
         },
-      });
-    } catch (err) {
-      this.logger.warn(`audit write failed: ${(err as Error).message}`);
-    }
+        ipAddress: actorIp ?? null,
+      },
+    });
     if (!credential)
       throw new NotFoundException('Перехваченное значение не найдено');
     return {
@@ -896,12 +894,15 @@ export class EventsService {
     };
     if (format === 'csv') {
       const esc = (v: unknown) => {
-        const s =
+        let s =
           v === null || v === undefined
             ? ''
             : typeof v === 'string'
               ? v
               : JSON.stringify(v);
+        // Защита от формул в табличных редакторах: значения из пользовательских
+        // данных (User-Agent и т.п.) не должны начинаться с = + - @.
+        if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
         return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
       };
       const header =

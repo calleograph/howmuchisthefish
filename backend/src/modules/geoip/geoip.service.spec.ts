@@ -8,6 +8,8 @@ import { GeoipService, isPrivateIp, normalizeIp } from './geoip.service';
 describe('GeoIP helpers', () => {
   it('normalizeIp снимает ::ffff:, порт и скобки IPv6', () => {
     expect(normalizeIp('::ffff:203.0.113.10')).toBe('203.0.113.10');
+    expect(normalizeIp('::ffff:7f00:1')).toBe('127.0.0.1');
+    expect(normalizeIp('::ffff:cb00:710a')).toBe('203.0.113.10');
     expect(normalizeIp('203.0.113.10:1234')).toBe('203.0.113.10');
     expect(normalizeIp('[2001:db8::1]:443')).toBe('2001:db8::1');
     expect(normalizeIp('not-an-ip')).toBeNull();

@@ -121,8 +121,18 @@ export function normalizeIp(raw: string | null | undefined): string | null {
     ip = ip.split(':')[0];
   }
   if (ip.toLowerCase().startsWith('::ffff:')) {
-    const v4 = ip.slice(7);
-    if (isIP(v4) === 4) ip = v4;
+    const tail = ip.slice(7);
+    if (isIP(tail) === 4) {
+      ip = tail;
+    } else {
+      // IPv4-mapped IPv6 в hex-форме: ::ffff:7f00:1 → 127.0.0.1
+      const hex = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i.exec(tail);
+      if (hex) {
+        const hi = parseInt(hex[1], 16);
+        const lo = parseInt(hex[2], 16);
+        ip = `${hi >> 8}.${hi & 0xff}.${lo >> 8}.${lo & 0xff}`;
+      }
+    }
   }
   return isIP(ip) ? ip : null;
 }
