@@ -3,6 +3,12 @@
 Формат на основе [Keep a Changelog](https://keepachangelog.com/ru/1.0.0/),
 версии по [Semantic Versioning](https://semver.org/lang/ru/).
 
+## [1.1.1] — 2026-12-19
+
+### Исправлено
+
+- `COOKIE_SECURE=false` теперь действительно отключает Secure-флаг refresh-cookie и OIDC state-cookie даже при `NODE_ENV=production` (раньше production всегда ставил `Secure`, из-за чего на HTTP-стенде в LAN сессия терялась после перезагрузки страницы). По умолчанию в production Secure остаётся включённым.
+
 ## [1.1.0] — 2026-12-19
 
 Улучшение функциональности: GeoIP, расширенный трекинг и timeline, дашборды с диаграммами и offline-картой, страница предупреждения после фишинга, пост-кампанийные уведомления, ручная проверка введённых данных.
