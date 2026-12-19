@@ -51,7 +51,8 @@ services:
       SEED_ADMIN_EMAIL: ${SEED_ADMIN_EMAIL:-admin@example.local}
       SEED_ADMIN_PASSWORD: ${SEED_ADMIN_PASSWORD:-}
       TRACKING_SECRET: ${TRACKING_SECRET:-}
-      COOKIE_SECURE: "true"
+      # В production по умолчанию true (HTTPS); для локального HTTP-стенда можно COOKIE_SECURE=false
+      COOKIE_SECURE: ${COOKIE_SECURE:-true}
       REQUIRE_MFA_FOR_ADMINS: ${REQUIRE_MFA_FOR_ADMINS:-true}
       METRICS_TOKEN: ${METRICS_TOKEN:-}
       STORAGE_ROOT: /data/storage

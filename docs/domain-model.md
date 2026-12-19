@@ -212,3 +212,12 @@ erDiagram
 | `campaign_tracker_secrets` | HMAC-ключ из `JWT_SECRET`/`TRACKING_SECRET` через HKDF | Секреты не в БД |
 | `mail_smtps` | `SmtpConfig` | Пароль шифруется |
 | `files`, вложения шаблонов | — (v1.1) | Отложено |
+
+## 10. Дополнения v1.1 (GeoIP, проверка, предупреждение, уведомления)
+
+- **CampaignEvent:** добавлены гео-колонки `geoCountry`, `geoRegion`, `geoCity`, `geoLat`, `geoLon`, `geoTimezone` (nullable) и `geoInternal Boolean @default(false)`; индексы `(campaignId, geoCountry)`, `(campaignId, geoCity)`. Новые значения enum `CampaignEventType`: `WARNING_VIEWED`, `NOTIFICATION_SENT`.
+- **CampaignTarget:** `reviewStatus String @default("UNREVIEWED")` (`UNREVIEWED` | `ACTIVE` | `INACTIVE` — ручная проверка владельцем), `reviewedAt DateTime?`, `notifiedAt DateTime?` (идемпотентность пост-кампанийного письма).
+- **Campaign:** `trainingCourseUrl String?` (переопределение URL курса), `warningTemplateId String?` (FK на `WarningTemplate`, `ON DELETE SET NULL`), `postCampaignNotify Boolean @default(true)`, `postCampaignAudience String @default("SUBMITTED")` (`SUBMITTED` | `CLICKED`), `notificationsSentAt DateTime?`.
+- **WarningTemplate** (`warning_templates`): `id`, `name`, `title`, `bodyHtml`, `isDefault`, `isArchived`, `createdAt`, `updatedAt`; связь `Campaign[]`; дефолтный шаблон (`id=00000000-0000-4000-8000-000000000001`) создаётся миграцией/seed и гарантируется `WarningsService.ensureDefault()`.
+- **Setting (новые ключи):** `training` → `{courseUrl: string}`; `postCampaignNotification` → `{subject: string, bodyHtml: string}` (дефолты — в `SettingsService.DEFAULT_POST_CAMPAIGN_NOTIFICATION`).
+- **Миграция:** `20261219150000_v1_1_geo_dashboards_notifications` (идемпотентна: `ADD COLUMN IF NOT EXISTS`, `ADD VALUE IF NOT EXISTS`, `CREATE TABLE IF NOT EXISTS`, FK в `DO $$ ... EXCEPTION duplicate_object`, индексы `IF NOT EXISTS`).

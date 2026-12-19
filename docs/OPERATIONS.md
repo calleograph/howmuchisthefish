@@ -160,3 +160,7 @@ groups:
 4. **Reverse-proxy/TLS** — несколько инстансов Caddy/nginx с общим ACME-хранилищем или внешний балансировщик; `/health` для readiness.
 5. **Очередь/воркеры** — при росте рассылок вынести worker в отдельный процесс/контейнер (тот же образ, другая команда) — pg-boss допускает несколько consumer-ов; ограничение скорости задаётся `sendRateLimit`/`maxPerMinute`.
 6. **Мониторинг** — Prometheus + Alertmanager + централизованные логи; проверка restore минимум ежемесячно.
+
+## 9. HTTP-стенд в локальной сети
+
+Для демонстрационного стенда без HTTPS (например, `http://192.168.x.x:8080` с `compose.external-proxy.yml`/`compose.demo-lan.yml`) задайте в `deployment/.env`: `COOKIE_SECURE=false` (иначе браузер не сохранит refresh-cookie по HTTP) и при необходимости `REQUIRE_MFA_FOR_ADMINS=false` (если у администратора ещё не настроен TOTP; после настройки TOTP верните `true`). Для production с HTTPS оставляйте значения по умолчанию (`true`).
