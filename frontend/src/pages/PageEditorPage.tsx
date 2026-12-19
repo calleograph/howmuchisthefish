@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { useNavigate, useParams } from 'react-router-dom'
+import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '@/lib/api'
 import { Button } from '@/components/ui/button'
@@ -23,6 +23,7 @@ import {
   ShieldAlert,
   Smartphone,
 } from 'lucide-react'
+import { PageHeader } from '@/components/PageHeader'
 import { toast } from 'sonner'
 
 interface LandingPage {
@@ -176,57 +177,66 @@ export default function PageEditorPage() {
     : htmlSource
 
   return (
-    <div className="flex min-h-0 flex-col gap-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex min-w-0 items-center gap-3">
-          <Button variant="ghost" size="icon" onClick={() => navigate('/pages')} aria-label="Назад к страницам">
-            <ArrowLeft className="size-4" />
-          </Button>
-          <div className="min-w-0">
-            <h1 className="truncate text-xl font-semibold">{isNew ? 'Новая учебная страница' : name || 'Учебная страница'}</h1>
-            {!isNew && <code className="text-sm text-muted-foreground">/lp/{slug}</code>}
-          </div>
-        </div>
-        <div className="flex items-center gap-2">
-          <Dialog open={cloneOpen} onOpenChange={setCloneOpen}>
-            <DialogTrigger render={<Button variant="outline"><Globe className="size-4" />Клонировать по адресу</Button>} />
-            <DialogContent className="max-w-[480px]">
-              <DialogHeader>
-                <DialogTitle>Клонировать страницу по адресу</DialogTitle>
-              </DialogHeader>
-              <div className="flex flex-col gap-3">
-                <p className="text-sm text-muted-foreground">
-                  Загружает страницу через headless-браузер (работает и для SPA/JS-форм), переписывает форму на
-                  безопасную отправку. Ресурсы (CSS/JS/картинки/шрифты) сохраняются локально — страница не зависит
-                  от дальнейшей доступности исходного сайта.
-                </p>
-                <Input
-                  placeholder="https://example.com/login"
-                  value={cloneUrl}
-                  onChange={(e) => setCloneUrl(e.target.value)}
-                />
-                <Button onClick={() => cloneMutation.mutate()} disabled={!cloneUrl || cloneMutation.isPending}>
-                  {cloneMutation.isPending ? 'Загрузка…' : 'Загрузить'}
-                </Button>
-              </div>
-            </DialogContent>
-          </Dialog>
-          <Button
-            onClick={() => saveMutation.mutate()}
-            disabled={!name || !slug || saveMutation.isPending}
-          >
-            <Save className="size-4" />
-            {saveMutation.isPending ? 'Сохранение…' : 'Сохранить'}
-          </Button>
-        </div>
+    <div className="flex flex-col gap-6">
+      <div>
+        <Link
+          to="/pages"
+          className="-mx-2 mb-1 inline-flex min-h-11 items-center gap-1 px-2 text-sm text-muted-foreground hover:underline"
+        >
+          <ArrowLeft className="size-3.5" />
+          К страницам
+        </Link>
+        <PageHeader
+          title={
+            <span className="block truncate">
+              {isNew ? 'Новая учебная страница' : name || 'Учебная страница'}
+            </span>
+          }
+          description={!isNew ? <code className="text-xs sm:text-sm">/lp/{slug}</code> : undefined}
+          actions={
+            <>
+              <Dialog open={cloneOpen} onOpenChange={setCloneOpen}>
+                <DialogTrigger render={<Button variant="outline"><Globe className="size-4" />Клонировать по адресу</Button>} />
+                <DialogContent className="sm:max-w-[480px]">
+                  <DialogHeader>
+                    <DialogTitle>Клонировать страницу по адресу</DialogTitle>
+                  </DialogHeader>
+                  <div className="flex flex-col gap-3">
+                    <p className="text-sm text-muted-foreground">
+                      Загружает страницу через headless-браузер (работает и для SPA/JS-форм), переписывает форму на
+                      безопасную отправку. Ресурсы (CSS/JS/картинки/шрифты) сохраняются локально — страница не зависит
+                      от дальнейшей доступности исходного сайта.
+                    </p>
+                    <Input
+                      placeholder="https://example.com/login"
+                      value={cloneUrl}
+                      onChange={(e) => setCloneUrl(e.target.value)}
+                    />
+                    <Button onClick={() => cloneMutation.mutate()} disabled={!cloneUrl || cloneMutation.isPending}>
+                      {cloneMutation.isPending ? 'Загрузка…' : 'Загрузить'}
+                    </Button>
+                  </div>
+                </DialogContent>
+              </Dialog>
+              <Button
+                onClick={() => saveMutation.mutate()}
+                disabled={!name || !slug || saveMutation.isPending}
+              >
+                <Save className="size-4" />
+                {saveMutation.isPending ? 'Сохранение…' : 'Сохранить'}
+              </Button>
+            </>
+          }
+        />
       </div>
 
       <div className="grid min-h-0 flex-1 grid-cols-1 gap-4 lg:grid-cols-[320px_1fr]">
         {/* Настройки — слева на десктопе, сверху на узких экранах. */}
         <div className="flex flex-col gap-4 overflow-y-auto lg:order-1">
-          <Field label="Название">
+          <div className="flex flex-col gap-2">
+            <Label className="flex h-11 items-center">Название</Label>
             <Input value={name} onChange={(e) => setName(e.target.value)} />
-          </Field>
+          </div>
           <Field label={`Адрес (slug) — будет доступна по /lp/{slug}`}>
             <Input
               value={slug}
@@ -278,10 +288,15 @@ export default function PageEditorPage() {
           )}
         </div>
 
-        {/* Редактор HTML + предпросмотр — основная рабочая область. */}
+        {/* Редактор HTML + предпросмотр — основная рабочая область. Верхние
+            строки всех трёх колонок одной высоты (h-11), чтобы поля и
+            предпросмотр начинались на одной линии, а не «плыли» друг
+            относительно друга. */}
         <div className="grid min-h-0 grid-cols-1 gap-4 lg:order-2 xl:grid-cols-2">
           <div className="flex min-h-0 flex-col gap-2">
-            <Label htmlFor="pg-html">HTML страницы</Label>
+            <div className="flex h-11 items-center">
+              <Label htmlFor="pg-html">HTML страницы</Label>
+            </div>
             <Textarea
               id="pg-html"
               className="min-h-[400px] flex-1 font-mono text-sm"
@@ -290,7 +305,7 @@ export default function PageEditorPage() {
             />
           </div>
           <div className="flex min-h-0 flex-col gap-2">
-            <div className="flex items-center justify-between">
+            <div className="flex h-11 items-center justify-between">
               <Label>Предпросмотр</Label>
               <div className="flex gap-1">
                 <Button
@@ -323,7 +338,7 @@ export default function PageEditorPage() {
                 // sandbox без allow-same-origin не даёт скрипту внутри
                 // достать cookie/localStorage родительского origin.
                 sandbox="allow-scripts"
-                className="h-full min-h-[400px] rounded border bg-background shadow-sm transition-[width] duration-200"
+                className="h-full min-h-[400px] w-full flex-1 rounded border bg-background shadow-sm transition-[width] duration-200"
                 style={{ width: previewWidth === 'mobile' ? 390 : '100%' }}
               />
             </div>

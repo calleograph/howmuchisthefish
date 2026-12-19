@@ -11,7 +11,8 @@ import { Card, CardContent } from '@/components/ui/card'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
-import { Plus, Copy, KeyRound, ShieldOff, Trash2 } from 'lucide-react'
+import { PageHeader } from '@/components/PageHeader'
+import { Plus, Copy, KeyRound, ShieldOff, Trash2, UserCheck, UserX } from 'lucide-react'
 import { toast } from 'sonner'
 
 interface AdminUser {
@@ -105,59 +106,59 @@ export default function UsersPage() {
 
   return (
     <div className="flex flex-col gap-6">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <h1 className="text-2xl font-semibold">Пользователи</h1>
-          <p className="text-muted-foreground">Учётные записи администраторов и роли</p>
-        </div>
-        {canManage && (
-          <Dialog open={open} onOpenChange={setOpen}>
-            <DialogTrigger render={<Button><Plus className="size-4" />Новый пользователь</Button>} />
-            <DialogContent className="sm:max-w-[460px]">
-              <DialogHeader>
-                <DialogTitle>Новый пользователь</DialogTitle>
-              </DialogHeader>
-              <div className="flex flex-col gap-3">
-                <div className="flex flex-col gap-2">
-                  <Label htmlFor="u-email">Email</Label>
-                  <Input id="u-email" type="email" value={email} onChange={(e) => setEmail(e.target.value)} />
-                </div>
-                <div className="grid grid-cols-2 gap-2">
+      <PageHeader
+        title="Пользователи"
+        description="Учётные записи администраторов и роли"
+        actions={
+          canManage ? (
+            <Dialog open={open} onOpenChange={setOpen}>
+              <DialogTrigger render={<Button><Plus className="size-4" />Новый пользователь</Button>} />
+              <DialogContent className="sm:max-w-[460px]">
+                <DialogHeader>
+                  <DialogTitle>Новый пользователь</DialogTitle>
+                </DialogHeader>
+                <div className="flex flex-col gap-3">
                   <div className="flex flex-col gap-2">
-                    <Label htmlFor="u-first">Имя</Label>
-                    <Input id="u-first" value={firstName} onChange={(e) => setFirstName(e.target.value)} />
+                    <Label htmlFor="u-email">Email</Label>
+                    <Input id="u-email" type="email" value={email} onChange={(e) => setEmail(e.target.value)} />
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div className="flex flex-col gap-2">
+                      <Label htmlFor="u-first">Имя</Label>
+                      <Input id="u-first" value={firstName} onChange={(e) => setFirstName(e.target.value)} />
+                    </div>
+                    <div className="flex flex-col gap-2">
+                      <Label htmlFor="u-last">Фамилия</Label>
+                      <Input id="u-last" value={lastName} onChange={(e) => setLastName(e.target.value)} />
+                    </div>
                   </div>
                   <div className="flex flex-col gap-2">
-                    <Label htmlFor="u-last">Фамилия</Label>
-                    <Input id="u-last" value={lastName} onChange={(e) => setLastName(e.target.value)} />
+                    <Label>Роль</Label>
+                    <Select value={role} onValueChange={(v) => setRole(v ?? 'VIEWER')}>
+                      <SelectTrigger><SelectValue>{(v: string) => roleLabel(v)}</SelectValue></SelectTrigger>
+                      <SelectContent>
+                        {ROLES.map((r) => (
+                          <SelectItem key={r} value={r}>{roleLabel(r)}</SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
                   </div>
+                  <div className="flex flex-col gap-2">
+                    <Label htmlFor="u-pass">Пароль (необязательно)</Label>
+                    <Input id="u-pass" type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Оставьте пустым — создадим ссылку установки пароля" />
+                  </div>
+                  <Button
+                    onClick={() => createMutation.mutate()}
+                    disabled={!email || !firstName || !lastName || createMutation.isPending}
+                  >
+                    {createMutation.isPending ? 'Сохранение…' : 'Создать'}
+                  </Button>
                 </div>
-                <div className="flex flex-col gap-2">
-                  <Label>Роль</Label>
-                  <Select value={role} onValueChange={(v) => setRole(v ?? 'VIEWER')}>
-                    <SelectTrigger><SelectValue /></SelectTrigger>
-                    <SelectContent>
-                      {ROLES.map((r) => (
-                        <SelectItem key={r} value={r}>{roleLabel(r)}</SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-                <div className="flex flex-col gap-2">
-                  <Label htmlFor="u-pass">Пароль (необязательно)</Label>
-                  <Input id="u-pass" type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Оставьте пустым — создадим ссылку установки пароля" />
-                </div>
-                <Button
-                  onClick={() => createMutation.mutate()}
-                  disabled={!email || !firstName || !lastName || createMutation.isPending}
-                >
-                  {createMutation.isPending ? 'Сохранение…' : 'Создать'}
-                </Button>
-              </div>
-            </DialogContent>
-          </Dialog>
-        )}
-      </div>
+              </DialogContent>
+            </Dialog>
+          ) : undefined
+        }
+      />
 
       {resetLink && (
         <Card className="border-primary/40">
@@ -209,7 +210,7 @@ export default function UsersPage() {
                       value={u.role}
                       onValueChange={(v) => v && updateMutation.mutate({ id: u.id, patch: { role: v } })}
                     >
-                      <SelectTrigger className="h-8 w-[160px]"><SelectValue /></SelectTrigger>
+                      <SelectTrigger className="w-[160px]"><SelectValue>{(v: string) => roleLabel(v)}</SelectValue></SelectTrigger>
                       <SelectContent>
                         {ROLES.map((r) => (
                           <SelectItem key={r} value={r}>{roleLabel(r)}</SelectItem>
@@ -217,7 +218,7 @@ export default function UsersPage() {
                       </SelectContent>
                     </Select>
                   ) : (
-                    roleLabel(u.role)
+                    <div className="flex h-11 w-[160px] items-center px-3 text-sm">{roleLabel(u.role)}</div>
                   )}
                 </TableCell>
                 <TableCell>
@@ -232,40 +233,59 @@ export default function UsersPage() {
                 </TableCell>
                 {canManage && (
                   <TableCell className="text-right">
-                    <div className="flex justify-end gap-1">
+                    {/* Фиксированная сетка слотов: иконки действий стоят строго
+                        друг под другом во всех строках, даже если часть кнопок
+                        недоступна (свой аккаунт, TOTP не включён). */}
+                    <div className="ml-auto grid w-fit grid-cols-[repeat(4,44px)] items-center gap-1">
                       <Button
                         variant="ghost"
                         size="sm"
                         title="Ссылка сброса пароля"
+                        aria-label="Ссылка сброса пароля"
                         onClick={() => resetPassword.mutate(u.id)}
                       >
                         <KeyRound className="size-4" />
                       </Button>
-                      {u.mfaEnabled && (
-                        <Button variant="ghost" size="sm" title="Сбросить TOTP" onClick={() => resetTotp.mutate(u.id)}>
+                      {u.mfaEnabled ? (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          title="Сбросить TOTP"
+                          aria-label="Сбросить TOTP"
+                          onClick={() => resetTotp.mutate(u.id)}
+                        >
                           <ShieldOff className="size-4" />
                         </Button>
+                      ) : (
+                        <span aria-hidden="true" />
                       )}
-                      {u.id !== me?.id && (
-                        <>
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            onClick={() => updateMutation.mutate({ id: u.id, patch: { isActive: !u.isActive } })}
-                          >
-                            {u.isActive ? 'Отключить' : 'Включить'}
-                          </Button>
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            title="Удалить"
-                            onClick={() => {
-                              if (confirm(`Удалить пользователя ${u.email}?`)) deleteMutation.mutate(u.id)
-                            }}
-                          >
-                            <Trash2 className="size-4 text-destructive" />
-                          </Button>
-                        </>
+                      {u.id !== me?.id ? (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          title={u.isActive ? 'Отключить' : 'Включить'}
+                          aria-label={u.isActive ? 'Отключить' : 'Включить'}
+                          onClick={() => updateMutation.mutate({ id: u.id, patch: { isActive: !u.isActive } })}
+                        >
+                          {u.isActive ? <UserX className="size-4" /> : <UserCheck className="size-4" />}
+                        </Button>
+                      ) : (
+                        <span aria-hidden="true" />
+                      )}
+                      {u.id !== me?.id ? (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          title="Удалить"
+                          aria-label="Удалить"
+                          onClick={() => {
+                            if (confirm(`Удалить пользователя ${u.email}?`)) deleteMutation.mutate(u.id)
+                          }}
+                        >
+                          <Trash2 className="size-4 text-destructive" />
+                        </Button>
+                      ) : (
+                        <span aria-hidden="true" />
                       )}
                     </div>
                   </TableCell>
@@ -273,7 +293,7 @@ export default function UsersPage() {
               </TableRow>
             ))}
             {!isLoading && users?.length === 0 && (
-              <TableRow><TableCell colSpan={7} className="text-center text-muted-foreground">Нет пользователей</TableCell></TableRow>
+              <TableRow><TableCell colSpan={canManage ? 7 : 6} className="text-center text-muted-foreground">Нет пользователей</TableCell></TableRow>
             )}
           </TableBody>
         </Table>

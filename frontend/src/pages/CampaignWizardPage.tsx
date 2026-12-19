@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '@/lib/api'
 import { Button } from '@/components/ui/button'
@@ -7,6 +7,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Card, CardContent } from '@/components/ui/card'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { PageHeader } from '@/components/PageHeader'
 import {
   Select,
   SelectContent,
@@ -223,29 +224,36 @@ export default function CampaignWizardPage() {
   }
 
   return (
-    <div className="mx-auto flex max-w-[1100px] flex-col gap-6">
-      <div className="flex items-center gap-3">
-        <Button variant="ghost" size="icon" onClick={() => navigate('/campaigns')} aria-label="Назад к кампаниям">
-          <ArrowLeft className="size-4" />
-        </Button>
-        <div>
-          <h1 className="text-2xl font-semibold">Новая кампания</h1>
-          <p className="text-muted-foreground">
-            Шаг {stepIndex + 1} из {STEPS.length}: {step.label}
-          </p>
-        </div>
+    <div className="flex flex-col gap-6">
+      <div>
+        {/* Та же ось и тот же паттерн возврата, что в карточке сотрудника:
+            ссылка сверху, заголовок и остальное содержимое — от левого края
+            страницы. */}
+        <Link
+          to="/campaigns"
+          className="-mx-2 mb-1 inline-flex min-h-11 items-center gap-1 px-2 text-sm text-muted-foreground hover:underline"
+        >
+          <ArrowLeft className="size-3.5" />
+          К кампаниям
+        </Link>
+        <PageHeader
+          title="Новая кампания"
+          description={`Шаг ${stepIndex + 1} из ${STEPS.length}: ${step.label}`}
+        />
       </div>
 
       {/* Индикатор шагов — кликабельны только уже пройденные, чтобы нельзя
-          было перепрыгнуть вперёд мимо обязательных полей. */}
-      <div className="flex flex-wrap gap-2">
+          было перепрыгнуть вперёд мимо обязательных полей. Одна строка с
+          горизонтальной прокруткой на узких экранах вместо одинокой
+          7-й плашки на второй строке. */}
+      <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
         {STEPS.map((s, i) => (
           <button
             key={s.key}
             type="button"
             disabled={i > stepIndex}
             onClick={() => i <= stepIndex && setStepIndex(i)}
-            className={`flex min-h-[44px] items-center gap-2 rounded-full border px-3 py-2 text-sm font-medium transition-colors ${
+            className={`flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-2 text-[13px] font-medium whitespace-nowrap transition-colors ${
               i === stepIndex
                 ? 'border-primary bg-primary text-primary-foreground'
                 : i < stepIndex
@@ -253,14 +261,14 @@ export default function CampaignWizardPage() {
                   : 'border-border text-muted-foreground cursor-not-allowed opacity-50'
             }`}
           >
-            {i < stepIndex ? <Check className="size-3.5" /> : <span>{i + 1}</span>}
+            {i < stepIndex ? <Check className="size-3.5" /> : <span className="tabular-nums">{i + 1}</span>}
             {s.label}
           </button>
         ))}
       </div>
 
       <Card>
-        <CardContent className="flex flex-col gap-4 py-6">
+        <CardContent className="flex flex-col gap-4">
           {step.key === 'basics' && (
             <div className="flex flex-col gap-2">
               <Label htmlFor="wiz-name">Название кампании</Label>
@@ -281,10 +289,10 @@ export default function CampaignWizardPage() {
                 <TabsTrigger value="random">Случайная выборка</TabsTrigger>
                 <TabsTrigger value="audience">Расширенная аудитория</TabsTrigger>
               </TabsList>
-              <TabsContent value="group" className="pt-3">
+              <TabsContent value="group">
                 <SelectField label="Группа получателей" value={groupId} onChange={setGroupId} options={groups} />
               </TabsContent>
-              <TabsContent value="segment" className="flex flex-col gap-4 pt-3">
+              <TabsContent value="segment" className="flex flex-col gap-4">
                 <p className="text-sm text-muted-foreground">
                   Таргетинг по результатам прошлой кампании — например, повторное обучение тех, кто кликнул по
                   ссылке в кампании X.
@@ -313,7 +321,7 @@ export default function CampaignWizardPage() {
                   </Select>
                 </div>
               </TabsContent>
-              <TabsContent value="random" className="flex flex-col gap-4 pt-3">
+              <TabsContent value="random" className="flex flex-col gap-4">
                 <p className="text-sm text-muted-foreground">
                   Безопасный пилотный запуск шаблона на небольшой случайной подвыборке перед рассылкой всей
                   компании.
@@ -335,7 +343,7 @@ export default function CampaignWizardPage() {
                   options={groups}
                 />
               </TabsContent>
-              <TabsContent value="audience" className="flex flex-col gap-4 pt-3">
+              <TabsContent value="audience" className="flex flex-col gap-4">
                 <p className="text-sm text-muted-foreground">
                   Явные правила include/exclude: группы раскрываются с потомками, чёрный список и неактивные
                   сотрудники исключаются автоматически. Получатели пересобираются на момент запуска.
@@ -343,7 +351,11 @@ export default function CampaignWizardPage() {
                 <div className="flex flex-col gap-2">
                   <Label>Режим</Label>
                   <Select value={audienceMode} onValueChange={(v) => setAudienceMode((v as 'selected' | 'all') ?? 'selected')}>
-                    <SelectTrigger><SelectValue /></SelectTrigger>
+                    <SelectTrigger>
+                      <SelectValue>
+                        {(v: string) => (v === 'all' ? 'Все активные сотрудники' : 'Выбранные группы (include)')}
+                      </SelectValue>
+                    </SelectTrigger>
                     <SelectContent>
                       <SelectItem value="selected">Выбранные группы (include)</SelectItem>
                       <SelectItem value="all">Все активные сотрудники</SelectItem>

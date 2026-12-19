@@ -12,6 +12,7 @@ import { Switch } from '@/components/ui/switch'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { PageHeader } from '@/components/PageHeader'
 import { Download, Play, Pause, Square, Archive, Trash2, Settings2, RotateCcw, Plus } from 'lucide-react'
 import { toast } from 'sonner'
 
@@ -186,90 +187,97 @@ export default function CampaignDetailPage() {
 
   return (
     <div className="flex flex-col gap-6">
-      <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
-        <div className="flex flex-col gap-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <h1 className="text-2xl font-semibold">{campaign?.name ?? 'Кампания'}</h1>
+      <PageHeader
+        title={
+          <span className="flex flex-wrap items-center gap-2">
+            {campaign?.name ?? 'Кампания'}
             {status && <Badge variant={status === 'RUNNING' ? 'default' : 'secondary'}>{STATUS_LABEL[status] ?? status}</Badge>}
             {campaign?.archivedAt && <Badge variant="outline">Архив</Badge>}
-          </div>
-          {campaign && (
-            <p className="text-sm text-muted-foreground">
-              Получателей: {campaign.targets?.length ?? 0} · Шаблон: {campaign.template?.name} · Страница: {campaign.page?.name}
-            </p>
-          )}
-        </div>
-        <div className="flex flex-wrap gap-2">
-          {canManage && status === 'DRAFT' && (
-            <Button onClick={() => action.mutate('start')} disabled={action.isPending}>
-              <Play className="size-4" /> Запустить
-            </Button>
-          )}
-          {canManage && status === 'RUNNING' && (
-            <Button variant="outline" onClick={() => action.mutate('pause')} disabled={action.isPending}>
-              <Pause className="size-4" /> Пауза
-            </Button>
-          )}
-          {canManage && status === 'PAUSED' && (
-            <Button onClick={() => action.mutate('resume')} disabled={action.isPending}>
-              <Play className="size-4" /> Возобновить
-            </Button>
-          )}
-          {canManage && (status === 'RUNNING' || status === 'PAUSED') && (
-            <Button variant="outline" onClick={() => action.mutate('finish')} disabled={action.isPending}>
-              <Square className="size-4" /> Завершить
-            </Button>
-          )}
-          {canManage && status === 'FINISHED' && !campaign?.archivedAt && (
-            <Button variant="outline" onClick={() => action.mutate('archive')} disabled={action.isPending}>
-              <Archive className="size-4" /> В архив
-            </Button>
-          )}
-          {canManage && status === 'DRAFT' && (
-            <Dialog open={settingsOpen} onOpenChange={(o) => (o ? openSettings() : setSettingsOpen(false))}>
-              <DialogTrigger render={<Button variant="outline"><Settings2 className="size-4" />Post-actions</Button>} />
-              <DialogContent className="sm:max-w-[480px]">
-                <DialogHeader><DialogTitle>Post-actions кампании</DialogTitle></DialogHeader>
-                <div className="flex flex-col gap-3">
-                  <div className="flex flex-col gap-2">
-                    <Label>Обучающая страница (после отправки формы)</Label>
-                    <Select value={trainingCourseId || 'none'} onValueChange={(v) => setTrainingCourseId(v === 'none' ? '' : (v ?? ''))}>
-                      <SelectTrigger><SelectValue /></SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="none">Не назначать</SelectItem>
-                        {courses?.map((c) => <SelectItem key={c.id} value={c.id}>{c.name}</SelectItem>)}
-                      </SelectContent>
-                    </Select>
+          </span>
+        }
+        description={
+          campaign
+            ? `Получателей: ${campaign.targets?.length ?? 0} · Шаблон: ${campaign.template?.name} · Страница: ${campaign.page?.name}`
+            : undefined
+        }
+        actions={
+          <>
+            {canManage && status === 'DRAFT' && (
+              <Button onClick={() => action.mutate('start')} disabled={action.isPending}>
+                <Play className="size-4" /> Запустить
+              </Button>
+            )}
+            {canManage && status === 'RUNNING' && (
+              <Button variant="outline" onClick={() => action.mutate('pause')} disabled={action.isPending}>
+                <Pause className="size-4" /> Пауза
+              </Button>
+            )}
+            {canManage && status === 'PAUSED' && (
+              <Button onClick={() => action.mutate('resume')} disabled={action.isPending}>
+                <Play className="size-4" /> Возобновить
+              </Button>
+            )}
+            {canManage && (status === 'RUNNING' || status === 'PAUSED') && (
+              <Button variant="outline" onClick={() => action.mutate('finish')} disabled={action.isPending}>
+                <Square className="size-4" /> Завершить
+              </Button>
+            )}
+            {canManage && status === 'FINISHED' && !campaign?.archivedAt && (
+              <Button variant="outline" onClick={() => action.mutate('archive')} disabled={action.isPending}>
+                <Archive className="size-4" /> В архив
+              </Button>
+            )}
+            {canManage && status === 'DRAFT' && (
+              <Dialog open={settingsOpen} onOpenChange={(o) => (o ? openSettings() : setSettingsOpen(false))}>
+                <DialogTrigger render={<Button variant="outline"><Settings2 className="size-4" />Post-actions</Button>} />
+                <DialogContent className="sm:max-w-[480px]">
+                  <DialogHeader><DialogTitle>Post-actions кампании</DialogTitle></DialogHeader>
+                  <div className="flex flex-col gap-3">
+                    <div className="flex flex-col gap-2">
+                      <Label>Обучающая страница (после отправки формы)</Label>
+                      <Select value={trainingCourseId || 'none'} onValueChange={(v) => setTrainingCourseId(v === 'none' ? '' : (v ?? ''))}>
+                        <SelectTrigger>
+                          <SelectValue>
+                            {(v: string) => (v === 'none' ? 'Не назначать' : courses?.find((c) => c.id === v)?.name ?? 'Не назначать')}
+                          </SelectValue>
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="none">Не назначать</SelectItem>
+                          {courses?.map((c) => <SelectItem key={c.id} value={c.id}>{c.name}</SelectItem>)}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <div className="flex flex-col gap-2">
+                      <Label htmlFor="pa-redirect">Редирект после клика (URL, https://…)</Label>
+                      <Input id="pa-redirect" value={redirectUrl} onChange={(e) => setRedirectUrl(e.target.value)} placeholder="https://portal.example.org" />
+                    </div>
+                    <div className="flex flex-col gap-2">
+                      <Label htmlFor="pa-tag">Тег сотруднику после клика</Label>
+                      <Input id="pa-tag" value={tag} onChange={(e) => setTag(e.target.value)} placeholder="clicked" />
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <Switch checked={blocklistOnSubmit} onCheckedChange={setBlocklistOnSubmit} />
+                      <Label>Добавлять в чёрный список после отправки формы</Label>
+                    </div>
+                    <Button onClick={() => saveSettings.mutate()} disabled={saveSettings.isPending}>Сохранить</Button>
                   </div>
-                  <div className="flex flex-col gap-2">
-                    <Label htmlFor="pa-redirect">Редирект после клика (URL, https://…)</Label>
-                    <Input id="pa-redirect" value={redirectUrl} onChange={(e) => setRedirectUrl(e.target.value)} placeholder="https://portal.example.org" />
-                  </div>
-                  <div className="flex flex-col gap-2">
-                    <Label htmlFor="pa-tag">Тег сотруднику после клика</Label>
-                    <Input id="pa-tag" value={tag} onChange={(e) => setTag(e.target.value)} placeholder="clicked" />
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <Switch checked={blocklistOnSubmit} onCheckedChange={setBlocklistOnSubmit} />
-                    <Label>Добавлять в чёрный список после отправки формы</Label>
-                  </div>
-                  <Button onClick={() => saveSettings.mutate()} disabled={saveSettings.isPending}>Сохранить</Button>
-                </div>
-              </DialogContent>
-            </Dialog>
-          )}
-          {canManage && ['DRAFT', 'SCHEDULED', 'FAILED', 'FINISHED'].includes(status ?? '') && (
-            <Button
-              variant="ghost"
-              onClick={() => {
-                if (confirm('Удалить кампанию (мягко)?')) removeCampaign.mutate()
-              }}
-            >
-              <Trash2 className="size-4 text-destructive" />
-            </Button>
-          )}
-        </div>
-      </div>
+                </DialogContent>
+              </Dialog>
+            )}
+            {canManage && ['DRAFT', 'SCHEDULED', 'FAILED', 'FINISHED'].includes(status ?? '') && (
+              <Button
+                variant="ghost"
+                aria-label="Удалить кампанию"
+                onClick={() => {
+                  if (confirm('Удалить кампанию (мягко)?')) removeCampaign.mutate()
+                }}
+              >
+                <Trash2 className="size-4 text-destructive" />
+              </Button>
+            )}
+          </>
+        }
+      />
 
       <div className="grid grid-cols-2 gap-4 sm:grid-cols-3">
         <RingMetric label="Получателей" value={stats?.totalTargets} plain />
@@ -364,7 +372,9 @@ export default function CampaignDetailPage() {
                 <div className="flex flex-col gap-1">
                   <Label>Аудитория</Label>
                   <Select value={followUpAudience} onValueChange={(v) => v && setFollowUpAudience(v)}>
-                    <SelectTrigger><SelectValue /></SelectTrigger>
+                    <SelectTrigger>
+                      <SelectValue>{(v: string) => AUDIENCE_LABEL[v] ?? v}</SelectValue>
+                    </SelectTrigger>
                     <SelectContent>
                       {Object.entries(AUDIENCE_LABEL).map(([k, v]) => <SelectItem key={k} value={k}>{v}</SelectItem>)}
                     </SelectContent>
@@ -485,36 +495,34 @@ function RingMetric({
       </CardHeader>
       <CardContent className="flex items-center gap-4">
         {plain ? (
-          <div className="text-3xl font-semibold">{v}</div>
+          <div className="size-16 shrink-0" aria-hidden="true" />
         ) : (
-          <>
-            <svg width="64" height="64" viewBox="0 0 64 64" className="shrink-0 -rotate-90">
-              <circle cx="32" cy="32" r={radius} fill="none" strokeWidth="6" className="stroke-muted" />
-              <circle
-                cx="32"
-                cy="32"
-                r={radius}
-                fill="none"
-                strokeWidth="6"
-                strokeLinecap="round"
-                stroke={TONE_STROKE[tone]}
-                strokeDasharray={circumference}
-                strokeDashoffset={offset}
-              />
-              <text
-                x="32"
-                y="32"
-                textAnchor="middle"
-                dominantBaseline="central"
-                className="rotate-90 fill-foreground text-[13px] font-semibold"
-                style={{ transformOrigin: '32px 32px' }}
-              >
-                {pct}%
-              </text>
-            </svg>
-            <div className="text-2xl font-semibold">{v}</div>
-          </>
+          <svg width="64" height="64" viewBox="0 0 64 64" className="shrink-0 -rotate-90">
+            <circle cx="32" cy="32" r={radius} fill="none" strokeWidth="6" className="stroke-muted" />
+            <circle
+              cx="32"
+              cy="32"
+              r={radius}
+              fill="none"
+              strokeWidth="6"
+              strokeLinecap="round"
+              stroke={TONE_STROKE[tone]}
+              strokeDasharray={circumference}
+              strokeDashoffset={offset}
+            />
+            <text
+              x="32"
+              y="32"
+              textAnchor="middle"
+              dominantBaseline="central"
+              className="rotate-90 fill-foreground text-[13px] font-semibold"
+              style={{ transformOrigin: '32px 32px' }}
+            >
+              {pct}%
+            </text>
+          </svg>
         )}
+        <div className="text-2xl font-semibold tabular-nums">{v}</div>
       </CardContent>
     </Card>
   )

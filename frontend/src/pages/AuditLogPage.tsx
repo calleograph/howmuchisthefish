@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Card } from '@/components/ui/card'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import { PageHeader } from '@/components/PageHeader'
 import { Download, Search } from 'lucide-react'
 import { toast } from 'sonner'
 
@@ -39,23 +40,23 @@ export default function AuditLogPage() {
 
   return (
     <div className="flex flex-col gap-6">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <h1 className="text-2xl font-semibold">Журнал аудита</h1>
-          <p className="text-muted-foreground">Действия пользователей, входы, экспорт и раскрытие данных</p>
-        </div>
-        <Button
-          variant="outline"
-          onClick={() => {
-            const query = appliedAction ? `?action=${encodeURIComponent(appliedAction)}` : ''
-            void downloadFile(`/audit-logs/export${query}`, 'audit-log.csv').catch(() =>
-              toast.error('Не удалось выгрузить журнал'),
-            )
-          }}
-        >
-          <Download className="size-4" /> Экспорт CSV
-        </Button>
-      </div>
+      <PageHeader
+        title="Журнал аудита"
+        description="Действия пользователей, входы, экспорт и раскрытие данных"
+        actions={
+          <Button
+            variant="outline"
+            onClick={() => {
+              const query = appliedAction ? `?action=${encodeURIComponent(appliedAction)}` : ''
+              void downloadFile(`/audit-logs/export${query}`, 'audit-log.csv').catch(() =>
+                toast.error('Не удалось выгрузить журнал'),
+              )
+            }}
+          >
+            <Download className="size-4" /> Экспорт CSV
+          </Button>
+        }
+      />
 
       <form
         className="flex flex-wrap gap-2"
@@ -94,14 +95,21 @@ export default function AuditLogPage() {
                 <TableCell className="text-xs text-muted-foreground whitespace-nowrap">
                   {new Date(row.createdAt).toLocaleString('ru-RU')}
                 </TableCell>
-                <TableCell className="font-mono text-xs">{row.action}</TableCell>
-                <TableCell className="text-xs">{row.user?.email ?? (row.metadata?.actor as string | undefined) ?? '—'}</TableCell>
-                <TableCell className="text-xs">
+                <TableCell className="max-w-[240px] truncate font-mono text-xs" title={row.action}>
+                  {row.action}
+                </TableCell>
+                <TableCell className="max-w-[180px] truncate text-xs" title={row.user?.email ?? undefined}>
+                  {row.user?.email ?? (row.metadata?.actor as string | undefined) ?? '—'}
+                </TableCell>
+                <TableCell className="max-w-[150px] truncate text-xs">
                   {row.entityType}
                   {row.entityId ? <span className="text-muted-foreground"> · {row.entityId.slice(0, 8)}…</span> : null}
                 </TableCell>
-                <TableCell className="text-xs">{row.ipAddress ?? '—'}</TableCell>
-                <TableCell className="max-w-[280px] truncate text-xs text-muted-foreground">
+                <TableCell className="text-xs tabular-nums">{row.ipAddress ?? '—'}</TableCell>
+                <TableCell
+                  className="max-w-[200px] truncate text-xs text-muted-foreground"
+                  title={row.metadata ? JSON.stringify(row.metadata) : undefined}
+                >
                   {row.metadata ? JSON.stringify(row.metadata) : ''}
                 </TableCell>
               </TableRow>

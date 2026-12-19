@@ -11,6 +11,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog'
 import { Switch } from '@/components/ui/switch'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { PageHeader } from '@/components/PageHeader'
 import { Plus, Trash2, Pencil } from 'lucide-react'
 import { toast } from 'sonner'
 
@@ -95,62 +96,62 @@ export default function TrainingPage() {
 
   return (
     <div className="flex flex-col gap-6">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <h1 className="text-2xl font-semibold">Обучающие страницы</h1>
-          <p className="text-muted-foreground">
-            Показываются сотруднику после клика или отправки формы (post-action «Обучение») по ссылке /q/…
-          </p>
-        </div>
-        {canManage && (
-          <Dialog open={open} onOpenChange={setOpen}>
-            <DialogTrigger render={<Button onClick={openCreate}><Plus className="size-4" />Новая страница</Button>} />
-            <DialogContent className="sm:max-w-[640px]">
-              <DialogHeader>
-                <DialogTitle>{editing ? 'Редактирование обучающей страницы' : 'Новая обучающая страница'}</DialogTitle>
-              </DialogHeader>
-              <div className="flex flex-col gap-3">
-                <div className="flex flex-col gap-2">
-                  <Label htmlFor="tc-name">Название</Label>
-                  <Input id="tc-name" value={name} onChange={(e) => setName(e.target.value)} />
+      <PageHeader
+        title="Обучающие страницы"
+        description="Показываются сотруднику после клика или отправки формы (post-action «Обучение») по ссылке /q/…"
+        actions={
+          canManage ? (
+            <Dialog open={open} onOpenChange={setOpen}>
+              <DialogTrigger render={<Button onClick={openCreate}><Plus className="size-4" />Новая страница</Button>} />
+              <DialogContent className="sm:max-w-[640px]">
+                <DialogHeader>
+                  <DialogTitle>{editing ? 'Редактирование обучающей страницы' : 'Новая обучающая страница'}</DialogTitle>
+                </DialogHeader>
+                <div className="flex flex-col gap-3">
+                  <div className="flex flex-col gap-2">
+                    <Label htmlFor="tc-name">Название</Label>
+                    <Input id="tc-name" value={name} onChange={(e) => setName(e.target.value)} />
+                  </div>
+                  <div className="flex flex-col gap-2">
+                    <Label>Тип</Label>
+                    <Select value={type} onValueChange={(v) => v && setType(v)}>
+                      <SelectTrigger>
+                        <SelectValue>{(v: string) => TYPE_LABEL[v as Course['type']] ?? v}</SelectValue>
+                      </SelectTrigger>
+                      <SelectContent>
+                        {TYPES.map((t) => (
+                          <SelectItem key={t} value={t}>{TYPE_LABEL[t]}</SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div className="flex flex-col gap-2">
+                    <Label htmlFor="tc-title">Заголовок на странице</Label>
+                    <Input id="tc-title" value={title} onChange={(e) => setTitle(e.target.value)} />
+                  </div>
+                  <div className="flex flex-col gap-2">
+                    <Label htmlFor="tc-body">HTML-содержимое</Label>
+                    <Textarea id="tc-body" rows={8} value={bodyHtml} onChange={(e) => setBodyHtml(e.target.value)} className="font-mono text-xs" />
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <Switch checked={isDefault} onCheckedChange={setIsDefault} />
+                    <Label>По умолчанию для этого типа</Label>
+                  </div>
+                  <Button onClick={() => saveMutation.mutate()} disabled={!name || !title || saveMutation.isPending}>
+                    {saveMutation.isPending ? 'Сохранение…' : 'Сохранить'}
+                  </Button>
                 </div>
-                <div className="flex flex-col gap-2">
-                  <Label>Тип</Label>
-                  <Select value={type} onValueChange={(v) => v && setType(v)}>
-                    <SelectTrigger><SelectValue /></SelectTrigger>
-                    <SelectContent>
-                      {TYPES.map((t) => (
-                        <SelectItem key={t} value={t}>{TYPE_LABEL[t]}</SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-                <div className="flex flex-col gap-2">
-                  <Label htmlFor="tc-title">Заголовок на странице</Label>
-                  <Input id="tc-title" value={title} onChange={(e) => setTitle(e.target.value)} />
-                </div>
-                <div className="flex flex-col gap-2">
-                  <Label htmlFor="tc-body">HTML-содержимое</Label>
-                  <Textarea id="tc-body" rows={8} value={bodyHtml} onChange={(e) => setBodyHtml(e.target.value)} className="font-mono text-xs" />
-                </div>
-                <div className="flex items-center gap-2">
-                  <Switch checked={isDefault} onCheckedChange={setIsDefault} />
-                  <Label>По умолчанию для этого типа</Label>
-                </div>
-                <Button onClick={() => saveMutation.mutate()} disabled={!name || !title || saveMutation.isPending}>
-                  {saveMutation.isPending ? 'Сохранение…' : 'Сохранить'}
-                </Button>
-              </div>
-            </DialogContent>
-          </Dialog>
-        )}
-      </div>
+              </DialogContent>
+            </Dialog>
+          ) : undefined
+        }
+      />
 
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
         {courses?.map((c) => (
-          <Card key={c.id}>
+          <Card key={c.id} className="flex h-full flex-col">
             <CardHeader className="flex flex-row items-start justify-between gap-2 pb-2">
-              <div>
+              <div className="min-w-0">
                 <CardTitle className="text-base">{c.name}</CardTitle>
                 <div className="mt-1 flex flex-wrap gap-1">
                   <Badge variant="outline">{TYPE_LABEL[c.type] ?? c.type}</Badge>
@@ -175,7 +176,7 @@ export default function TrainingPage() {
                 </div>
               )}
             </CardHeader>
-            <CardContent>
+            <CardContent className="flex-1">
               <div className="text-sm font-medium">{c.title}</div>
               <div className="mt-1 line-clamp-3 text-xs text-muted-foreground">{c.bodyHtml.replace(/<[^>]+>/g, ' ')}</div>
             </CardContent>

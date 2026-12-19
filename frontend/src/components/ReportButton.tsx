@@ -105,7 +105,7 @@ export function ReportButton({
           </Button>
         }
       />
-      <DialogContent className="max-w-[720px]">
+      <DialogContent className="sm:max-w-[720px]">
         <DialogHeader>
           <DialogTitle>{label}</DialogTitle>
         </DialogHeader>

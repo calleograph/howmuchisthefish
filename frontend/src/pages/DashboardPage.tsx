@@ -6,6 +6,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
 import { ChartContainer, ChartTooltipContent, Recharts } from '@/components/ui/chart'
 import { ReportButton } from '@/components/ReportButton'
+import { PageHeader } from '@/components/PageHeader'
 import {
   Mail,
   MailOpen,
@@ -67,13 +68,11 @@ export default function DashboardPage() {
 
   return (
     <div className="flex flex-col gap-6">
-      <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <h1 className="text-2xl font-semibold">Обзор</h1>
-          <p className="text-muted-foreground">Сводная статистика по всем кампаниям</p>
-        </div>
-        <ReportButton type="overview" label="Отчёт по обзору" />
-      </div>
+      <PageHeader
+        title="Обзор"
+        description="Сводная статистика по всем кампаниям"
+        actions={<ReportButton type="overview" label="Отчёт по обзору" />}
+      />
 
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
         <StatCard title="Кампании" value={data?.totalCampaigns} icon={Megaphone} loading={isLoading} to="/campaigns" />
@@ -81,9 +80,11 @@ export default function DashboardPage() {
         <StatCard title="Группы" value={data?.totalGroups} icon={Users} loading={isLoading} to="/employees" />
       </div>
 
-      <div>
-        <h2 className="mb-3 text-lg font-semibold">События кампаний</h2>
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
+      <div className="flex flex-col gap-3">
+        <h2 className="text-lg font-semibold">События кампаний</h2>
+        {/* 3×2 вместо 6 в ряд: подписи не переносятся, числа во всех карточках
+            стоят на одной линии, как и в верхнем ряду показателей. */}
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
           <StatCard
             title="Отправлено"
             value={data?.events.sent}
@@ -215,22 +216,22 @@ function StatCard({
           ? 'size-4 text-destructive'
           : 'size-4 text-muted-foreground'
   const card = (
-    <Card className={cn(to && 'transition-colors hover:border-primary/40')}>
+    <Card className={cn('h-full', to && 'transition-colors hover:border-primary/40')}>
       <CardHeader className="flex flex-row items-center justify-between gap-2 pb-2">
-        {/* min-w-0 — без него flex-ребёнок не сжимается уже контента и
-            выталкивает/наезжает на соседнюю иконку. break-words — "Скомпро-
-            метировано" длиннее доступной ширины и без пробелов внутри,
-            overflow-wrap:normal по умолчанию не переносит такое слово. */}
-        <CardTitle className="min-w-0 text-sm font-medium break-words text-muted-foreground">{title}</CardTitle>
+        <CardTitle className="min-w-0 text-sm font-medium text-muted-foreground">{title}</CardTitle>
         <Icon className={cn('shrink-0', iconClass)} />
       </CardHeader>
       <CardContent>
-        {loading ? <Skeleton className="h-8 w-12" /> : <div className="text-3xl font-semibold">{value ?? 0}</div>}
+        {loading ? (
+          <Skeleton className="h-8 w-12" />
+        ) : (
+          <div className="text-3xl font-semibold tabular-nums">{value ?? 0}</div>
+        )}
       </CardContent>
     </Card>
   )
   return to ? (
-    <Link to={to} className="block">
+    <Link to={to} className="block h-full">
       {card}
     </Link>
   ) : (

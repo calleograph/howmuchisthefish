@@ -8,6 +8,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
+import { PageHeader } from '@/components/PageHeader'
 import { toast } from 'sonner'
 
 interface SessionInfo {
@@ -101,12 +102,7 @@ export default function SecurityPage() {
 
   return (
     <div className="flex flex-col gap-6">
-      <div>
-        <h1 className="text-2xl font-semibold">Безопасность аккаунта</h1>
-        <p className="text-muted-foreground">
-          {user.email} · {roleLabel(user.role)}
-        </p>
-      </div>
+      <PageHeader title="Безопасность аккаунта" description={`${user.email} · ${roleLabel(user.role)}`} />
 
       {user.mfaPending && (
         <Card className="border-warning">

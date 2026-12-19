@@ -102,7 +102,7 @@ export default function AppLayout() {
 
   return (
     <div className="flex min-h-screen flex-col lg:flex-row">
-      <header className="flex items-center justify-between gap-2 border-b bg-sidebar px-4 py-3 lg:hidden">
+      <header className="sticky top-0 z-30 flex items-center justify-between gap-2 border-b bg-sidebar px-4 py-3 lg:hidden">
         <div className="flex min-w-0 items-center gap-2">
           <ShieldCheck className="size-6 shrink-0 text-sidebar-primary" />
           <span className="min-w-0 truncate font-semibold">{branding.title}</span>
@@ -130,7 +130,7 @@ export default function AppLayout() {
         </nav>
       )}
 
-      <aside className="hidden w-60 shrink-0 flex-col border-r bg-sidebar px-4 py-6 lg:flex">
+      <aside className="hidden w-60 shrink-0 flex-col border-r bg-sidebar px-4 py-6 lg:sticky lg:top-0 lg:flex lg:h-screen lg:self-start lg:overflow-y-auto">
         <div className="mb-8 flex items-center gap-2 px-2">
           <ShieldCheck className="size-6 text-sidebar-primary" />
           <span className="min-w-0 font-semibold leading-tight break-words">{branding.title}</span>
@@ -146,7 +146,7 @@ export default function AppLayout() {
         <div className="mt-auto">{userBlock}</div>
       </aside>
 
-      <main className="flex-1 overflow-y-auto bg-background p-4 sm:p-6 lg:p-8">
+      <main className="min-w-0 flex-1 bg-background p-4 sm:p-6 lg:p-8">
         <Outlet />
       </main>
     </div>

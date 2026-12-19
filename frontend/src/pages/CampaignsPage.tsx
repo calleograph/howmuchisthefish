@@ -8,6 +8,7 @@ import { Plus, Play, Pause, Square } from 'lucide-react'
 import { toast } from 'sonner'
 import { Link } from 'react-router-dom'
 import { ReportButton } from '@/components/ReportButton'
+import { PageHeader } from '@/components/PageHeader'
 
 interface Campaign {
   id: string
@@ -53,19 +54,19 @@ export default function CampaignsPage() {
 
   return (
     <div className="flex flex-col gap-6">
-      <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <h1 className="text-2xl font-semibold">Кампании</h1>
-          <p className="text-muted-foreground">Учебные фишинговые рассылки</p>
-        </div>
-        <div className="flex gap-2">
-          <ReportButton type="campaigns" label="Отчёт по кампаниям" />
-          <Button nativeButton={false} render={<Link to="/campaigns/new" />}>
-            <Plus className="size-4" />
-            Новая кампания
-          </Button>
-        </div>
-      </div>
+      <PageHeader
+        title="Кампании"
+        description="Учебные фишинговые рассылки"
+        actions={
+          <>
+            <ReportButton type="campaigns" label="Отчёт по кампаниям" />
+            <Button nativeButton={false} render={<Link to="/campaigns/new" />}>
+              <Plus className="size-4" />
+              Новая кампания
+            </Button>
+          </>
+        }
+      />
 
       <Card className="overflow-visible">
         <Table className="min-w-[640px]">

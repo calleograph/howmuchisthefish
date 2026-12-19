@@ -12,6 +12,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from 
 import { Plus, FileText, Globe, ShieldAlert, FileArchive, Download, Upload } from 'lucide-react'
 import { toast } from 'sonner'
 import { ReportButton } from '@/components/ReportButton'
+import { PageHeader } from '@/components/PageHeader'
 
 interface LandingPage {
   id: string
@@ -64,72 +65,70 @@ export default function PagesPage() {
 
   return (
     <div className="flex flex-col gap-6">
-      <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <h1 className="text-2xl font-semibold">Учебные страницы</h1>
-          <p className="text-muted-foreground">
-            Страницы, на которые ведут ссылки из писем. По умолчанию сохраняется только факт отправки формы.
-          </p>
-        </div>
-        <div className="flex flex-wrap gap-2">
-          <ReportButton type="pages" label="Отчёт по страницам" />
-          <Dialog open={importOpen} onOpenChange={setImportOpen}>
-            <DialogTrigger render={<Button variant="outline"><FileArchive className="size-4" />Импорт ZIP</Button>} />
-            <DialogContent className="sm:max-w-[480px]">
-              <DialogHeader>
-                <DialogTitle>Импорт страницы из ZIP-архива</DialogTitle>
-              </DialogHeader>
-              <div className="flex flex-col gap-3">
-                <p className="text-sm text-muted-foreground">
-                  В корне архива (или в единственной корневой папке) должен быть <code>index.html</code>;
-                  CSS/JS/картинки/шрифты подключаются относительными путями. До 10 МБ, 300 файлов, 20 МБ распакованных данных.
-                </p>
-                <div className="flex flex-col gap-2">
-                  <Label htmlFor="zip-name">Название</Label>
-                  <Input id="zip-name" value={name} onChange={(e) => setName(e.target.value)} placeholder="Например: Портал входа" />
+      <PageHeader
+        title="Учебные страницы"
+        description="Страницы, на которые ведут ссылки из писем. По умолчанию сохраняется только факт отправки формы."
+        actions={
+          <>
+            <ReportButton type="pages" label="Отчёт по страницам" />
+            <Dialog open={importOpen} onOpenChange={setImportOpen}>
+              <DialogTrigger render={<Button variant="outline"><FileArchive className="size-4" />Импорт ZIP</Button>} />
+              <DialogContent className="sm:max-w-[480px]">
+                <DialogHeader>
+                  <DialogTitle>Импорт страницы из ZIP-архива</DialogTitle>
+                </DialogHeader>
+                <div className="flex flex-col gap-3">
+                  <p className="text-sm text-muted-foreground">
+                    В корне архива (или в единственной корневой папке) должен быть <code>index.html</code>;
+                    CSS/JS/картинки/шрифты подключаются относительными путями. До 10 МБ, 300 файлов, 20 МБ распакованных данных.
+                  </p>
+                  <div className="flex flex-col gap-2">
+                    <Label htmlFor="zip-name">Название</Label>
+                    <Input id="zip-name" value={name} onChange={(e) => setName(e.target.value)} placeholder="Например: Портал входа" />
+                  </div>
+                  <div className="flex flex-col gap-2">
+                    <Label htmlFor="zip-slug">Адрес (slug)</Label>
+                    <Input id="zip-slug" value={slug} onChange={(e) => setSlug(e.target.value.toLowerCase())} placeholder="portal-login" />
+                  </div>
+                  <div className="flex flex-col gap-2">
+                    <Label htmlFor="zip-file">ZIP-архив</Label>
+                    <Input id="zip-file" ref={fileRef} type="file" accept=".zip,application/zip" />
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <Switch checked={formEnabled} onCheckedChange={setFormEnabled} />
+                    <Label>Отслеживать отправку формы</Label>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <Switch checked={capturesCredentials} onCheckedChange={setCapturesCredentials} />
+                    <Label>Сохранять введённые значения (шифрованно, opt-in)</Label>
+                  </div>
+                  <Button
+                    onClick={() => {
+                      const file = fileRef.current?.files?.[0]
+                      if (!file) {
+                        toast.error('Выберите ZIP-файл')
+                        return
+                      }
+                      if (!name.trim() || !/^[a-z0-9]+(-[a-z0-9]+)*$/.test(slug)) {
+                        toast.error('Укажите название и корректный slug (a-z, 0-9, дефис)')
+                        return
+                      }
+                      importMutation.mutate(file)
+                    }}
+                    disabled={importMutation.isPending}
+                  >
+                    <Upload className="size-4" /> {importMutation.isPending ? 'Импорт…' : 'Импортировать'}
+                  </Button>
                 </div>
-                <div className="flex flex-col gap-2">
-                  <Label htmlFor="zip-slug">Адрес (slug)</Label>
-                  <Input id="zip-slug" value={slug} onChange={(e) => setSlug(e.target.value.toLowerCase())} placeholder="portal-login" />
-                </div>
-                <div className="flex flex-col gap-2">
-                  <Label htmlFor="zip-file">ZIP-архив</Label>
-                  <Input id="zip-file" ref={fileRef} type="file" accept=".zip,application/zip" />
-                </div>
-                <div className="flex items-center gap-2">
-                  <Switch checked={formEnabled} onCheckedChange={setFormEnabled} />
-                  <Label>Отслеживать отправку формы</Label>
-                </div>
-                <div className="flex items-center gap-2">
-                  <Switch checked={capturesCredentials} onCheckedChange={setCapturesCredentials} />
-                  <Label>Сохранять введённые значения (шифрованно, opt-in)</Label>
-                </div>
-                <Button
-                  onClick={() => {
-                    const file = fileRef.current?.files?.[0]
-                    if (!file) {
-                      toast.error('Выберите ZIP-файл')
-                      return
-                    }
-                    if (!name.trim() || !/^[a-z0-9]+(-[a-z0-9]+)*$/.test(slug)) {
-                      toast.error('Укажите название и корректный slug (a-z, 0-9, дефис)')
-                      return
-                    }
-                    importMutation.mutate(file)
-                  }}
-                  disabled={importMutation.isPending}
-                >
-                  <Upload className="size-4" /> {importMutation.isPending ? 'Импорт…' : 'Импортировать'}
-                </Button>
-              </div>
-            </DialogContent>
-          </Dialog>
-          <Button nativeButton={false} render={<Link to="/pages/new" />}>
-            <Plus className="size-4" />
-            Новая страница
-          </Button>
-        </div>
-      </div>
+              </DialogContent>
+            </Dialog>
+            <Button nativeButton={false} render={<Link to="/pages/new" />}>
+              <Plus className="size-4" />
+              Новая страница
+            </Button>
+          </>
+        }
+      />
 
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
         {isLoading && <p className="text-muted-foreground">Загрузка…</p>}
@@ -137,7 +136,7 @@ export default function PagesPage() {
           <p className="text-muted-foreground">Страниц пока нет — создайте первую.</p>
         )}
         {data?.map((page) => (
-          <Card key={page.id} className="overflow-hidden transition-colors hover:border-primary/40">
+          <Card key={page.id} className="flex h-full flex-col overflow-hidden transition-colors hover:border-primary/40">
             <Link to={`/pages/${page.id}/edit`} className="block">
               <div className="flex aspect-video items-center justify-center border-b bg-muted">
                 {page.screenshotPath ? (
@@ -152,10 +151,10 @@ export default function PagesPage() {
               </div>
             </Link>
             <CardHeader className="flex flex-row items-start justify-between pb-2">
-              <CardTitle className="text-base">{page.name}</CardTitle>
+              <CardTitle className="min-w-0 truncate text-base" title={page.name}>{page.name}</CardTitle>
             </CardHeader>
-            <CardContent className="flex flex-col gap-3">
-              <code className="text-sm text-muted-foreground">/lp/{page.slug}</code>
+            <CardContent className="flex flex-1 flex-col gap-3">
+              <code className="truncate text-sm text-muted-foreground">/lp/{page.slug}</code>
               <div className="flex flex-wrap gap-1">
                 <Badge variant={page.formEnabled ? 'default' : 'secondary'}>
                   {page.formEnabled ? 'С отслеживанием формы' : 'Без формы'}
@@ -173,7 +172,7 @@ export default function PagesPage() {
                   </Badge>
                 )}
               </div>
-              <div className="flex items-center justify-between gap-2">
+              <div className="mt-auto flex items-center justify-between gap-2">
                 <Link to={`/pages/${page.id}/edit`} className="text-sm text-primary hover:underline">
                   Редактировать
                 </Link>

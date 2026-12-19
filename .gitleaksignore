@@ -7,3 +7,8 @@
 # но находка остаётся в истории git навсегда — переписывать опубликованную
 # историю ради этого избыточно, запись игнорируется явно с объяснением.
 85a4ba6f67dcbb3a77a22c5973755ca0f47a7192:backend/README.md:generic-api-key:5
+#
+# backend/src/modules/auth/auth.service.spec.ts:195 (коммит be9fcbbb) — тестовая
+# заглушка JWT_SECRET в unit-тесте AuthService (фикстура, не настоящий секрет).
+# Строка остаётся в истории git; находка подавляется явно.
+be9fcbbb53b23e2138e92410fbe173d76ff681da:backend/src/modules/auth/auth.service.spec.ts:generic-api-key:195

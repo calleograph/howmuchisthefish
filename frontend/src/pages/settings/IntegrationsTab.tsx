@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api, errorMessage } from '@/lib/api'
 import { useAuth } from '@/hooks/use-auth'
@@ -140,7 +140,7 @@ function ApiTokensSection() {
     setScopes((prev) => (prev.includes(scope) ? prev.filter((s) => s !== scope) : [...prev, scope]))
 
   return (
-    <div className="flex flex-col gap-4 pt-2">
+    <div className="flex flex-col gap-4">
       {newToken && (
         <Card className="border-primary/40">
           <CardContent className="flex flex-col gap-2 py-4">
@@ -162,8 +162,9 @@ function ApiTokensSection() {
           </CardContent>
         </Card>
       )}
-      {canManage && (
-        <div className="flex justify-end">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="text-sm text-muted-foreground">Токены для внешних интеграций и автоматизации.</p>
+        {canManage && (
           <Dialog open={open} onOpenChange={setOpen}>
             <DialogTrigger render={<Button><Plus className="size-4" />Новый токен</Button>} />
             <DialogContent className="sm:max-w-[480px]">
@@ -188,8 +189,8 @@ function ApiTokensSection() {
               </div>
             </DialogContent>
           </Dialog>
-        </div>
-      )}
+        )}
+      </div>
       <div className="flex flex-col gap-2">
         {tokens?.map((t) => (
           <Card key={t.id}>
@@ -214,7 +215,7 @@ function ApiTokensSection() {
             </CardContent>
           </Card>
         ))}
-        {tokens?.length === 0 && <p className="text-sm text-muted-foreground">API-токенов пока нет.</p>}
+        {tokens?.length === 0 && <EmptyHint>API-токенов пока нет — создайте первый для интеграции.</EmptyHint>}
       </div>
     </div>
   )
@@ -269,9 +270,10 @@ function WebhooksSection() {
   })
 
   return (
-    <div className="flex flex-col gap-4 pt-2">
-      {canManage && (
-        <div className="flex justify-end">
+    <div className="flex flex-col gap-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="text-sm text-muted-foreground">Вебхуки получают события кампаний с HMAC-подписью.</p>
+        {canManage && (
           <Dialog open={open} onOpenChange={setOpen}>
             <DialogTrigger render={<Button><Plus className="size-4" />Новый вебхук</Button>} />
             <DialogContent className="sm:max-w-[480px]">
@@ -297,8 +299,8 @@ function WebhooksSection() {
               </div>
             </DialogContent>
           </Dialog>
-        </div>
-      )}
+        )}
+      </div>
       <div className="flex flex-col gap-2">
         {endpoints?.map((e) => (
           <Card key={e.id}>
@@ -321,7 +323,7 @@ function WebhooksSection() {
             </CardContent>
           </Card>
         ))}
-        {endpoints?.length === 0 && <p className="text-sm text-muted-foreground">Вебхуков пока нет.</p>}
+        {endpoints?.length === 0 && <EmptyHint>Вебхуков пока нет — добавьте первый для получения событий.</EmptyHint>}
       </div>
 
       <Card>
@@ -339,7 +341,7 @@ function WebhooksSection() {
               <span className="text-muted-foreground">{new Date(d.createdAt).toLocaleString('ru-RU')}</span>
             </div>
           ))}
-          {deliveries?.length === 0 && <p className="text-sm text-muted-foreground">Доставок ещё не было.</p>}
+          {deliveries?.length === 0 && <EmptyHint>Доставок ещё не было.</EmptyHint>}
         </CardContent>
       </Card>
     </div>
@@ -397,9 +399,10 @@ function SyncSection() {
   })
 
   return (
-    <div className="flex flex-col gap-4 pt-2">
-      {canManage && (
-        <div className="flex justify-end">
+    <div className="flex flex-col gap-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="text-sm text-muted-foreground">Источники LDAP/AD и OData для синхронизации сотрудников.</p>
+        {canManage && (
           <Dialog open={open} onOpenChange={setOpen}>
             <DialogTrigger render={<Button><Plus className="size-4" />Новый источник</Button>} />
             <DialogContent className="sm:max-w-[600px]">
@@ -419,7 +422,9 @@ function SyncSection() {
                       setConfig(next === 'LDAP' ? LDAP_TEMPLATE : ODATA_TEMPLATE)
                     }}
                   >
-                    <SelectTrigger><SelectValue /></SelectTrigger>
+                    <SelectTrigger>
+                      <SelectValue>{(v: string) => (v === 'LDAP' ? 'LDAP / Active Directory' : 'OData (JSON)')}</SelectValue>
+                    </SelectTrigger>
                     <SelectContent>
                       <SelectItem value="ODATA">OData (JSON)</SelectItem>
                       <SelectItem value="LDAP">LDAP / Active Directory</SelectItem>
@@ -438,8 +443,8 @@ function SyncSection() {
               </div>
             </DialogContent>
           </Dialog>
-        </div>
-      )}
+        )}
+      </div>
       <div className="flex flex-col gap-2">
         {sources?.map((s) => (
           <Card key={s.id}>
@@ -469,8 +474,18 @@ function SyncSection() {
             </CardContent>
           </Card>
         ))}
-        {sources?.length === 0 && <p className="text-sm text-muted-foreground">Источников синхронизации нет. CSV-импорт доступен в разделе «Сотрудники».</p>}
+        {sources?.length === 0 && (
+          <EmptyHint>Источников синхронизации нет. CSV-импорт доступен в разделе «Сотрудники».</EmptyHint>
+        )}
       </div>
+    </div>
+  )
+}
+
+function EmptyHint({ children }: { children: ReactNode }) {
+  return (
+    <div className="rounded-lg border border-dashed px-4 py-8 text-center text-sm text-muted-foreground">
+      {children}
     </div>
   )
 }

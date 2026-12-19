@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Card } from '@/components/ui/card'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import { PageHeader } from '@/components/PageHeader'
 import { Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 
@@ -55,12 +56,10 @@ export default function BlocklistPage() {
 
   return (
     <div className="flex flex-col gap-6">
-      <div>
-        <h1 className="text-2xl font-semibold">Чёрный список</h1>
-        <p className="text-muted-foreground">
-          Адреса исключаются из новых кампаний и пропускаются перед отправкой писем
-        </p>
-      </div>
+      <PageHeader
+        title="Чёрный список"
+        description="Адреса исключаются из новых кампаний и пропускаются перед отправкой писем"
+      />
 
       {canManage && (
         <form onSubmit={onSubmit} className="flex flex-wrap gap-2">
@@ -83,7 +82,7 @@ export default function BlocklistPage() {
       )}
 
       <Card>
-        <Table>
+        <Table className="min-w-[560px]">
           <TableHeader>
             <TableRow>
               <TableHead>Email</TableHead>
@@ -108,7 +107,7 @@ export default function BlocklistPage() {
               </TableRow>
             ))}
             {entries?.length === 0 && (
-              <TableRow><TableCell colSpan={4} className="text-center text-muted-foreground">Список пуст</TableCell></TableRow>
+              <TableRow><TableCell colSpan={canManage ? 4 : 3} className="text-center text-muted-foreground">Список пуст</TableCell></TableRow>
             )}
           </TableBody>
         </Table>
