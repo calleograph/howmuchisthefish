@@ -115,5 +115,5 @@ cd product && bash scripts/ci/private_data_scan.sh
 ## 8. Ветка, коммиты, PR
 
 - База: `main` / `f5b6eaa`.
-- Коммиты финализации: `70bd974` (P1-функции), `b4d8ba3` (nonce, nginx, restore, install, live-проверки, ADR/OPERATIONS), финальный коммит (docs и фиксы root-helper/скриптов).
-- PR: `feat/recon-application` → `main` (создан после финального коммита).
+- Коммиты финализации: `70bd974` (P1-функции), `b4d8ba3` (nonce, nginx, restore, install, live-проверки, ADR/OPERATIONS), `eb30ac0` (docs и фиксы root-helper/скриптов).
+- PR: `feat/recon-application` → `main` — https://github.com/calleograph/howmuchisthefish/pull/1
