@@ -26,3 +26,8 @@ npm-debug.log*
 # Frontend build
 frontend/dist/
 frontend/.vite/
+
+# Резервные копии и локальные артефакты
+/backups/
+--full-page
+_private/

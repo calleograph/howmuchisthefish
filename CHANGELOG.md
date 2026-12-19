@@ -3,6 +3,37 @@
 Формат на основе [Keep a Changelog](https://keepachangelog.com/ru/1.0.0/),
 версии по [Semantic Versioning](https://semver.org/lang/ru/).
 
+## [1.0.0] — 2026-12-19
+
+Переработка продукта по результатам разведки legacy-продукта (пакет `stopfish-recon/`). Подробности — `docs/RECON_APPLICATION_LOG.md`.
+
+### Добавлено
+
+- **Доступ**: refresh-сессии с ротацией и reuse-detection (HttpOnly-cookie, access-JWT 15 мин в памяти SPA), TOTP (RFC 6238, QR, обязательность для ADMIN через `REQUIRE_MFA_FOR_ADMINS`), OIDC (authorization code + PKCE), сброс пароля по одноразовой ссылке, смена пароля, управление сессиями, CRUD администраторов
+- **RBAC**: роли `ADMIN/OPERATOR/VIEWER/AUDITOR`, права на уровне действий, deny-by-default guard, API-токены со scopes (`hmf_...`, SHA-256 в БД)
+- **Аудит**: глобальный интерцептор мутаций, журнал `audit_logs` (API, UI, CSV-экспорт), аудит входов/экспортов/раскрытий
+- **Кампании и доставка**: планировщик SCHEDULED-кампаний, durable-доставка `EmailDispatch` (статусы, попытки, ошибки, ручной retry), пауза/завершение останавливают отправку, архивирование и мягкое удаление, исключения сотрудников/групп, чёрный список, follow-up-правила (compromised/non_openers/all, задержка, автозапуск), post-actions (редирект, обучение, блокировка, тег)
+- **Трекинг**: HMAC-подписанные токены, дедупликация событий, подписанный редирект `/t/redirect`, одноразовый nonce формы (защита от replay), HMAC-хэш захваченных значений, право `secrets:reveal`, retention 30 дней по умолчанию
+- **Обучение**: обучающие страницы 4 типов, публичная `/q/:token`, событие `COURSE_VIEWED`, CRUD
+- **Синхронизация**: источники LDAP/AD и OData, журнал запусков `SyncRun`
+- **Интеграции**: вебхуки с HMAC-подписью и ретраями, настройки системы/брендинга/retention, API `/settings`
+- **Отчёты**: PDF (PDFKit + DejaVu Sans), воронка кампании, аудит экспорта
+- **Инфраструктура**: `/metrics` (Prometheus), `/health` без раскрытия версии, корневой `docker-compose.yml` с Mailpit для локального запуска, демо-seed, e2e-тест на реальном PostgreSQL/pg-boss/SMTP/webhooks, `docs/` (requirements, domain-model, architecture, ADR, roadmap, deviations, migration-plan, risk-register), `docs/openapi.json`
+- **Безопасность**: SSRF-фильтр и проверка TLS в screenshot-service, CSP sandbox для `/lp/*`, CORS same-origin по умолчанию, запрет SMTP без TLS (кроме dev)
+
+### Изменено
+
+- Стек сохранён (NestJS + Prisma + PostgreSQL + pg-boss + React/Vite), но auth/RBAC/трекинг/доставка переписаны; фронтенд — ленивые маршруты (первый бандл ~92 КБ gzip)
+- Скрипты backup/restore/apply_update: выбор compose-файлов по `TLS_MODE`, восстановление `.env`, пароль через stdin/файл, неинтерактивный откат
+- Seed требует `SEED_ADMIN_PASSWORD` (дефолтный пароль убран), демо-данные — только при `SEED_DEMO=true`
+- CI: e2e-джоб, сборка screenshot-service, аудит зависимостей, lint без автофикса
+
+### Исправлено
+
+- `internal/tls-ask` не исключался из глобального префикса `/api` — Caddy on-demand TLS получал 404
+- `RolesGuard` разрешал недекорированные маршруты; JWT не отзывался; убраны небезопасные дефолты CORS
+- `SCHEDULED`-кампании не запускались, пауза не останавливала очередь, повторный старт мог задвоить письма
+
 ## [0.4.0]
 
 ### Добавлено

@@ -8,7 +8,7 @@
 #   ./install.sh --proxy external     за внешним reverse proxy (по умолчанию: caddy)
 #
 # Этапы: prerequisites → dirs → secrets → build → database → migrations →
-#         services → healthcheck → caddy → done
+#         seed → services → healthcheck → proxy → root_helper → done
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -21,7 +21,7 @@ source "$SCRIPT_DIR/lib/prereqlib.sh"
 # shellcheck source=lib/envlib.sh
 source "$SCRIPT_DIR/lib/envlib.sh"
 
-STAGES=(prerequisites dirs secrets build database migrations services healthcheck proxy root_helper done)
+STAGES=(prerequisites dirs secrets build database migrations seed services healthcheck proxy root_helper done)
 FROM_STAGE="prerequisites"
 DRY_RUN=0
 PROXY_MODE="caddy"
@@ -81,7 +81,7 @@ stage_prerequisites() {
     exit 1
   fi
 
-  bash "$SCRIPT_DIR/preflight.sh" "$ENV_FILE" --allow-missing-env || true
+  bash "$SCRIPT_DIR/preflight.sh" "$ENV_FILE" --allow-missing-env
 }
 
 stage_dirs() {
@@ -99,6 +99,11 @@ stage_secrets() {
     grep -qE '^JWT_SECRET=CHANGE_ME' "$ENV_FILE" && sap_set_env_value "$ENV_FILE" JWT_SECRET "$(sap_gen_secret)"
     grep -qE '^APP_MASTER_KEY=CHANGE_ME' "$ENV_FILE" && sap_set_env_value "$ENV_FILE" APP_MASTER_KEY "$(sap_gen_secret)"
   fi
+  if grep -qE '^SEED_ADMIN_PASSWORD=($|CHANGE_ME)' "$ENV_FILE"; then
+    sap_set_env_value "$ENV_FILE" SEED_ADMIN_PASSWORD "$(sap_gen_secret | cut -c1-24)"
+    log "Сгенерирован пароль первого администратора (SEED_ADMIN_PASSWORD в deployment/.env)"
+  fi
+  sap_set_env_value "$ENV_FILE" TLS_MODE "$PROXY_MODE"
   if sap_has_unfilled_placeholders "$ENV_FILE"; then
     echo "Остались значения, которые нужно заполнить вручную (домен и т.п.):" >&2
     sap_list_unfilled_placeholders "$ENV_FILE" | sed 's/^/  - /' >&2
@@ -118,7 +123,7 @@ compose_files() {
 stage_build() {
   cd "$DEPLOY_DIR"
   # shellcheck disable=SC2046
-  docker compose $(compose_files) build
+  docker compose $(compose_files) --profile screenshots build
 }
 
 stage_database() {
@@ -140,6 +145,12 @@ stage_migrations() {
   cd "$DEPLOY_DIR"
   # shellcheck disable=SC2046
   docker compose $(compose_files) run --rm backend npx prisma migrate deploy
+}
+
+stage_seed() {
+  cd "$DEPLOY_DIR"
+  # shellcheck disable=SC2046
+  docker compose $(compose_files) run --rm backend node prisma/seed.js
 }
 
 stage_services() {
@@ -185,7 +196,10 @@ stage_root_helper() {
   local exchange_dir="/var/lib/howmuchisthefish/updater"
   log "Настраиваю root-helper (обновление из веб-интерфейса)..."
   sudo mkdir -p "$exchange_dir"
-  sudo chmod 1777 "$exchange_dir"
+  # Каталог обмена принадлежит uid backend-контейнера (10001), без sticky-world-writable:
+  # другие локальные пользователи хоста не могут подменить запрос/статус.
+  sudo chown 10001:10001 "$exchange_dir"
+  sudo chmod 700 "$exchange_dir"
 
   # ExecStart в .service зависит от реального пути установки (может быть
   # ~/howmuchisthefish, /opt/howmuchisthefish, где угодно) — подставляем
@@ -207,8 +221,8 @@ stage_done() {
   echo "=========================================="
   echo " Установка завершена."
   echo " Адрес: ${PUBLIC_BASE_URL:-см. .env}"
-  echo " Создайте первого администратора:"
-  echo "   cd $DEPLOY_DIR && docker compose exec backend npm run seed"
+  echo " Первый администратор: ${SEED_ADMIN_EMAIL:-admin@example.local}"
+  echo " Пароль администратора: SEED_ADMIN_PASSWORD в $ENV_FILE (смените после первого входа)"
   echo "=========================================="
 }
 

@@ -2,13 +2,13 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, feat/recon-application]
   pull_request:
     branches: [main]
 
 jobs:
   backend:
-    name: Backend (lint, typecheck, test, build)
+    name: Backend (lint, typecheck, unit-тесты, сборка)
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -25,11 +25,11 @@ jobs:
       - run: npm run lint
       - run: npx tsc --noEmit -p tsconfig.json
       - run: npm run build
-      - name: Юнит-тесты (включая guard-тест config-registry против schema.prisma)
+      - name: Юнит-тесты (включая guard-тесты config-registry и RBAC)
         run: npm test
 
-  backend-migration-check:
-    name: Backend — проверка миграций на реальном PostgreSQL
+  backend-e2e:
+    name: Backend — миграции и E2E на реальном PostgreSQL
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -63,6 +63,10 @@ jobs:
         env:
           DATABASE_URL: postgresql://sap:ci_test_password@localhost:5432/sap
         run: npx prisma migrate deploy
+      - name: E2E-сценарий (реальный сервер, pg-boss, SMTP и webhook приёмники)
+        env:
+          TEST_DATABASE_URL: postgresql://sap:ci_test_password@localhost:5432/sap
+        run: npm run test:e2e
 
   frontend:
     name: Frontend (lint, typecheck, build)
@@ -81,49 +85,70 @@ jobs:
       - run: npm run lint
       - run: npm run build
 
+  screenshot-service:
+    name: Screenshot-service (тесты URL-политики)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: screenshot-service
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: node --check server.js && node --check url-policy.js
+      - run: node --test
+
   docker-build:
     name: Docker — реальная сборка образов
     runs-on: ubuntu-latest
-    # Настоящая сборка образов, не только npm run build на хосте — в этом
-    # проекте уже был случай, когда локальный build проходил, а Dockerfile
-    # ссылался на несуществующий путь (dist/src/main.js вместо dist/main.js)
-    # и контейнер падал в restart loop. CI должен ловить это до релиза.
     steps:
       - uses: actions/checkout@v4
       - name: Собрать backend
-        run: docker build -t sap-backend-ci:test ./backend
+        run: docker build -t hmf-backend-ci:test ./backend
       - name: Собрать frontend
-        run: docker build -t sap-frontend-ci:test ./frontend
-      - name: Самопроверка backend-образа — контейнер реально стартует
+        run: docker build -t hmf-frontend-ci:test ./frontend
+      - name: Собрать screenshot-service
+        run: docker build -t hmf-screenshot-ci:test ./screenshot-service
+      - name: Самопроверка backend-образа — контейнер стартует без MODULE_NOT_FOUND
         run: |
           docker run -d --name backend-selfcheck \
             -e DATABASE_URL=postgresql://nouser:nopass@localhost:5432/noop \
-            -e JWT_SECRET=ci-test-secret \
-            -e APP_MASTER_KEY=ci-test-master-key \
+            -e JWT_SECRET=ci-test-secret-value-1234567890 \
+            -e APP_MASTER_KEY=ci-test-master-key-1234567890 \
             -e PUBLIC_BASE_URL=http://localhost \
-            sap-backend-ci:test
-          sleep 3
-          # Контейнер не обязан быть healthy (нет реальной БД в этом job),
-          # но не должен быть в состоянии restarting/exited с ошибкой модуля.
-          status=$(docker inspect -f '{{.State.Status}}' backend-selfcheck)
-          echo "Статус контейнера: $status"
-          if [ "$status" = "exited" ]; then
-            exit_code=$(docker inspect -f '{{.State.ExitCode}}' backend-selfcheck)
-            logs=$(docker logs backend-selfcheck 2>&1)
-            if echo "$logs" | grep -q "MODULE_NOT_FOUND"; then
-              echo "::error::Контейнер упал с MODULE_NOT_FOUND — неверный путь в CMD Dockerfile"
-              exit 1
-            fi
+            hmf-backend-ci:test
+          sleep 4
+          logs=$(docker logs backend-selfcheck 2>&1 || true)
+          if echo "$logs" | grep -q "MODULE_NOT_FOUND"; then
+            echo "::error::Контейнер упал с MODULE_NOT_FOUND"
+            echo "$logs"
+            exit 1
           fi
+          echo "$logs" | tail -5
           docker rm -f backend-selfcheck
+
+  dependency-audit:
+    name: Аудит зависимостей (critical)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Backend npm audit (production, critical)
+        working-directory: backend
+        run: npm audit --omit=dev --audit-level=critical
+      - name: Frontend npm audit (production, critical)
+        working-directory: frontend
+        run: npm audit --omit=dev --audit-level=critical
 
   private-data-scan:
     name: Сканер приватных данных (белый список)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Проверка на запрещённые паттерны (IP, внутренние домены, явные секреты)
-        run: bash scripts/ci/private_data_scan.sh
+      - run: bash scripts/ci/private_data_scan.sh
 
   secret-scan:
     name: Сканер секретов (gitleaks)
@@ -132,12 +157,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - name: Запустить gitleaks (сканирование всей истории, не только diff)
-        # gitleaks-action сама вычисляет диапазон BASE^..HEAD из контекста
-        # push-события — на первом push в новый репозиторий BASE^ (родитель
-        # первого коммита) не существует, и action падает с "ambiguous
-        # argument" вместо реальной проверки. Вызываем gitleaks напрямую без
-        # ограничения диапазона — сканирует всю историю всегда, надёжнее.
+      - name: Запустить gitleaks (вся история)
         run: |
           curl -fsSL https://github.com/gitleaks/gitleaks/releases/download/v8.24.3/gitleaks_8.24.3_linux_x64.tar.gz \
             | tar xz -C /usr/local/bin gitleaks
@@ -168,11 +188,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: VERSION соответствует CHANGELOG
+      - name: VERSION = CHANGELOG = package.json
         run: |
           version=$(cat VERSION)
-          if ! grep -q "\[$version\]" CHANGELOG.md; then
-            echo "::error::VERSION ($version) не упомянута в CHANGELOG.md"
-            exit 1
-          fi
-          echo "OK: $version найдена в CHANGELOG.md"
+          grep -q "\[$version\]" CHANGELOG.md || { echo "::error::VERSION ($version) не найдена в CHANGELOG.md"; exit 1; }
+          node -e "const v=require('./frontend/package.json').version; process.exit(v==='$version'?0:1)" || { echo "::error::frontend/package.json != $version"; exit 1; }
+          node -e "const v=require('./backend/package.json').version; process.exit(v==='$version'?0:1)" || { echo "::error::backend/package.json != $version"; exit 1; }
+          node -e "const v=require('./screenshot-service/package.json').version; process.exit(v==='$version'?0:1)" || { echo "::error::screenshot-service/package.json != $version"; exit 1; }
+          echo "OK: $version"

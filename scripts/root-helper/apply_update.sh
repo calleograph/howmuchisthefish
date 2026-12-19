@@ -8,6 +8,11 @@
 # продукта, см. _private/docs для полного разбора):
 #   status.json    — текущий этап {step_no, step_total, step_name, state, ts}
 #   update.log     — построчный вывод всего процесса (читает UI построчно)
+# Запускается от root (systemd), источник — локальный git-репозиторий.
+git config --global --add safe.directory "$PROJECT_ROOT" >/dev/null 2>&1 || true
+if [ ! -s "$BACKUP_KEY_FILE" ]; then
+  (umask 077; openssl rand -base64 24 > "$BACKUP_KEY_FILE")
+fi
 #   history.ndjson — одна строка на попытку обновления, новые в конец
 #   report.json    — итоговый отчёт последней попытки (outcome по категориям)
 set -euo pipefail
@@ -16,6 +21,13 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 DEPLOY_DIR="$PROJECT_ROOT/deployment"
 EXCHANGE_DIR="${SAP_EXCHANGE_DIR:-/var/lib/howmuchisthefish/updater}"
+# shellcheck source=../lib/composelib.sh
+source "$SCRIPT_DIR/../lib/composelib.sh"
+BACKUP_KEY_FILE="/var/lib/howmuchisthefish/backup.key"
+mkdir -p "$EXCHANGE_DIR"
+cd "$DEPLOY_DIR"
+# shellcheck disable=SC2046
+COMPOSE="docker compose $(hmf_compose_files "$DEPLOY_DIR")"
 LOG_FILE="$EXCHANGE_DIR/update.log"
 STEP_TOTAL=6
 STEP_NO=0
@@ -94,7 +106,7 @@ if ! is_version_newer "$target_version" "$current_version"; then
 fi
 
 step "backup"
-bash "$PROJECT_ROOT/scripts/backup.sh" --label "pre-update-v$target_version" >>"$LOG_FILE" 2>&1 \
+bash "$PROJECT_ROOT/scripts/backup.sh" --label "pre-update-v$target_version" --password-file "$BACKUP_KEY_FILE" >>"$LOG_FILE" 2>&1 \
   || fail "Резервное копирование не удалось — обновление остановлено до внесения изменений"
 backup_file=$(ls -t "$PROJECT_ROOT"/backups/*.tar.gz.enc 2>/dev/null | head -1)
 
@@ -107,29 +119,29 @@ fi
 
 step "building"
 cd "$DEPLOY_DIR"
-if ! docker compose build >>"$LOG_FILE" 2>&1; then
+if ! $COMPOSE --profile screenshots build >>"$LOG_FILE" 2>&1; then
   log "Сборка образов не удалась — откатываю код к $current_version"
   cd "$PROJECT_ROOT" && git checkout "v$current_version" --quiet >>"$LOG_FILE" 2>&1
   fail "Сборка образов версии $target_version не удалась, код возвращён к $current_version" "error" "skipped" "skipped"
 fi
 
 step "migrating"
-if ! docker compose run --rm backend npx prisma migrate deploy >>"$LOG_FILE" 2>&1; then
+if ! $COMPOSE run --rm backend npx prisma migrate deploy >>"$LOG_FILE" 2>&1; then
   log "Миграция не удалась — восстанавливаю БД из резервной копии и откатываю код"
   cd "$PROJECT_ROOT" && git checkout "v$current_version" --quiet >>"$LOG_FILE" 2>&1
-  cd "$DEPLOY_DIR" && docker compose build >>"$LOG_FILE" 2>&1
-  [ -n "$backup_file" ] && bash "$PROJECT_ROOT/scripts/restore.sh" "$backup_file" --force >>"$LOG_FILE" 2>&1
-  docker compose up -d >>"$LOG_FILE" 2>&1
+  cd "$DEPLOY_DIR" && $COMPOSE build >>"$LOG_FILE" 2>&1
+  [ -n "$backup_file" ] && bash "$PROJECT_ROOT/scripts/restore.sh" "$backup_file" --force --password-file "$BACKUP_KEY_FILE" >>"$LOG_FILE" 2>&1
+  $COMPOSE up -d >>"$LOG_FILE" 2>&1
   fail "Миграция БД не удалась — выполнен автоматический откат кода и базы данных" "error" "rolled_back" "skipped"
 fi
 
 step "restarting"
-docker compose up -d >>"$LOG_FILE" 2>&1
+$COMPOSE up -d >>"$LOG_FILE" 2>&1
 
 step "healthcheck"
 healthy=0
 for _ in $(seq 1 30); do
-  if docker compose exec -T backend node -e "fetch('http://127.0.0.1:3000/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))" >/dev/null 2>&1; then
+  if $COMPOSE exec -T backend node -e "fetch('http://127.0.0.1:3000/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))" >/dev/null 2>&1; then
     healthy=1
     break
   fi
@@ -139,9 +151,9 @@ done
 if [ "$healthy" -ne 1 ]; then
   log "Backend не прошёл healthcheck — откатываю код, базу данных и сервисы"
   cd "$PROJECT_ROOT" && git checkout "v$current_version" --quiet >>"$LOG_FILE" 2>&1
-  cd "$DEPLOY_DIR" && docker compose build >>"$LOG_FILE" 2>&1
-  [ -n "$backup_file" ] && bash "$PROJECT_ROOT/scripts/restore.sh" "$backup_file" --force >>"$LOG_FILE" 2>&1
-  docker compose up -d >>"$LOG_FILE" 2>&1
+  cd "$DEPLOY_DIR" && $COMPOSE build >>"$LOG_FILE" 2>&1
+  [ -n "$backup_file" ] && bash "$PROJECT_ROOT/scripts/restore.sh" "$backup_file" --force --password-file "$BACKUP_KEY_FILE" >>"$LOG_FILE" 2>&1
+  $COMPOSE up -d >>"$LOG_FILE" 2>&1
   fail "Backend не ответил на /health после обновления — выполнен автоматический откат" "ok" "ok" "rolled_back"
 fi
 

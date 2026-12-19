@@ -5,10 +5,14 @@
 FROM mcr.microsoft.com/playwright:v1.49.1-jammy
 
 WORKDIR /app
-COPY package.json .
-RUN npm install --omit=dev
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev
 
-COPY server.js .
+COPY url-policy.js server.js ./
+
+# В Docker без user-namespace Chromium не стартует с включённым sandbox;
+# код включает --no-sandbox только при CHROMIUM_NO_SANDBOX=true (ADR-0006).
+ENV CHROMIUM_NO_SANDBOX=true
 
 RUN addgroup --system app && adduser --system --ingroup app app
 USER app
