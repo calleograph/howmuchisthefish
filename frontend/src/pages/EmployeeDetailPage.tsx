@@ -26,15 +26,30 @@ const CAMPAIGN_STATUS_LABEL: Record<string, string> = {
   FAILED: 'Ошибка',
 }
 
-type ActionType = 'EMAIL_SENT' | 'EMAIL_OPENED' | 'LINK_CLICKED' | 'FORM_SUBMITTED' | 'REPORTED_PHISHING'
+type ActionType =
+  | 'EMAIL_SENT'
+  | 'EMAIL_OPENED'
+  | 'LINK_CLICKED'
+  | 'FORM_SUBMITTED'
+  | 'WARNING_VIEWED'
+  | 'COURSE_VIEWED'
+  | 'NOTIFICATION_SENT'
+  | 'REPORTED_PHISHING'
 
 interface Action {
   type: ActionType
   occurred: boolean
   at: string | null
   ipAddress: string | null
+  ipMasked?: string | null
   userAgent: string | null
   isSuspiciousAutomated: boolean | null
+  geo?: {
+    internal: boolean
+    country: string | null
+    region: string | null
+    city: string | null
+  } | null
 }
 
 interface CapturedVariant {
@@ -45,9 +60,12 @@ interface CapturedVariant {
 }
 
 interface CampaignHistory {
+  targetId: string
   campaignId: string
   campaignName: string
   campaignStatus: string
+  reviewStatus: string
+  notifiedAt: string | null
   actions: Action[]
   capturedVariants: CapturedVariant[]
 }
@@ -67,7 +85,41 @@ const ACTION_LABEL: Record<ActionType, string> = {
   EMAIL_OPENED: 'Письмо открыто',
   LINK_CLICKED: 'Переход по ссылке',
   FORM_SUBMITTED: 'Форма отправлена',
+  WARNING_VIEWED: 'Страница предупреждения',
+  COURSE_VIEWED: 'Курс обучения пройден',
+  NOTIFICATION_SENT: 'Письмо после кампании',
   REPORTED_PHISHING: 'Сообщил о фишинге',
+}
+
+interface EmployeeTimelineEvent {
+  id: string
+  type: string
+  createdAt: string
+  ip: string | null
+  geo: { internal: boolean; country: string | null; region: string | null; city: string | null }
+  campaignId: string
+  campaignName: string
+  targetId: string
+  credentials: { id: string; fieldName: string }[]
+}
+
+interface EmployeeTimelineResponse {
+  events: EmployeeTimelineEvent[]
+  total: number
+  campaigns: {
+    targetId: string
+    campaignId: string
+    campaignName: string
+    campaignStatus: string
+    reviewStatus: string
+    notifiedAt: string | null
+  }[]
+}
+
+const REVIEW_LABEL: Record<string, string> = {
+  UNREVIEWED: 'Не проверен',
+  ACTIVE: 'Пароль активен',
+  INACTIVE: 'Пароль неактивен',
 }
 
 export default function EmployeeDetailPage() {
@@ -76,6 +128,14 @@ export default function EmployeeDetailPage() {
   const { data, isLoading } = useQuery({
     queryKey: ['employees', id, 'detail'],
     queryFn: () => api.get<EmployeeDetail>(`/reports/employees/${id}/detail`).then((r) => r.data),
+    enabled: !!id,
+  })
+  const { data: timeline } = useQuery({
+    queryKey: ['employees', id, 'timeline'],
+    queryFn: () =>
+      api
+        .get<EmployeeTimelineResponse>(`/employees/${id}/timeline`, { params: { pageSize: 50 } })
+        .then((r) => r.data),
     enabled: !!id,
   })
 
@@ -114,12 +174,67 @@ export default function EmployeeDetailPage() {
         )}
       </div>
 
+      {timeline && timeline.events.length > 0 && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base">Лента активности по всем кампаниям</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <ul className="flex flex-col divide-y">
+              {timeline.events.slice(0, 50).map((ev) => (
+                <li
+                  key={ev.id}
+                  className="flex flex-col gap-1 py-2.5 first:pt-0 last:pb-0 sm:flex-row sm:items-center sm:justify-between"
+                >
+                  <div className="flex min-w-0 flex-wrap items-center gap-2">
+                    <span className="text-sm font-medium">
+                      {ACTION_LABEL[ev.type as ActionType] ?? ev.type}
+                    </span>
+                    <Link
+                      to={`/campaigns/${ev.campaignId}`}
+                      className="max-w-[260px] truncate text-xs text-muted-foreground hover:underline"
+                    >
+                      {ev.campaignName}
+                    </Link>
+                    {ev.credentials.length > 0 && (
+                      <Badge variant="outline">
+                        полей: {ev.credentials.map((c) => c.fieldName).join(', ')}
+                      </Badge>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
+                    <span className="tabular-nums">{new Date(ev.createdAt).toLocaleString('ru-RU')}</span>
+                    <span>
+                      {ev.geo.internal
+                        ? 'Внутренняя сеть'
+                        : [ev.geo.city, ev.geo.country].filter(Boolean).join(', ') || 'Гео нет'}
+                    </span>
+                    {ev.ip && <span className="tabular-nums">{ev.ip}</span>}
+                    <Link
+                      to={`/campaigns/${ev.campaignId}/participants/${ev.targetId}`}
+                      className="text-primary hover:underline"
+                    >
+                      Активность
+                    </Link>
+                  </div>
+                </li>
+              ))}
+            </ul>
+            {timeline.total > timeline.events.length && (
+              <p className="mt-3 text-xs text-muted-foreground">
+                Показаны последние {timeline.events.length} из {timeline.total} событий.
+              </p>
+            )}
+          </CardContent>
+        </Card>
+      )}
+
       {isLoading && <Skeleton className="h-64 w-full" />}
       {!isLoading && data?.campaigns.length === 0 && (
         <p className="text-muted-foreground">Этот сотрудник ещё не участвовал в кампаниях.</p>
       )}
       {data?.campaigns.map((campaign) => (
-        <CampaignHistoryCard key={campaign.campaignId} campaign={campaign} />
+        <CampaignHistoryCard key={campaign.targetId} campaign={campaign} />
       ))}
     </div>
   )
@@ -129,13 +244,32 @@ function CampaignHistoryCard({ campaign }: { campaign: CampaignHistory }) {
   return (
     <Card>
       <CardHeader>
-        <div className="flex items-center justify-between">
-          <CardTitle className="text-base">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <CardTitle className="flex flex-wrap items-center gap-2 text-base">
             <Link to={`/campaigns/${campaign.campaignId}`} className="hover:underline">
               {campaign.campaignName}
             </Link>
+            <Badge variant="outline">{CAMPAIGN_STATUS_LABEL[campaign.campaignStatus] ?? campaign.campaignStatus}</Badge>
+            <Badge
+              variant={
+                campaign.reviewStatus === 'ACTIVE'
+                  ? 'destructive'
+                  : campaign.reviewStatus === 'INACTIVE'
+                    ? 'secondary'
+                    : 'outline'
+              }
+            >
+              {REVIEW_LABEL[campaign.reviewStatus] ?? campaign.reviewStatus}
+            </Badge>
           </CardTitle>
-          <Badge variant="outline">{CAMPAIGN_STATUS_LABEL[campaign.campaignStatus] ?? campaign.campaignStatus}</Badge>
+          <Button
+            variant="outline"
+            size="sm"
+            nativeButton={false}
+            render={<Link to={`/campaigns/${campaign.campaignId}/participants/${campaign.targetId}`} />}
+          >
+            Лента активности
+          </Button>
         </div>
       </CardHeader>
       <CardContent className="flex flex-col gap-3">
@@ -187,8 +321,15 @@ function ActionRow({ action }: { action: Action }) {
       {action.occurred && (
         <div className="flex flex-wrap items-center gap-3 text-sm text-muted-foreground">
           <span>{new Date(action.at!).toLocaleString('ru-RU')}</span>
+          {action.geo && (
+            <span>
+              {action.geo.internal
+                ? 'Внутренняя сеть'
+                : [action.geo.city, action.geo.country].filter(Boolean).join(', ') || 'Гео нет'}
+            </span>
+          )}
           {action.ipAddress && (
-            <span className="flex items-center gap-1">
+            <span className="flex items-center gap-1 tabular-nums">
               <Globe className="size-3.5" />
               {action.ipAddress}
             </span>

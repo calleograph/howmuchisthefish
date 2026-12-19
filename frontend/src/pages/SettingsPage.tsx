@@ -15,6 +15,7 @@ import { toast } from 'sonner'
 import { UpdateTab } from './settings/UpdateTab'
 import { SystemTab } from './settings/SystemTab'
 import { IntegrationsTab } from './settings/IntegrationsTab'
+import { LearningTab } from './settings/LearningTab'
 import { ReportButton } from '@/components/ReportButton'
 import { PageHeader } from '@/components/PageHeader'
 
@@ -143,6 +144,7 @@ export default function SettingsPage() {
           <TabsTrigger value="integrations">Интеграции</TabsTrigger>
           <TabsTrigger value="maintenance">Обслуживание</TabsTrigger>
           <TabsTrigger value="update">Обновление</TabsTrigger>
+          <TabsTrigger value="learning">Курс и предупреждение</TabsTrigger>
         </TabsList>
 
         <TabsContent value="system">
@@ -191,6 +193,10 @@ export default function SettingsPage() {
 
         <TabsContent value="update">
           <UpdateTab />
+        </TabsContent>
+
+        <TabsContent value="learning">
+          <LearningTab />
         </TabsContent>
       </Tabs>
     </div>

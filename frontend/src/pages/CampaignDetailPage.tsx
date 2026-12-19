@@ -13,7 +13,10 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { PageHeader } from '@/components/PageHeader'
-import { Download, Play, Pause, Square, Archive, Trash2, Settings2, RotateCcw, Plus } from 'lucide-react'
+import { CampaignAnalyticsSection } from '@/components/analytics/CampaignAnalyticsSection'
+import type { CampaignAnalytics } from '@/lib/analytics-types'
+import { REVIEW_STATUS_LABEL } from '@/lib/analytics-types'
+import { Download, Play, Pause, Square, Archive, Trash2, Settings2, RotateCcw, Plus, Send, Activity } from 'lucide-react'
 import { toast } from 'sonner'
 
 interface Stats {
@@ -22,6 +25,11 @@ interface Stats {
   opened: number
   clicked: number
   submitted: number
+  submittedTargets: number
+  notifiedTargets: number
+  warningViewed: number
+  courseViewed: number
+  notificationsSent: number
   reportedPhishing: number
   failedDispatches: number
   pendingDispatches: number
@@ -43,6 +51,8 @@ const EVENT_LABEL: Record<string, string> = {
   FORM_SUBMITTED: 'Отправка формы',
   REPORTED_PHISHING: 'Сообщил о фишинге',
   COURSE_VIEWED: 'Просмотр обучения',
+  WARNING_VIEWED: 'Страница предупреждения',
+  NOTIFICATION_SENT: 'Письмо после кампании',
 }
 
 const AUDIENCE_LABEL: Record<string, string> = {
@@ -54,6 +64,7 @@ const AUDIENCE_LABEL: Record<string, string> = {
 const POST_ACTION_LABEL: Record<string, string> = {
   redirect: 'Редирект',
   training: 'Обучение',
+  warning: 'Страница предупреждения',
   blocklist: 'В чёрный список',
   tag: 'Тег сотруднику',
 }
@@ -70,6 +81,10 @@ export default function CampaignDetailPage() {
   const [redirectUrl, setRedirectUrl] = useState('')
   const [tag, setTag] = useState('')
   const [blocklistOnSubmit, setBlocklistOnSubmit] = useState(false)
+  const [trainingCourseUrl, setTrainingCourseUrl] = useState('')
+  const [warningTemplateId, setWarningTemplateId] = useState('')
+  const [postCampaignNotify, setPostCampaignNotify] = useState(true)
+  const [postCampaignAudience, setPostCampaignAudience] = useState('SUBMITTED')
   const [followUpAudience, setFollowUpAudience] = useState('COMPROMISED')
   const [followUpDelay, setFollowUpDelay] = useState('24')
   const [followUpAutoStart, setFollowUpAutoStart] = useState(false)
@@ -95,10 +110,23 @@ export default function CampaignDetailPage() {
     queryKey: ['training-courses'],
     queryFn: () => api.get<{ id: string; name: string; type: string }[]>('/training-courses').then((r) => r.data),
   })
+  const { data: warningTemplates } = useQuery({
+    queryKey: ['warning-templates'],
+    queryFn: () =>
+      api
+        .get<{ id: string; name: string; isDefault: boolean; isArchived: boolean }[]>('/warning-templates')
+        .then((r) => r.data),
+  })
+  const { data: analytics, isLoading: analyticsLoading } = useQuery({
+    queryKey: ['analytics', 'campaign', id],
+    queryFn: () => api.get<CampaignAnalytics>(`/analytics/campaigns/${id}`).then((r) => r.data),
+    enabled: !!id,
+  })
 
   const invalidate = () => {
     queryClient.invalidateQueries({ queryKey: ['campaigns'] })
     queryClient.invalidateQueries({ queryKey: ['campaigns', id] })
+    queryClient.invalidateQueries({ queryKey: ['analytics'] })
   }
 
   const action = useMutation({
@@ -128,6 +156,10 @@ export default function CampaignDetailPage() {
       if (blocklistOnSubmit) actions.push({ trigger: 'submit', type: 'blocklist' })
       return api.patch(`/campaigns/${id}`, {
         trainingCourseId: trainingCourseId || null,
+        trainingCourseUrl: trainingCourseUrl.trim() || null,
+        warningTemplateId: warningTemplateId || null,
+        postCampaignNotify,
+        postCampaignAudience,
         postActions: actions,
       })
     },
@@ -137,6 +169,19 @@ export default function CampaignDetailPage() {
       toast.success('Post-actions сохранены')
     },
     onError: (err) => toast.error(errorMessage(err, 'Не удалось сохранить (только для черновика)')),
+  })
+
+  const sendNotifications = useMutation({
+    mutationFn: () => api.post<{ queued: number; total: number }>(`/campaigns/${id}/notifications`).then((r) => r.data),
+    onSuccess: (res) => {
+      invalidate()
+      toast.success(
+        res.queued > 0
+          ? `Уведомления поставлены в очередь: ${res.queued}`
+          : 'Новых получателей для уведомления нет — все уже уведомлены',
+      )
+    },
+    onError: (err) => toast.error(errorMessage(err, 'Не удалось запустить уведомления')),
   })
 
   const createFollowUp = useMutation({
@@ -178,6 +223,10 @@ export default function CampaignDetailPage() {
     setRedirectUrl(actions.find((a) => a.type === 'redirect')?.url ?? '')
     setTag(actions.find((a) => a.type === 'tag')?.tag ?? '')
     setBlocklistOnSubmit(actions.some((a) => a.type === 'blocklist'))
+    setTrainingCourseUrl(campaign?.trainingCourseUrl ?? '')
+    setWarningTemplateId(campaign?.warningTemplateId ?? '')
+    setPostCampaignNotify(campaign?.postCampaignNotify ?? true)
+    setPostCampaignAudience(campaign?.postCampaignAudience ?? 'SUBMITTED')
     setSettingsOpen(true)
   }
 
@@ -230,7 +279,7 @@ export default function CampaignDetailPage() {
             {canManage && status === 'DRAFT' && (
               <Dialog open={settingsOpen} onOpenChange={(o) => (o ? openSettings() : setSettingsOpen(false))}>
                 <DialogTrigger render={<Button variant="outline"><Settings2 className="size-4" />Post-actions</Button>} />
-                <DialogContent className="sm:max-w-[480px]">
+                <DialogContent className="sm:max-w-[520px]">
                   <DialogHeader><DialogTitle>Post-actions кампании</DialogTitle></DialogHeader>
                   <div className="flex flex-col gap-3">
                     <div className="flex flex-col gap-2">
@@ -259,6 +308,57 @@ export default function CampaignDetailPage() {
                       <Switch checked={blocklistOnSubmit} onCheckedChange={setBlocklistOnSubmit} />
                       <Label>Добавлять в чёрный список после отправки формы</Label>
                     </div>
+                    <div className="flex flex-col gap-2">
+                      <Label htmlFor="pa-course-url">Ссылка на курс обучения (переопределяет настройку системы)</Label>
+                      <Input
+                        id="pa-course-url"
+                        value={trainingCourseUrl}
+                        onChange={(e) => setTrainingCourseUrl(e.target.value)}
+                        placeholder="https://lms.company.com/course/phishing-101"
+                      />
+                    </div>
+                    <div className="flex flex-col gap-2">
+                      <Label>Шаблон страницы предупреждения</Label>
+                      <Select value={warningTemplateId || 'default'} onValueChange={(v) => setWarningTemplateId(v === 'default' ? '' : (v ?? ''))}>
+                        <SelectTrigger>
+                          <SelectValue>
+                            {(v: string) =>
+                              v === 'default'
+                                ? 'По умолчанию'
+                                : warningTemplates?.find((t) => t.id === v)?.name ?? 'По умолчанию'
+                            }
+                          </SelectValue>
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="default">По умолчанию</SelectItem>
+                          {warningTemplates
+                            ?.filter((t) => !t.isArchived)
+                            .map((t) => (
+                              <SelectItem key={t.id} value={t.id}>{t.name}</SelectItem>
+                            ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <Switch checked={postCampaignNotify} onCheckedChange={setPostCampaignNotify} />
+                      <Label>Отправлять письмо после завершения кампании</Label>
+                    </div>
+                    {postCampaignNotify && (
+                      <div className="flex flex-col gap-2">
+                        <Label>Кому отправлять письмо</Label>
+                        <Select value={postCampaignAudience} onValueChange={(v) => setPostCampaignAudience(v ?? 'SUBMITTED')}>
+                          <SelectTrigger>
+                            <SelectValue>
+                              {(v: string) => (v === 'CLICKED' ? 'Введшие данные и перешедшие по ссылке' : 'Только введшие данные')}
+                            </SelectValue>
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="SUBMITTED">Только введшие данные</SelectItem>
+                            <SelectItem value="CLICKED">Введшие данные и перешедшие по ссылке</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </div>
+                    )}
                     <Button onClick={() => saveSettings.mutate()} disabled={saveSettings.isPending}>Сохранить</Button>
                   </div>
                 </DialogContent>
@@ -296,6 +396,44 @@ export default function CampaignDetailPage() {
           <Download className="size-4" /> Журнал событий (CSV)
         </Button>
       </div>
+
+      <CampaignAnalyticsSection campaignId={id ?? ''} analytics={analytics} loading={analyticsLoading} />
+
+      <Card>
+        <CardHeader className="flex flex-col gap-1 sm:flex-row sm:items-start sm:justify-between">
+          <div className="flex flex-col gap-1">
+            <CardTitle className="flex items-center gap-2 text-base">
+              <Send className="size-4" /> Пост-кампанийные уведомления
+            </CardTitle>
+            <CardDescription>
+              Письмо «вы попали на фишинг» со ссылкой на курс — сотрудникам, введшим данные.
+              {campaign
+                ? ` ${campaign.postCampaignNotify ? 'Включены' : 'Выключены'} · аудитория: ${
+                    campaign.postCampaignAudience === 'CLICKED' ? 'введшие данные и перешедшие по ссылке' : 'введшие данные'
+                  }.`
+                : ''}
+              {stats ? ` Отправлено: ${stats.notifiedTargets} из ${stats.submittedTargets}.` : ''}
+            </CardDescription>
+          </div>
+          {canManage && status === 'FINISHED' && (
+            <Button
+              variant="outline"
+              onClick={() => sendNotifications.mutate()}
+              disabled={sendNotifications.isPending}
+              title="Отправить письмо тем, кому оно ещё не отправлено"
+            >
+              <Send className="size-4" /> {sendNotifications.isPending ? 'Постановка…' : 'Отправить уведомления'}
+            </Button>
+          )}
+        </CardHeader>
+        {campaign?.notificationsSentAt && (
+          <CardContent>
+            <p className="text-xs text-muted-foreground">
+              Последний запуск рассылки: {new Date(campaign.notificationsSentAt).toLocaleString('ru-RU')}
+            </p>
+          </CardContent>
+        )}
+      </Card>
 
       {postActions.length > 0 && (
         <Card>
@@ -422,6 +560,68 @@ export default function CampaignDetailPage() {
 
       <Card>
         <CardHeader>
+          <CardTitle className="text-base">Участники и активность</CardTitle>
+          <CardDescription>Откройте ленту действий участника: время, гео, IP, введённые поля</CardDescription>
+        </CardHeader>
+        <CardContent>
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Сотрудник</TableHead>
+                <TableHead>Подразделение</TableHead>
+                <TableHead>Проверка пароля</TableHead>
+                <TableHead>Уведомление</TableHead>
+                <TableHead className="text-right">Активность</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {campaign?.targets?.map((t: any) => (
+                <TableRow key={t.id}>
+                  <TableCell>
+                    <div className="font-medium">
+                      {t.employee ? `${t.employee.firstName} ${t.employee.lastName}` : '—'}
+                    </div>
+                    <div className="text-xs text-muted-foreground">{t.employee?.email ?? '—'}</div>
+                  </TableCell>
+                  <TableCell className="text-sm">{t.employee?.department ?? 'Не определено'}</TableCell>
+                  <TableCell>
+                    <Badge
+                      variant={
+                        t.reviewStatus === 'ACTIVE'
+                          ? 'destructive'
+                          : t.reviewStatus === 'INACTIVE'
+                            ? 'secondary'
+                            : 'outline'
+                      }
+                    >
+                      {REVIEW_STATUS_LABEL[t.reviewStatus ?? 'UNREVIEWED'] ?? t.reviewStatus ?? 'Не проверен'}
+                    </Badge>
+                  </TableCell>
+                  <TableCell className="text-xs text-muted-foreground">
+                    {t.notifiedAt ? new Date(t.notifiedAt).toLocaleString('ru-RU') : '—'}
+                  </TableCell>
+                  <TableCell className="text-right">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      nativeButton={false}
+                      render={<Link to={`/campaigns/${id}/participants/${t.id}`} />}
+                    >
+                      Активность
+                    </Button>
+                  </TableCell>
+                </TableRow>
+              ))}
+              {campaign?.targets?.length === 0 && (
+                <TableRow><TableCell colSpan={5} className="text-center text-muted-foreground">Участников нет</TableCell></TableRow>
+              )}
+            </TableBody>
+          </Table>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
           <CardTitle className="text-base">Последние события</CardTitle>
         </CardHeader>
         <CardContent>
@@ -430,9 +630,11 @@ export default function CampaignDetailPage() {
               <TableRow>
                 <TableHead>Тип</TableHead>
                 <TableHead>Сотрудник</TableHead>
+                <TableHead>Гео</TableHead>
                 <TableHead>IP</TableHead>
                 <TableHead>Данные</TableHead>
                 <TableHead>Время</TableHead>
+                <TableHead />
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -443,17 +645,36 @@ export default function CampaignDetailPage() {
                     {e.isSuspiciousAutomated && <Badge variant="outline" className="ml-1">бот?</Badge>}
                   </TableCell>
                   <TableCell className="text-sm">{e.target?.employee?.email ?? '—'}</TableCell>
-                  <TableCell className="text-xs">{e.ipAddress ?? '—'}</TableCell>
+                  <TableCell className="text-xs text-muted-foreground">
+                    {e.geo?.internal
+                      ? 'Внутренняя сеть'
+                      : [e.geo?.city, e.geo?.country].filter(Boolean).join(', ') || '—'}
+                  </TableCell>
+                  <TableCell className="text-xs tabular-nums">{e.ipAddress ?? '—'}</TableCell>
                   <TableCell className="text-xs text-muted-foreground">
                     {e.credentials?.length > 0
                       ? `перехвачено полей: ${e.credentials.length} (${e.credentials.map((c: any) => c.fieldName).join(', ')})`
                       : ''}
                   </TableCell>
                   <TableCell className="text-xs text-muted-foreground">{new Date(e.createdAt).toLocaleString('ru-RU')}</TableCell>
+                  <TableCell className="text-right">
+                    {e.targetId && (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        nativeButton={false}
+                        render={<Link to={`/campaigns/${id}/participants/${e.targetId}`} />}
+                        title="Открыть ленту активности"
+                        aria-label="Открыть ленту активности"
+                      >
+                        <Activity className="size-4" />
+                      </Button>
+                    )}
+                  </TableCell>
                 </TableRow>
               ))}
               {events?.length === 0 && (
-                <TableRow><TableCell colSpan={5} className="text-center text-muted-foreground">Событий пока нет</TableCell></TableRow>
+                <TableRow><TableCell colSpan={7} className="text-center text-muted-foreground">Событий пока нет</TableCell></TableRow>
               )}
             </TableBody>
           </Table>
