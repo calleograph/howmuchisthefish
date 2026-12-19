@@ -17,7 +17,9 @@ export enum CustomFieldTypeDto {
 }
 
 export class CreateCustomFieldDto {
-  @ApiProperty({ description: 'Ключ в Employee.customFields, например "costCenter"' })
+  @ApiProperty({
+    description: 'Ключ в Employee.customFields, например "costCenter"',
+  })
   @IsString()
   @MaxLength(100)
   key!: string;
@@ -31,7 +33,10 @@ export class CreateCustomFieldDto {
   @IsEnum(CustomFieldTypeDto)
   type!: CustomFieldTypeDto;
 
-  @ApiPropertyOptional({ type: [String], description: 'Варианты значений — только для типа ENUM' })
+  @ApiPropertyOptional({
+    type: [String],
+    description: 'Варианты значений — только для типа ENUM',
+  })
   @ValidateIf((o) => o.type === CustomFieldTypeDto.ENUM)
   @IsArray()
   @ArrayNotEmpty()

@@ -1,0 +1,28 @@
+# Override для локальной проверки OIDC-входа через тестовый IdP (Dex).
+# Запуск: docker compose -f docker-compose.yml -f docker-compose.oidc.yml up -d
+# Тестовый пользователь: oidc.user@example.local / Password123!
+# ВАЖНО: для браузера на хосте добавьте "127.0.0.1 dex" в /etc/hosts —
+# issuer в dev-конфиге http://dex:5556/dex (backend резолвит dex по сети
+# compose, браузер — через hosts). В production используется реальный IdP с HTTPS.
+services:
+  dex:
+    image: ghcr.io/dexidp/dex:v2.41.1
+    command: ["dex", "serve", "/etc/dex/config.yaml"]
+    restart: unless-stopped
+    volumes:
+      - ./deployment/dex/config.yaml:/etc/dex/config.yaml:ro
+    ports:
+      - "127.0.0.1:5556:5556"
+
+  backend:
+    environment:
+      OIDC_ENABLED: "true"
+      OIDC_ISSUER_URL: http://dex:5556/dex
+      OIDC_CLIENT_ID: hmf
+      OIDC_CLIENT_SECRET: hmf-oidc-dev-secret
+      OIDC_REDIRECT_URI: http://localhost:8080/api/auth/oidc/callback
+      OIDC_ALLOW_INSECURE: "true"
+      OIDC_DEFAULT_ROLE: VIEWER
+    depends_on:
+      dex:
+        condition: service_started

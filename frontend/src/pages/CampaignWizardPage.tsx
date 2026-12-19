@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '@/lib/api'
 import { Button } from '@/components/ui/button'
@@ -7,6 +7,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Card, CardContent } from '@/components/ui/card'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { PageHeader } from '@/components/PageHeader'
 import {
   Select,
   SelectContent,
@@ -17,7 +18,16 @@ import {
 import { ArrowLeft, ArrowRight, Check } from 'lucide-react'
 import { toast } from 'sonner'
 
-type TargetMode = 'group' | 'segment' | 'random'
+type TargetMode = 'group' | 'segment' | 'random' | 'audience'
+const DAY_LABELS: { value: number; label: string }[] = [
+  { value: 1, label: 'Пн' },
+  { value: 2, label: 'Вт' },
+  { value: 3, label: 'Ср' },
+  { value: 4, label: 'Чт' },
+  { value: 5, label: 'Пт' },
+  { value: 6, label: 'Сб' },
+  { value: 7, label: 'Вс' },
+]
 const SEGMENT_CONDITION_LABEL: Record<string, string> = {
   EMAIL_OPENED: 'открыли письмо',
   LINK_CLICKED: 'перешли по ссылке',
@@ -63,8 +73,23 @@ export default function CampaignWizardPage() {
   const [segmentCondition, setSegmentCondition] = useState('LINK_CLICKED')
   const [randomCount, setRandomCount] = useState('10')
   const [randomGroupId, setRandomGroupId] = useState('')
+  const [trainingCourseId, setTrainingCourseId] = useState('')
   const [sendRateLimit, setSendRateLimit] = useState('10')
   const [scheduledAt, setScheduledAt] = useState('')
+  const [audienceMode, setAudienceMode] = useState<'selected' | 'all'>('selected')
+  const [audienceGroups, setAudienceGroups] = useState<string[]>([])
+  const [excludedGroups, setExcludedGroups] = useState<string[]>([])
+  const [audiencePreview, setAudiencePreview] = useState<{
+    counts: { base: number; included: number; excluded: number; blocked: number; final: number }
+    rows: { email: string; firstName: string; lastName: string }[]
+  } | null>(null)
+  const [windowEnabled, setWindowEnabled] = useState(false)
+  const [windowDays, setWindowDays] = useState<number[]>([1, 2, 3, 4, 5])
+  const [windowFrom, setWindowFrom] = useState('09:00')
+  const [windowTo, setWindowTo] = useState('18:00')
+  const [windowTz, setWindowTz] = useState(
+    Intl.DateTimeFormat().resolvedOptions().timeZone || 'Europe/Moscow',
+  )
 
   const { data: campaigns } = useQuery({
     queryKey: ['campaigns'],
@@ -91,6 +116,10 @@ export default function CampaignWizardPage() {
     queryKey: ['domains'],
     queryFn: () => api.get<{ id: string; hostname: string }[]>('/domains').then((r) => r.data),
   })
+  const { data: trainingCourses } = useQuery({
+    queryKey: ['training-courses'],
+    queryFn: () => api.get<NamedOption[]>('/training-courses').then((r) => r.data),
+  })
 
   const selectedPage = pages?.find((p) => p.id === pageId)
   const selectedPageDomain = selectedPage?.domainId
@@ -105,6 +134,8 @@ export default function CampaignWizardPage() {
         pageId,
         smtpConfigId,
         sendRateLimit: sendRateLimit ? Number(sendRateLimit) : undefined,
+        trainingCourseId: trainingCourseId || undefined,
+        postActions: trainingCourseId ? [{ trigger: 'submit', type: 'training' }] : undefined,
         groupIds: targetMode === 'group' && groupId ? [groupId] : undefined,
         segment:
           targetMode === 'segment' && segmentCampaignId
@@ -114,6 +145,17 @@ export default function CampaignWizardPage() {
           targetMode === 'random' && randomCount
             ? { count: Number(randomCount), groupId: randomGroupId || undefined }
             : undefined,
+        audience:
+          targetMode === 'audience'
+            ? {
+                mode: audienceMode,
+                includedGroupIds: audienceMode === 'selected' ? audienceGroups : [],
+                excludedGroupIds: excludedGroups,
+              }
+            : undefined,
+        sendWindow: windowEnabled
+          ? { days: windowDays, timeFrom: windowFrom, timeTo: windowTo, timezone: windowTz }
+          : undefined,
       })
       if (scheduledAt) {
         await api.post(`/campaigns/${res.data.id}/schedule`, {
@@ -130,12 +172,29 @@ export default function CampaignWizardPage() {
     onError: (err: any) => toast.error(err.response?.data?.message ?? 'Не удалось создать кампанию'),
   })
 
+  const previewMutation = useMutation({
+    mutationFn: () =>
+      api
+        .post('/campaigns/audience/preview', {
+          mode: audienceMode,
+          includedGroupIds: audienceMode === 'selected' ? audienceGroups : [],
+          excludedGroupIds: excludedGroups,
+        })
+        .then((r) => r.data),
+    onSuccess: (data) => setAudiencePreview(data),
+    onError: (err: any) => toast.error(err.response?.data?.message ?? 'Не удалось рассчитать аудиторию'),
+  })
+
+  const toggleId = (list: string[], id: string, set: (v: string[]) => void) =>
+    set(list.includes(id) ? list.filter((x) => x !== id) : [...list, id])
+
   const step = STEPS[stepIndex]
   const canLeaveBasics = !!name
   const canLeaveRecipients =
     (targetMode === 'group' && !!groupId) ||
     (targetMode === 'segment' && !!segmentCampaignId) ||
-    (targetMode === 'random' && !!randomCount)
+    (targetMode === 'random' && !!randomCount) ||
+    (targetMode === 'audience' && (audienceMode === 'all' || audienceGroups.length > 0))
   const canLeaveTemplate = !!templateId
   const canLeavePage = !!pageId
   const canLeaveSmtp = !!smtpConfigId
@@ -165,29 +224,36 @@ export default function CampaignWizardPage() {
   }
 
   return (
-    <div className="mx-auto flex max-w-[1100px] flex-col gap-6">
-      <div className="flex items-center gap-3">
-        <Button variant="ghost" size="icon" onClick={() => navigate('/campaigns')} aria-label="Назад к кампаниям">
-          <ArrowLeft className="size-4" />
-        </Button>
-        <div>
-          <h1 className="text-2xl font-semibold">Новая кампания</h1>
-          <p className="text-muted-foreground">
-            Шаг {stepIndex + 1} из {STEPS.length}: {step.label}
-          </p>
-        </div>
+    <div className="flex flex-col gap-6">
+      <div>
+        {/* Та же ось и тот же паттерн возврата, что в карточке сотрудника:
+            ссылка сверху, заголовок и остальное содержимое — от левого края
+            страницы. */}
+        <Link
+          to="/campaigns"
+          className="-mx-2 mb-1 inline-flex min-h-11 items-center gap-1 px-2 text-sm text-muted-foreground hover:underline"
+        >
+          <ArrowLeft className="size-3.5" />
+          К кампаниям
+        </Link>
+        <PageHeader
+          title="Новая кампания"
+          description={`Шаг ${stepIndex + 1} из ${STEPS.length}: ${step.label}`}
+        />
       </div>
 
       {/* Индикатор шагов — кликабельны только уже пройденные, чтобы нельзя
-          было перепрыгнуть вперёд мимо обязательных полей. */}
-      <div className="flex flex-wrap gap-2">
+          было перепрыгнуть вперёд мимо обязательных полей. Одна строка с
+          горизонтальной прокруткой на узких экранах вместо одинокой
+          7-й плашки на второй строке. */}
+      <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
         {STEPS.map((s, i) => (
           <button
             key={s.key}
             type="button"
             disabled={i > stepIndex}
             onClick={() => i <= stepIndex && setStepIndex(i)}
-            className={`flex min-h-[44px] items-center gap-2 rounded-full border px-3 py-2 text-sm font-medium transition-colors ${
+            className={`flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-2 text-[13px] font-medium whitespace-nowrap transition-colors ${
               i === stepIndex
                 ? 'border-primary bg-primary text-primary-foreground'
                 : i < stepIndex
@@ -195,14 +261,14 @@ export default function CampaignWizardPage() {
                   : 'border-border text-muted-foreground cursor-not-allowed opacity-50'
             }`}
           >
-            {i < stepIndex ? <Check className="size-3.5" /> : <span>{i + 1}</span>}
+            {i < stepIndex ? <Check className="size-3.5" /> : <span className="tabular-nums">{i + 1}</span>}
             {s.label}
           </button>
         ))}
       </div>
 
       <Card>
-        <CardContent className="flex flex-col gap-4 py-6">
+        <CardContent className="flex flex-col gap-4">
           {step.key === 'basics' && (
             <div className="flex flex-col gap-2">
               <Label htmlFor="wiz-name">Название кампании</Label>
@@ -221,11 +287,12 @@ export default function CampaignWizardPage() {
                 <TabsTrigger value="group">Группа</TabsTrigger>
                 <TabsTrigger value="segment">По результатам кампании</TabsTrigger>
                 <TabsTrigger value="random">Случайная выборка</TabsTrigger>
+                <TabsTrigger value="audience">Расширенная аудитория</TabsTrigger>
               </TabsList>
-              <TabsContent value="group" className="pt-3">
+              <TabsContent value="group">
                 <SelectField label="Группа получателей" value={groupId} onChange={setGroupId} options={groups} />
               </TabsContent>
-              <TabsContent value="segment" className="flex flex-col gap-4 pt-3">
+              <TabsContent value="segment" className="flex flex-col gap-4">
                 <p className="text-sm text-muted-foreground">
                   Таргетинг по результатам прошлой кампании — например, повторное обучение тех, кто кликнул по
                   ссылке в кампании X.
@@ -254,7 +321,7 @@ export default function CampaignWizardPage() {
                   </Select>
                 </div>
               </TabsContent>
-              <TabsContent value="random" className="flex flex-col gap-4 pt-3">
+              <TabsContent value="random" className="flex flex-col gap-4">
                 <p className="text-sm text-muted-foreground">
                   Безопасный пилотный запуск шаблона на небольшой случайной подвыборке перед рассылкой всей
                   компании.
@@ -276,6 +343,76 @@ export default function CampaignWizardPage() {
                   options={groups}
                 />
               </TabsContent>
+              <TabsContent value="audience" className="flex flex-col gap-4">
+                <p className="text-sm text-muted-foreground">
+                  Явные правила include/exclude: группы раскрываются с потомками, чёрный список и неактивные
+                  сотрудники исключаются автоматически. Получатели пересобираются на момент запуска.
+                </p>
+                <div className="flex flex-col gap-2">
+                  <Label>Режим</Label>
+                  <Select value={audienceMode} onValueChange={(v) => setAudienceMode((v as 'selected' | 'all') ?? 'selected')}>
+                    <SelectTrigger>
+                      <SelectValue>
+                        {(v: string) => (v === 'all' ? 'Все активные сотрудники' : 'Выбранные группы (include)')}
+                      </SelectValue>
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="selected">Выбранные группы (include)</SelectItem>
+                      <SelectItem value="all">Все активные сотрудники</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                {audienceMode === 'selected' && (
+                  <div className="flex flex-col gap-2">
+                    <Label>Включаемые группы</Label>
+                    <div className="grid max-h-[180px] grid-cols-1 gap-1 overflow-y-auto rounded-md border p-2 sm:grid-cols-2">
+                      {groups?.map((g) => (
+                        <label key={g.id} className="flex items-center gap-2 text-sm">
+                          <input
+                            type="checkbox"
+                            checked={audienceGroups.includes(g.id)}
+                            onChange={() => toggleId(audienceGroups, g.id, setAudienceGroups)}
+                          />
+                          {g.name}
+                        </label>
+                      ))}
+                      {groups?.length === 0 && <span className="text-sm text-muted-foreground">Групп нет</span>}
+                    </div>
+                  </div>
+                )}
+                <div className="flex flex-col gap-2">
+                  <Label>Исключаемые группы</Label>
+                  <div className="grid max-h-[160px] grid-cols-1 gap-1 overflow-y-auto rounded-md border p-2 sm:grid-cols-2">
+                    {groups?.map((g) => (
+                      <label key={g.id} className="flex items-center gap-2 text-sm">
+                        <input
+                          type="checkbox"
+                          checked={excludedGroups.includes(g.id)}
+                          onChange={() => toggleId(excludedGroups, g.id, setExcludedGroups)}
+                        />
+                        {g.name}
+                      </label>
+                    ))}
+                    {groups?.length === 0 && <span className="text-sm text-muted-foreground">Групп нет</span>}
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-3">
+                  <Button type="button" variant="outline" onClick={() => previewMutation.mutate()} disabled={previewMutation.isPending}>
+                    {previewMutation.isPending ? 'Расчёт…' : 'Предпросмотр аудитории'}
+                  </Button>
+                  {audiencePreview && (
+                    <span className="text-sm text-muted-foreground">
+                      Итого: <b>{audiencePreview.counts.final}</b> из {audiencePreview.counts.base} (исключено: {audiencePreview.counts.excluded}, чёрный список: {audiencePreview.counts.blocked})
+                    </span>
+                  )}
+                </div>
+                {audiencePreview && audiencePreview.rows.length > 0 && (
+                  <div className="rounded-md border p-2 text-xs text-muted-foreground">
+                    {audiencePreview.rows.slice(0, 8).map((r) => `${r.lastName} ${r.firstName} <${r.email}>`).join('; ')}
+                    {audiencePreview.rows.length > 8 ? ' …' : ''}
+                  </div>
+                )}
+              </TabsContent>
             </Tabs>
           )}
 
@@ -292,6 +429,18 @@ export default function CampaignWizardPage() {
                   {selectedPageDomain ? ` — на домене ${selectedPageDomain.hostname}` : ' — на общем адресе системы'}
                 </p>
               )}
+              <div className="border-t pt-3">
+                <SelectField
+                  label="Обучающая страница после отправки формы (необязательно)"
+                  value={trainingCourseId}
+                  onChange={setTrainingCourseId}
+                  options={trainingCourses}
+                />
+                <p className="mt-1 text-sm text-muted-foreground">
+                  Post-action «Обучение»: сотрудник увидит разбор инцидента. Другие post-actions (редирект, тег,
+                  чёрный список) можно добавить в карточке кампании.
+                </p>
+              </div>
             </div>
           )}
 
@@ -327,6 +476,49 @@ export default function CampaignWizardPage() {
               <p className="text-sm text-muted-foreground">
                 Оставьте пустым, чтобы сохранить кампанию как черновик и запустить её вручную позже.
               </p>
+              <div className="mt-3 flex flex-col gap-3 rounded-md border p-3">
+                <label className="flex items-center gap-2 text-sm font-medium">
+                  <input type="checkbox" checked={windowEnabled} onChange={(e) => setWindowEnabled(e.target.checked)} />
+                  Ограничить окно рассылки (дни недели и время)
+                </label>
+                {windowEnabled && (
+                  <>
+                    <div className="flex flex-wrap gap-3">
+                      {DAY_LABELS.map((d) => (
+                        <label key={d.value} className="flex items-center gap-1 text-sm">
+                          <input
+                            type="checkbox"
+                            checked={windowDays.includes(d.value)}
+                            onChange={() =>
+                              setWindowDays((prev) =>
+                                prev.includes(d.value) ? prev.filter((x) => x !== d.value) : [...prev, d.value].sort((a, b) => a - b),
+                              )
+                            }
+                          />
+                          {d.label}
+                        </label>
+                      ))}
+                    </div>
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                      <div className="flex flex-col gap-1">
+                        <Label htmlFor="win-from">С, местное время</Label>
+                        <Input id="win-from" type="time" value={windowFrom} onChange={(e) => setWindowFrom(e.target.value)} />
+                      </div>
+                      <div className="flex flex-col gap-1">
+                        <Label htmlFor="win-to">По, местное время</Label>
+                        <Input id="win-to" type="time" value={windowTo} onChange={(e) => setWindowTo(e.target.value)} />
+                      </div>
+                      <div className="flex flex-col gap-1">
+                        <Label htmlFor="win-tz">Часовой пояс (IANA)</Label>
+                        <Input id="win-tz" value={windowTz} onChange={(e) => setWindowTz(e.target.value)} />
+                      </div>
+                    </div>
+                    <p className="text-xs text-muted-foreground">
+                      Письма вне окна переносятся на ближайшее разрешённое время; скорость — не выше sendRateLimit и лимита SMTP-профиля.
+                    </p>
+                  </>
+                )}
+              </div>
             </div>
           )}
 
@@ -340,7 +532,11 @@ export default function CampaignWizardPage() {
                     ? `Группа: ${groups?.find((g) => g.id === groupId)?.name ?? '—'}`
                     : targetMode === 'segment'
                       ? `Сегмент кампании «${campaigns?.find((c) => c.id === segmentCampaignId)?.name ?? '—'}» — ${SEGMENT_CONDITION_LABEL[segmentCondition]}`
-                      : `Случайная выборка: ${randomCount} чел.${randomGroupId ? ` из группы ${groups?.find((g) => g.id === randomGroupId)?.name}` : ''}`
+                      : targetMode === 'audience'
+                        ? audienceMode === 'all'
+                          ? `Все активные сотрудники (исключено групп: ${excludedGroups.length})`
+                          : `Групп включено: ${audienceGroups.length}, исключено: ${excludedGroups.length}`
+                        : `Случайная выборка: ${randomCount} чел.${randomGroupId ? ` из группы ${groups?.find((g) => g.id === randomGroupId)?.name}` : ''}`
                 }
               />
               <SummaryRow label="Почтовый шаблон" value={templates?.find((t) => t.id === templateId)?.name ?? '—'} />
@@ -349,10 +545,19 @@ export default function CampaignWizardPage() {
                 value={`${selectedPage?.name ?? '—'} (/lp/${selectedPage?.slug ?? ''}${selectedPageDomain ? `, домен ${selectedPageDomain.hostname}` : ''})`}
               />
               <SummaryRow label="SMTP" value={smtps?.find((s) => s.id === smtpConfigId)?.name ?? '—'} />
+              <SummaryRow label="Обучение после формы" value={trainingCourses?.find((c) => c.id === trainingCourseId)?.name ?? '—'} />
               <SummaryRow label="Скорость отправки" value={`${sendRateLimit} писем/мин`} />
               <SummaryRow
                 label="Расписание"
                 value={scheduledAt ? new Date(scheduledAt).toLocaleString('ru-RU') : 'Черновик — запуск вручную'}
+              />
+              <SummaryRow
+                label="Окно рассылки"
+                value={
+                  windowEnabled
+                    ? `${windowDays.map((d) => DAY_LABELS.find((x) => x.value === d)?.label).join(', ')} ${windowFrom}–${windowTo} (${windowTz})`
+                    : 'Без ограничения'
+                }
               />
             </div>
           )}

@@ -1,11 +1,20 @@
-import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  Logger,
+  NotFoundException,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Prisma } from '@prisma/client';
 import { mkdir, writeFile } from 'fs/promises';
 import { join } from 'path';
 import { PrismaService } from '../../prisma/prisma.service';
-import { ReportDataService, REPORT_TYPES, type ReportType } from './report-data.service';
-import { serializeCsv, serializeXlsx } from './report-serializer';
+import {
+  ReportDataService,
+  REPORT_TYPES,
+  type ReportType,
+} from './report-data.service';
+import { serializeCsv, serializePdf, serializeXlsx } from './report-serializer';
 
 // Выше этого объёма строк отчёт уходит в фоновую генерацию (пока просто
 // синхронно, но с промежуточным статусом running, а не pending→done за
@@ -28,7 +37,10 @@ export class ReportJobsService {
   ) {}
 
   list() {
-    return this.prisma.reportJob.findMany({ orderBy: { createdAt: 'desc' }, take: 100 });
+    return this.prisma.reportJob.findMany({
+      orderBy: { createdAt: 'desc' },
+      take: 100,
+    });
   }
 
   async get(id: string) {
@@ -50,13 +62,19 @@ export class ReportJobsService {
 
   async create(
     type: string,
-    format: 'csv' | 'xlsx',
+    format: 'csv' | 'xlsx' | 'pdf',
     filters: Record<string, unknown>,
     requestedBy: string | null,
   ) {
     this.assertType(type);
     const job = await this.prisma.reportJob.create({
-      data: { type, format, filters: filters as Prisma.InputJsonValue, status: 'pending', requestedBy },
+      data: {
+        type,
+        format,
+        filters: filters as Prisma.InputJsonValue,
+        status: 'pending',
+        requestedBy,
+      },
     });
 
     // Fire-and-forget — отчёт отдаётся клиенту с id сразу, прогресс виден
@@ -67,46 +85,77 @@ export class ReportJobsService {
     return job;
   }
 
-  private async run(jobId: string, type: ReportType, format: 'csv' | 'xlsx', filters: Record<string, unknown>) {
-    await this.prisma.reportJob.update({ where: { id: jobId }, data: { status: 'running' } });
+  private async run(
+    jobId: string,
+    type: ReportType,
+    format: 'csv' | 'xlsx' | 'pdf',
+    filters: Record<string, unknown>,
+  ) {
+    await this.prisma.reportJob.update({
+      where: { id: jobId },
+      data: { status: 'running' },
+    });
     try {
       const table = await this.reportData.build(type, filters);
       if (table.rows.length > BACKGROUND_THRESHOLD_ROWS) {
-        this.logger.log(`Отчёт ${jobId} (${type}): ${table.rows.length} строк — фоновая генерация`);
+        this.logger.log(
+          `Отчёт ${jobId} (${type}): ${table.rows.length} строк — фоновая генерация`,
+        );
       }
 
       const fileName = `${jobId}.${format}`;
-      const storageRoot = this.config.get<string>('STORAGE_ROOT', '/data/storage');
+      const storageRoot = this.config.get<string>(
+        'STORAGE_ROOT',
+        '/data/storage',
+      );
       const dir = join(storageRoot, 'reports');
       await mkdir(dir, { recursive: true });
       const filePath = join(dir, fileName);
 
       if (format === 'csv') {
         await writeFile(filePath, serializeCsv(table), 'utf-8');
+      } else if (format === 'pdf') {
+        await writeFile(filePath, await serializePdf(table, `Отчёт: ${type}`));
       } else {
         await writeFile(filePath, await serializeXlsx(table));
       }
 
       await this.prisma.reportJob.update({
         where: { id: jobId },
-        data: { status: 'done', filePath: join('reports', fileName), finishedAt: new Date() },
+        data: {
+          status: 'done',
+          filePath: join('reports', fileName),
+          finishedAt: new Date(),
+        },
       });
     } catch (err: any) {
       await this.prisma.reportJob.update({
         where: { id: jobId },
-        data: { status: 'failed', errorMessage: err.message, finishedAt: new Date() },
+        data: {
+          status: 'failed',
+          errorMessage: err.message,
+          finishedAt: new Date(),
+        },
       });
       throw err;
     }
   }
 
-  async filePathFor(id: string): Promise<{ absolutePath: string; format: string }> {
+  async filePathFor(
+    id: string,
+  ): Promise<{ absolutePath: string; format: string }> {
     const job = await this.get(id);
     if (job.status !== 'done' || !job.filePath) {
       throw new BadRequestException('Отчёт ещё не готов');
     }
-    const storageRoot = this.config.get<string>('STORAGE_ROOT', '/data/storage');
-    return { absolutePath: join(storageRoot, job.filePath), format: job.format };
+    const storageRoot = this.config.get<string>(
+      'STORAGE_ROOT',
+      '/data/storage',
+    );
+    return {
+      absolutePath: join(storageRoot, job.filePath),
+      format: job.format,
+    };
   }
 
   private assertType(type: string): asserts type is ReportType {

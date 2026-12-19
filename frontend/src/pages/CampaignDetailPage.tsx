@@ -1,9 +1,20 @@
-import { useParams } from 'react-router-dom'
-import { useQuery } from '@tanstack/react-query'
-import { api, downloadFile } from '@/lib/api'
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import { useState } from 'react'
+import { Link, useParams } from 'react-router-dom'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { api, downloadFile, errorMessage } from '@/lib/api'
+import { useAuth } from '@/hooks/use-auth'
+import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
-import { Download } from 'lucide-react'
+import { Badge } from '@/components/ui/badge'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import { Switch } from '@/components/ui/switch'
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { PageHeader } from '@/components/PageHeader'
+import { Download, Play, Pause, Square, Archive, Trash2, Settings2, RotateCcw, Plus } from 'lucide-react'
+import { toast } from 'sonner'
 
 interface Stats {
   totalTargets: number
@@ -12,10 +23,56 @@ interface Stats {
   clicked: number
   submitted: number
   reportedPhishing: number
+  failedDispatches: number
+  pendingDispatches: number
+}
+
+const STATUS_LABEL: Record<string, string> = {
+  DRAFT: 'Черновик',
+  SCHEDULED: 'Запланирована',
+  RUNNING: 'Запущена',
+  PAUSED: 'На паузе',
+  FINISHED: 'Завершена',
+  FAILED: 'Ошибка',
+}
+
+const EVENT_LABEL: Record<string, string> = {
+  EMAIL_SENT: 'Отправлено',
+  EMAIL_OPENED: 'Открыто',
+  LINK_CLICKED: 'Переход по ссылке',
+  FORM_SUBMITTED: 'Отправка формы',
+  REPORTED_PHISHING: 'Сообщил о фишинге',
+  COURSE_VIEWED: 'Просмотр обучения',
+}
+
+const AUDIENCE_LABEL: Record<string, string> = {
+  COMPROMISED: 'Скомпрометированные (клик/форма)',
+  NON_OPENERS: 'Не открывшие письмо',
+  ALL: 'Все получившие письмо',
+}
+
+const POST_ACTION_LABEL: Record<string, string> = {
+  redirect: 'Редирект',
+  training: 'Обучение',
+  blocklist: 'В чёрный список',
+  tag: 'Тег сотруднику',
 }
 
 export default function CampaignDetailPage() {
   const { id } = useParams<{ id: string }>()
+  const { hasPermission } = useAuth()
+  const canManage = hasPermission('campaigns:manage')
+  const canRetry = hasPermission('delivery:manage')
+  const queryClient = useQueryClient()
+
+  const [settingsOpen, setSettingsOpen] = useState(false)
+  const [trainingCourseId, setTrainingCourseId] = useState('')
+  const [redirectUrl, setRedirectUrl] = useState('')
+  const [tag, setTag] = useState('')
+  const [blocklistOnSubmit, setBlocklistOnSubmit] = useState(false)
+  const [followUpAudience, setFollowUpAudience] = useState('COMPROMISED')
+  const [followUpDelay, setFollowUpDelay] = useState('24')
+  const [followUpAutoStart, setFollowUpAutoStart] = useState(false)
 
   const { data: campaign } = useQuery({
     queryKey: ['campaigns', id],
@@ -24,48 +81,384 @@ export default function CampaignDetailPage() {
   const { data: stats } = useQuery({
     queryKey: ['campaigns', id, 'stats'],
     queryFn: () => api.get<Stats>(`/campaigns/${id}/stats`).then((r) => r.data),
+    refetchInterval: () => (campaign?.status === 'RUNNING' ? 5000 : false),
+  })
+  const { data: dispatches } = useQuery({
+    queryKey: ['campaigns', id, 'dispatches'],
+    queryFn: () => api.get(`/campaigns/${id}/dispatches`, { params: { pageSize: 100 } }).then((r) => r.data),
+  })
+  const { data: events } = useQuery({
+    queryKey: ['campaigns', id, 'events'],
+    queryFn: () => api.get(`/campaigns/${id}/events`).then((r) => r.data),
+  })
+  const { data: courses } = useQuery({
+    queryKey: ['training-courses'],
+    queryFn: () => api.get<{ id: string; name: string; type: string }[]>('/training-courses').then((r) => r.data),
   })
 
+  const invalidate = () => {
+    queryClient.invalidateQueries({ queryKey: ['campaigns'] })
+    queryClient.invalidateQueries({ queryKey: ['campaigns', id] })
+  }
+
+  const action = useMutation({
+    mutationFn: (act: string) => api.post(`/campaigns/${id}/${act}`).then((r) => r.data),
+    onSuccess: (_data, act) => {
+      invalidate()
+      toast.success(`Действие выполнено: ${act}`)
+    },
+    onError: (err) => toast.error(errorMessage(err, 'Не удалось выполнить действие')),
+  })
+
+  const removeCampaign = useMutation({
+    mutationFn: () => api.delete(`/campaigns/${id}`),
+    onSuccess: () => {
+      toast.success('Кампания удалена')
+      window.location.href = '/campaigns'
+    },
+    onError: (err) => toast.error(errorMessage(err)),
+  })
+
+  const saveSettings = useMutation({
+    mutationFn: () => {
+      const actions: Record<string, unknown>[] = []
+      if (redirectUrl.trim()) actions.push({ trigger: 'click', type: 'redirect', url: redirectUrl.trim() })
+      if (trainingCourseId) actions.push({ trigger: 'submit', type: 'training', courseId: trainingCourseId })
+      if (tag.trim()) actions.push({ trigger: 'click', type: 'tag', tag: tag.trim() })
+      if (blocklistOnSubmit) actions.push({ trigger: 'submit', type: 'blocklist' })
+      return api.patch(`/campaigns/${id}`, {
+        trainingCourseId: trainingCourseId || null,
+        postActions: actions,
+      })
+    },
+    onSuccess: () => {
+      setSettingsOpen(false)
+      invalidate()
+      toast.success('Post-actions сохранены')
+    },
+    onError: (err) => toast.error(errorMessage(err, 'Не удалось сохранить (только для черновика)')),
+  })
+
+  const createFollowUp = useMutation({
+    mutationFn: () =>
+      api.post(`/campaigns/${id}/follow-up`, {
+        audience: followUpAudience,
+        delayHours: Number(followUpDelay) || 0,
+        autoStart: followUpAutoStart,
+      }),
+    onSuccess: () => {
+      invalidate()
+      toast.success('Правило follow-up создано')
+    },
+    onError: (err) => toast.error(errorMessage(err)),
+  })
+
+  const cancelFollowUp = useMutation({
+    mutationFn: (ruleId: string) => api.delete(`/campaigns/follow-ups/${ruleId}`),
+    onSuccess: () => {
+      invalidate()
+      toast.success('Правило отменено')
+    },
+    onError: (err) => toast.error(errorMessage(err)),
+  })
+
+  const retryDispatch = useMutation({
+    mutationFn: (dispatchId: string) => api.post(`/campaigns/${id}/dispatches/${dispatchId}/retry`),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['campaigns', id, 'dispatches'] })
+      invalidate()
+      toast.success('Повтор поставлен в очередь')
+    },
+    onError: (err) => toast.error(errorMessage(err, 'Не удалось повторить')),
+  })
+
+  function openSettings() {
+    const actions: Record<string, any>[] = Array.isArray(campaign?.postActions) ? campaign.postActions : []
+    setTrainingCourseId(campaign?.trainingCourseId ?? '')
+    setRedirectUrl(actions.find((a) => a.type === 'redirect')?.url ?? '')
+    setTag(actions.find((a) => a.type === 'tag')?.tag ?? '')
+    setBlocklistOnSubmit(actions.some((a) => a.type === 'blocklist'))
+    setSettingsOpen(true)
+  }
+
   const total = stats?.totalTargets ?? 0
+  const status = campaign?.status as string | undefined
+  const postActions: Record<string, any>[] = Array.isArray(campaign?.postActions) ? campaign.postActions : []
 
   return (
     <div className="flex flex-col gap-6">
-      <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-        <h1 className="text-2xl font-semibold">{campaign?.name ?? 'Кампания'}</h1>
-        <div className="flex gap-2">
-          {/* Были <a href="/api/..."> — обычная ссылка не несёт
-              Authorization-заголовок (JWT только в localStorage), запрос
-              падал 401 раньше, чем браузер видел файл. Найдено при работе
-              над экспортом сотрудников (тот же паттерн). */}
-          <Button
-            variant="outline"
-            onClick={() => downloadFile(`/reports/campaigns/${id}/export-users.csv`, `campaign-${id}-users.csv`)}
-          >
-            <Download className="size-4" />
-            Сводка по сотрудникам
-          </Button>
-          <Button
-            variant="outline"
-            onClick={() => downloadFile(`/reports/campaigns/${id}/export.csv`, `campaign-${id}-events.csv`)}
-          >
-            <Download className="size-4" />
-            Журнал событий
-          </Button>
-        </div>
-      </div>
+      <PageHeader
+        title={
+          <span className="flex flex-wrap items-center gap-2">
+            {campaign?.name ?? 'Кампания'}
+            {status && <Badge variant={status === 'RUNNING' ? 'default' : 'secondary'}>{STATUS_LABEL[status] ?? status}</Badge>}
+            {campaign?.archivedAt && <Badge variant="outline">Архив</Badge>}
+          </span>
+        }
+        description={
+          campaign
+            ? `Получателей: ${campaign.targets?.length ?? 0} · Шаблон: ${campaign.template?.name} · Страница: ${campaign.page?.name}`
+            : undefined
+        }
+        actions={
+          <>
+            {canManage && status === 'DRAFT' && (
+              <Button onClick={() => action.mutate('start')} disabled={action.isPending}>
+                <Play className="size-4" /> Запустить
+              </Button>
+            )}
+            {canManage && status === 'RUNNING' && (
+              <Button variant="outline" onClick={() => action.mutate('pause')} disabled={action.isPending}>
+                <Pause className="size-4" /> Пауза
+              </Button>
+            )}
+            {canManage && status === 'PAUSED' && (
+              <Button onClick={() => action.mutate('resume')} disabled={action.isPending}>
+                <Play className="size-4" /> Возобновить
+              </Button>
+            )}
+            {canManage && (status === 'RUNNING' || status === 'PAUSED') && (
+              <Button variant="outline" onClick={() => action.mutate('finish')} disabled={action.isPending}>
+                <Square className="size-4" /> Завершить
+              </Button>
+            )}
+            {canManage && status === 'FINISHED' && !campaign?.archivedAt && (
+              <Button variant="outline" onClick={() => action.mutate('archive')} disabled={action.isPending}>
+                <Archive className="size-4" /> В архив
+              </Button>
+            )}
+            {canManage && status === 'DRAFT' && (
+              <Dialog open={settingsOpen} onOpenChange={(o) => (o ? openSettings() : setSettingsOpen(false))}>
+                <DialogTrigger render={<Button variant="outline"><Settings2 className="size-4" />Post-actions</Button>} />
+                <DialogContent className="sm:max-w-[480px]">
+                  <DialogHeader><DialogTitle>Post-actions кампании</DialogTitle></DialogHeader>
+                  <div className="flex flex-col gap-3">
+                    <div className="flex flex-col gap-2">
+                      <Label>Обучающая страница (после отправки формы)</Label>
+                      <Select value={trainingCourseId || 'none'} onValueChange={(v) => setTrainingCourseId(v === 'none' ? '' : (v ?? ''))}>
+                        <SelectTrigger>
+                          <SelectValue>
+                            {(v: string) => (v === 'none' ? 'Не назначать' : courses?.find((c) => c.id === v)?.name ?? 'Не назначать')}
+                          </SelectValue>
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="none">Не назначать</SelectItem>
+                          {courses?.map((c) => <SelectItem key={c.id} value={c.id}>{c.name}</SelectItem>)}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <div className="flex flex-col gap-2">
+                      <Label htmlFor="pa-redirect">Редирект после клика (URL, https://…)</Label>
+                      <Input id="pa-redirect" value={redirectUrl} onChange={(e) => setRedirectUrl(e.target.value)} placeholder="https://portal.example.org" />
+                    </div>
+                    <div className="flex flex-col gap-2">
+                      <Label htmlFor="pa-tag">Тег сотруднику после клика</Label>
+                      <Input id="pa-tag" value={tag} onChange={(e) => setTag(e.target.value)} placeholder="clicked" />
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <Switch checked={blocklistOnSubmit} onCheckedChange={setBlocklistOnSubmit} />
+                      <Label>Добавлять в чёрный список после отправки формы</Label>
+                    </div>
+                    <Button onClick={() => saveSettings.mutate()} disabled={saveSettings.isPending}>Сохранить</Button>
+                  </div>
+                </DialogContent>
+              </Dialog>
+            )}
+            {canManage && ['DRAFT', 'SCHEDULED', 'FAILED', 'FINISHED'].includes(status ?? '') && (
+              <Button
+                variant="ghost"
+                aria-label="Удалить кампанию"
+                onClick={() => {
+                  if (confirm('Удалить кампанию (мягко)?')) removeCampaign.mutate()
+                }}
+              >
+                <Trash2 className="size-4 text-destructive" />
+              </Button>
+            )}
+          </>
+        }
+      />
 
-      {/* grid-cols-3 вместо -5: 6 карточек делятся без остатка (2 ровных
-          ряда), на -5 шестая карточка вставала одна в новой строке. */}
       <div className="grid grid-cols-2 gap-4 sm:grid-cols-3">
         <RingMetric label="Получателей" value={stats?.totalTargets} plain />
         <RingMetric label="Отправлено" value={stats?.sent} total={total} />
         <RingMetric label="Открыто" value={stats?.opened} total={total} />
         <RingMetric label="Переходов" value={stats?.clicked} total={total} />
         <RingMetric label="Отправлено форм" value={stats?.submitted} total={total} tone="warning" />
-        {/* Положительная метрика — чем выше, тем лучше, отдельный акцент
-            зелёным кольцом среди остальных "негативных" показателей. */}
         <RingMetric label="Сообщили о фишинге" value={stats?.reportedPhishing} total={total} tone="success" />
       </div>
+
+      <div className="flex flex-wrap gap-2">
+        <Button variant="outline" onClick={() => downloadFile(`/reports/campaigns/${id}/export-users.csv`, `campaign-${id}-users.csv`)}>
+          <Download className="size-4" /> Сводка по сотрудникам (CSV)
+        </Button>
+        <Button variant="outline" onClick={() => downloadFile(`/reports/campaigns/${id}/export.csv`, `campaign-${id}-events.csv`)}>
+          <Download className="size-4" /> Журнал событий (CSV)
+        </Button>
+      </div>
+
+      {postActions.length > 0 && (
+        <Card>
+          <CardHeader className="pb-2"><CardTitle className="text-base">Post-actions</CardTitle></CardHeader>
+          <CardContent className="flex flex-wrap gap-2">
+            {postActions.map((a, i) => (
+              <Badge key={i} variant="secondary">
+                {POST_ACTION_LABEL[a.type] ?? a.type}
+                {a.type === 'redirect' ? `: ${a.url}` : ''}
+                {a.type === 'tag' ? `: ${a.tag}` : ''}
+                {a.trigger ? ` (${a.trigger === 'click' ? 'клик' : a.trigger === 'submit' ? 'форма' : 'любое'})` : ''}
+              </Badge>
+            ))}
+          </CardContent>
+        </Card>
+      )}
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base">Доставка писем</CardTitle>
+          <CardDescription>
+            Durable-статусы: ошибки и неопределённые отправки можно повторить для запущенной кампании
+            {stats && (stats.failedDispatches > 0 || stats.pendingDispatches > 0)
+              ? ` · в очереди: ${stats.pendingDispatches}, с ошибкой: ${stats.failedDispatches}`
+              : ''}
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Получатель</TableHead>
+                <TableHead>Статус</TableHead>
+                <TableHead>Попыток</TableHead>
+                <TableHead>Ошибка</TableHead>
+                <TableHead>Отправлено</TableHead>
+                <TableHead />
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {dispatches?.rows?.slice(0, 100).map((d: any) => (
+                <TableRow key={d.id}>
+                  <TableCell className="text-sm">{d.target?.employee?.email ?? '—'}</TableCell>
+                  <TableCell><Badge variant={d.state === 'SENT' ? 'secondary' : d.state === 'FAILED' || d.state === 'UNCERTAIN' ? 'destructive' : 'outline'}>{d.state}</Badge></TableCell>
+                  <TableCell>{d.attemptCount}</TableCell>
+                  <TableCell className="max-w-[260px] truncate text-xs text-muted-foreground">{d.lastError ?? '—'}</TableCell>
+                  <TableCell className="text-xs text-muted-foreground">{d.sentAt ? new Date(d.sentAt).toLocaleString('ru-RU') : '—'}</TableCell>
+                  <TableCell className="text-right">
+                    {canRetry && status === 'RUNNING' && ['FAILED', 'UNCERTAIN'].includes(d.state) && (
+                      <Button variant="outline" size="sm" onClick={() => retryDispatch.mutate(d.id)} disabled={retryDispatch.isPending}>
+                        <RotateCcw className="size-3.5" /> Повторить
+                      </Button>
+                    )}
+                  </TableCell>
+                </TableRow>
+              ))}
+              {dispatches?.rows?.length === 0 && (
+                <TableRow><TableCell colSpan={6} className="text-center text-muted-foreground">Кампания ещё не запускалась</TableCell></TableRow>
+              )}
+            </TableBody>
+          </Table>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base">Follow-up цепочки</CardTitle>
+          <CardDescription>Автоматическая дочерняя кампания по результатам этой кампании</CardDescription>
+        </CardHeader>
+        <CardContent className="flex flex-col gap-4">
+          {canManage && (
+            <div className="flex flex-col gap-3 rounded-md border p-3">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <div className="flex flex-col gap-1">
+                  <Label>Аудитория</Label>
+                  <Select value={followUpAudience} onValueChange={(v) => v && setFollowUpAudience(v)}>
+                    <SelectTrigger>
+                      <SelectValue>{(v: string) => AUDIENCE_LABEL[v] ?? v}</SelectValue>
+                    </SelectTrigger>
+                    <SelectContent>
+                      {Object.entries(AUDIENCE_LABEL).map(([k, v]) => <SelectItem key={k} value={k}>{v}</SelectItem>)}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="flex flex-col gap-1">
+                  <Label htmlFor="fu-delay">Задержка, часов</Label>
+                  <Input id="fu-delay" type="number" min={0} max={720} value={followUpDelay} onChange={(e) => setFollowUpDelay(e.target.value)} />
+                </div>
+                <div className="flex items-end gap-2 pb-1">
+                  <Switch checked={followUpAutoStart} onCheckedChange={setFollowUpAutoStart} />
+                  <Label>Запустить автоматически</Label>
+                </div>
+              </div>
+              <div>
+                <Button size="sm" onClick={() => createFollowUp.mutate()} disabled={createFollowUp.isPending}>
+                  <Plus className="size-4" /> Добавить правило
+                </Button>
+              </div>
+            </div>
+          )}
+          <div className="flex flex-col gap-2">
+            {campaign?.followUps?.map((r: any) => (
+              <div key={r.id} className="flex flex-wrap items-center justify-between gap-2 rounded-md border p-3 text-sm">
+                <div>
+                  <span className="font-medium">{AUDIENCE_LABEL[r.audience] ?? r.audience}</span>
+                  <span className="text-muted-foreground"> · через {r.delayHours} ч · {r.autoStart ? 'автозапуск' : 'без автозапуска'} · </span>
+                  <Badge variant="outline">{r.status}</Badge>
+                  {r.lastError && <div className="text-xs text-destructive">{r.lastError}</div>}
+                  {r.createdCampaignId && (
+                    <Link to={`/campaigns/${r.createdCampaignId}`} className="ml-2 text-primary hover:underline">
+                      Дочерняя кампания →
+                    </Link>
+                  )}
+                </div>
+                {canManage && r.status === 'PENDING' && (
+                  <Button variant="ghost" size="sm" onClick={() => cancelFollowUp.mutate(r.id)}>Отменить</Button>
+                )}
+              </div>
+            ))}
+            {campaign?.followUps?.length === 0 && <p className="text-sm text-muted-foreground">Правил follow-up нет.</p>}
+          </div>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base">Последние события</CardTitle>
+        </CardHeader>
+        <CardContent>
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Тип</TableHead>
+                <TableHead>Сотрудник</TableHead>
+                <TableHead>IP</TableHead>
+                <TableHead>Данные</TableHead>
+                <TableHead>Время</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {events?.slice(0, 50).map((e: any) => (
+                <TableRow key={e.id}>
+                  <TableCell>
+                    {EVENT_LABEL[e.type] ?? e.type}
+                    {e.isSuspiciousAutomated && <Badge variant="outline" className="ml-1">бот?</Badge>}
+                  </TableCell>
+                  <TableCell className="text-sm">{e.target?.employee?.email ?? '—'}</TableCell>
+                  <TableCell className="text-xs">{e.ipAddress ?? '—'}</TableCell>
+                  <TableCell className="text-xs text-muted-foreground">
+                    {e.credentials?.length > 0
+                      ? `перехвачено полей: ${e.credentials.length} (${e.credentials.map((c: any) => c.fieldName).join(', ')})`
+                      : ''}
+                  </TableCell>
+                  <TableCell className="text-xs text-muted-foreground">{new Date(e.createdAt).toLocaleString('ru-RU')}</TableCell>
+                </TableRow>
+              ))}
+              {events?.length === 0 && (
+                <TableRow><TableCell colSpan={5} className="text-center text-muted-foreground">Событий пока нет</TableCell></TableRow>
+              )}
+            </TableBody>
+          </Table>
+        </CardContent>
+      </Card>
     </div>
   )
 }
@@ -90,10 +483,6 @@ function RingMetric({
   plain?: boolean
 }) {
   const v = value ?? 0
-  // Клики/отправки форм могут превышать totalTargets (один человек может
-  // открыть письмо или отправить форму несколько раз) — pct здесь означает
-  // "долю получателей, совершивших действие", не "долю событий", поэтому
-  // ограничиваем 100%, иначе кольцо получает отрицательный strokeDashoffset.
   const pct = total && total > 0 ? Math.min(100, Math.round((v / total) * 100)) : 0
   const radius = 28
   const circumference = 2 * Math.PI * radius
@@ -106,36 +495,34 @@ function RingMetric({
       </CardHeader>
       <CardContent className="flex items-center gap-4">
         {plain ? (
-          <div className="text-3xl font-semibold">{v}</div>
+          <div className="size-16 shrink-0" aria-hidden="true" />
         ) : (
-          <>
-            <svg width="64" height="64" viewBox="0 0 64 64" className="shrink-0 -rotate-90">
-              <circle cx="32" cy="32" r={radius} fill="none" strokeWidth="6" className="stroke-muted" />
-              <circle
-                cx="32"
-                cy="32"
-                r={radius}
-                fill="none"
-                strokeWidth="6"
-                strokeLinecap="round"
-                stroke={TONE_STROKE[tone]}
-                strokeDasharray={circumference}
-                strokeDashoffset={offset}
-              />
-              <text
-                x="32"
-                y="32"
-                textAnchor="middle"
-                dominantBaseline="central"
-                className="rotate-90 fill-foreground text-[13px] font-semibold"
-                style={{ transformOrigin: '32px 32px' }}
-              >
-                {pct}%
-              </text>
-            </svg>
-            <div className="text-2xl font-semibold">{v}</div>
-          </>
+          <svg width="64" height="64" viewBox="0 0 64 64" className="shrink-0 -rotate-90">
+            <circle cx="32" cy="32" r={radius} fill="none" strokeWidth="6" className="stroke-muted" />
+            <circle
+              cx="32"
+              cy="32"
+              r={radius}
+              fill="none"
+              strokeWidth="6"
+              strokeLinecap="round"
+              stroke={TONE_STROKE[tone]}
+              strokeDasharray={circumference}
+              strokeDashoffset={offset}
+            />
+            <text
+              x="32"
+              y="32"
+              textAnchor="middle"
+              dominantBaseline="central"
+              className="rotate-90 fill-foreground text-[13px] font-semibold"
+              style={{ transformOrigin: '32px 32px' }}
+            >
+              {pct}%
+            </text>
+          </svg>
         )}
+        <div className="text-2xl font-semibold tabular-nums">{v}</div>
       </CardContent>
     </Card>
   )

@@ -13,7 +13,9 @@ export class CreateGroupDto {
   @MaxLength(1000)
   description?: string;
 
-  @ApiPropertyOptional({ description: 'Родительская группа — для оргструктуры департамент → отдел' })
+  @ApiPropertyOptional({
+    description: 'Родительская группа — для оргструктуры департамент → отдел',
+  })
   @IsOptional()
   @IsUUID()
   parentGroupId?: string;

@@ -1,7 +1,13 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import * as nodemailer from 'nodemailer';
 import { PrismaService } from '../../prisma/prisma.service';
 import { CryptoService } from '../crypto/crypto.service';
+import { AuthService } from '../auth/auth.service';
 import {
   CreateSmtpConfigDto,
   UpdateSmtpConfigDto,
@@ -13,11 +19,17 @@ function omitPassword<T extends { passwordEnc: string | null }>(config: T) {
   return { ...rest, hasPassword: !!passwordEnc };
 }
 
+/** TLS обязателен; отключение допустимо только для локального Mailpit при SMTP_ALLOW_INSECURE=true (dev). */
+export function insecureSmtpAllowed(): boolean {
+  return process.env.SMTP_ALLOW_INSECURE === 'true';
+}
+
 @Injectable()
 export class SmtpConfigService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly crypto: CryptoService,
+    private readonly auth: AuthService,
   ) {}
 
   async list() {
@@ -27,12 +39,6 @@ export class SmtpConfigService {
     return configs.map(omitPassword);
   }
 
-  /**
-   * ID всех SMTP-подключений, кроме указанного — используется
-   * mailer-queue.service.ts для failover: если отправка через SMTP кампании
-   * не удалась после всех retry, пробуем остальные подключения по порядку
-   * (docs/FUNCTIONAL_GAP_MATRIX.md §9, "multi-SMTP failover").
-   */
   async listIdsExcept(excludeId: string): Promise<string[]> {
     const configs = await this.prisma.smtpConfig.findMany({
       where: { id: { not: excludeId } },
@@ -52,24 +58,62 @@ export class SmtpConfigService {
     return omitPassword(await this.get(id));
   }
 
-  async create(dto: CreateSmtpConfigDto) {
+  private assertTlsPolicy(secure: boolean | undefined) {
+    if (secure === false && !insecureSmtpAllowed()) {
+      throw new BadRequestException(
+        'TLS обязателен для SMTP. Отправка без TLS разрешена только в dev (SMTP_ALLOW_INSECURE=true).',
+      );
+    }
+  }
+
+  async create(dto: CreateSmtpConfigDto, actorId?: string, ip?: string) {
+    const secure = dto.secure ?? true;
+    this.assertTlsPolicy(secure);
+    if (dto.isDefault) {
+      await this.prisma.smtpConfig.updateMany({
+        where: { isDefault: true },
+        data: { isDefault: false },
+      });
+    }
     const created = await this.prisma.smtpConfig.create({
       data: {
         name: dto.name,
         host: dto.host,
         port: dto.port,
-        secure: dto.secure ?? true,
+        secure,
         username: dto.username,
         passwordEnc: dto.password ? this.crypto.encrypt(dto.password) : null,
         fromAddress: dto.fromAddress,
+        maxPerMinute: dto.maxPerMinute ?? null,
         isDefault: dto.isDefault ?? false,
       },
     });
+    if (actorId)
+      await this.auth.audit(
+        actorId,
+        'smtp.created',
+        'SmtpConfig',
+        created.id,
+        { host: dto.host, port: dto.port },
+        ip,
+      );
     return omitPassword(created);
   }
 
-  async update(id: string, dto: UpdateSmtpConfigDto) {
+  async update(
+    id: string,
+    dto: UpdateSmtpConfigDto,
+    actorId?: string,
+    ip?: string,
+  ) {
     await this.get(id);
+    this.assertTlsPolicy(dto.secure);
+    if (dto.isDefault) {
+      await this.prisma.smtpConfig.updateMany({
+        where: { isDefault: true, id: { not: id } },
+        data: { isDefault: false },
+      });
+    }
     const updated = await this.prisma.smtpConfig.update({
       where: { id },
       data: {
@@ -79,28 +123,54 @@ export class SmtpConfigService {
         secure: dto.secure,
         username: dto.username,
         fromAddress: dto.fromAddress,
+        maxPerMinute: dto.maxPerMinute,
         isDefault: dto.isDefault,
-        // Пароль меняется только если явно передан — пустое значение не стирает сохранённый.
         ...(dto.password
           ? { passwordEnc: this.crypto.encrypt(dto.password) }
           : {}),
       },
     });
+    if (actorId)
+      await this.auth.audit(
+        actorId,
+        'smtp.updated',
+        'SmtpConfig',
+        id,
+        { ...dto, password: undefined },
+        ip,
+      );
     return omitPassword(updated);
   }
 
-  async remove(id: string) {
-    await this.get(id);
+  async remove(id: string, actorId?: string, ip?: string) {
+    const config = await this.get(id);
+    const used = await this.prisma.campaign.count({
+      where: { smtpConfigId: id },
+    });
+    if (used > 0)
+      throw new ConflictException('SMTP-подключение используется кампаниями');
     await this.prisma.smtpConfig.delete({ where: { id } });
+    if (actorId)
+      await this.auth.audit(
+        actorId,
+        'smtp.deleted',
+        'SmtpConfig',
+        id,
+        { name: config.name },
+        ip,
+      );
   }
 
   private async buildTransport(id: string) {
     const config = await this.get(id);
+    const implicitTls = config.port === 465 && config.secure;
+    const startTls = config.secure && !implicitTls;
     return nodemailer.createTransport({
       host: config.host,
       port: config.port,
-      secure: config.port === 465, // неявный TLS только на 465; остальное — STARTTLS через requireTLS
-      requireTLS: config.secure && config.port !== 465,
+      secure: implicitTls,
+      requireTLS: startTls,
+      ignoreTLS: !config.secure,
       auth: config.username
         ? {
             user: config.username,
@@ -109,12 +179,14 @@ export class SmtpConfigService {
               : '',
           }
         : undefined,
-      // Отказ от самоподписанных сертификатов по умолчанию — ослаблять явно, не молча.
       tls: { rejectUnauthorized: true },
+      connectionTimeout: 15_000,
+      greetingTimeout: 10_000,
+      socketTimeout: 30_000,
     });
   }
 
-  async test(id: string, toAddress: string) {
+  async test(id: string, toAddress: string, actorId?: string, ip?: string) {
     const config = await this.get(id);
     const transport = await this.buildTransport(id);
     try {
@@ -129,18 +201,39 @@ export class SmtpConfigService {
         where: { id },
         data: { lastTestAt: new Date(), lastTestOk: true },
       });
+      if (actorId)
+        await this.auth.audit(
+          actorId,
+          'smtp.tested',
+          'SmtpConfig',
+          id,
+          { ok: true },
+          ip,
+        );
       return { ok: true };
     } catch (err: any) {
       await this.prisma.smtpConfig.update({
         where: { id },
         data: { lastTestAt: new Date(), lastTestOk: false },
       });
+      if (actorId)
+        await this.auth.audit(
+          actorId,
+          'smtp.tested',
+          'SmtpConfig',
+          id,
+          { ok: false },
+          ip,
+        );
       return { ok: false, error: err.message };
     }
   }
 
-  /** Используется mailer-модулем для реальной отправки кампаний. */
   async getTransportForCampaign(smtpConfigId: string) {
+    const config = await this.get(smtpConfigId);
+    if (!config.secure && !insecureSmtpAllowed()) {
+      throw new BadRequestException('SMTP-профиль без TLS запрещён к отправке');
+    }
     return this.buildTransport(smtpConfigId);
   }
 }

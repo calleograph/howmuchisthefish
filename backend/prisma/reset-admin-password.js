@@ -1,45 +1,54 @@
 /**
- * Сбрасывает пароль существующего пользователя (обычно администратора,
- * если пароль утерян и восстановить его иначе нельзя — почты в системе
- * нет, UI недоступен). Запуск:
+ * Сброс пароля существующего пользователя (аварийный доступ через CLI).
+ * Запуск:
  *   docker compose exec -e RESET_EMAIL=admin@example.local \
  *     -e RESET_PASSWORD='НовыйПароль123!' backend npm run reset-admin-password
  *
- * В отличие от seed.js (создаёт администратора, только если его ещё нет),
- * этот скрипт требует, чтобы пользователь уже существовал, и падает с
- * понятной ошибкой, если это не так — иначе было бы слишком легко случайно
- * завести второго пользователя с тем же email под видом "сброса".
- *
- * Обычный JS, не TypeScript — тот же повод, что и у seed.js: production-образ
- * ставится через `npm ci --omit=dev`, без ts-node.
+ * Пароль не принимается аргументом командной строки (виден в ps/history) —
+ * только через переменную окружения или stdin (RESET_PASSWORD_STDIN=1).
+ * Все сессии пользователя отзываются.
  */
 const { PrismaClient } = require('@prisma/client');
 const bcrypt = require('bcrypt');
 
 const prisma = new PrismaClient();
 
+async function readPasswordFromStdin() {
+  const chunks = [];
+  for await (const chunk of process.stdin) chunks.push(chunk);
+  return Buffer.concat(chunks).toString('utf8').trim();
+}
+
 async function main() {
-  const email = process.env.RESET_EMAIL;
-  const password = process.env.RESET_PASSWORD;
-
+  const email = (process.env.RESET_EMAIL || '').trim().toLowerCase();
+  let password = process.env.RESET_PASSWORD;
+  if (!password && process.env.RESET_PASSWORD_STDIN === '1') {
+    password = await readPasswordFromStdin();
+  }
   if (!email || !password) {
-    console.error('Укажите RESET_EMAIL и RESET_PASSWORD через переменные окружения.');
+    console.error('Укажите RESET_EMAIL и RESET_PASSWORD (или RESET_PASSWORD_STDIN=1 и пароль в stdin).');
     process.exit(1);
   }
-  if (password.length < 8) {
-    console.error('RESET_PASSWORD должен быть не короче 8 символов.');
+  if (password.length < 10 || new Set(password).size < 4) {
+    console.error('Пароль должен быть не короче 10 символов и не слишком простым.');
     process.exit(1);
   }
-
   const existing = await prisma.user.findUnique({ where: { email } });
   if (!existing) {
-    console.error(`Пользователь ${email} не найден — сброс пароля невозможен.`);
+    console.error(`Пользователь ${email} не найден.`);
     process.exit(1);
   }
-
-  const passwordHash = await bcrypt.hash(password, 12);
-  await prisma.user.update({ where: { email }, data: { passwordHash } });
-  console.log(`Пароль пользователя ${email} сброшен.`);
+  await prisma.$transaction([
+    prisma.user.update({
+      where: { email },
+      data: { passwordHash: await bcrypt.hash(password, 12), mfaEnabled: false, mfaSecret: null },
+    }),
+    prisma.session.updateMany({
+      where: { userId: existing.id, revokedAt: null },
+      data: { revokedAt: new Date(), revokedReason: 'cli_reset' },
+    }),
+  ]);
+  console.log(`Пароль пользователя ${email} сброшен, активные сессии отозваны, TOTP отключён.`);
 }
 
 main()

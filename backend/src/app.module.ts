@@ -4,10 +4,14 @@ import { ThrottlerModule, ThrottlerGuard } from '@nestjs/throttler';
 import { APP_GUARD } from '@nestjs/core';
 import { LoggerModule } from 'nestjs-pino';
 import { PrismaModule } from './prisma/prisma.module';
+import { QueueModule } from './modules/queue/queue.module';
 import { CryptoModule } from './modules/crypto/crypto.module';
+import { AuditModule } from './modules/audit/audit.module';
 import { HealthModule } from './modules/health/health.module';
 import { AuthModule } from './modules/auth/auth.module';
-import { RolesGuard } from './modules/auth/roles.guard';
+import { UsersModule } from './modules/users/users.module';
+import { IntegrationsModule } from './modules/integrations/integrations.module';
+import { PermissionsGuard } from './modules/auth/permissions.guard';
 import { JwtAuthGuard } from './modules/auth/jwt-auth.guard';
 import { EmployeesModule } from './modules/employees/employees.module';
 import { GroupsModule } from './modules/groups/groups.module';
@@ -18,11 +22,14 @@ import { EventsModule } from './modules/events/events.module';
 import { SmtpModule } from './modules/smtp/smtp.module';
 import { MailerModule } from './modules/mailer/mailer.module';
 import { CampaignsModule } from './modules/campaigns/campaigns.module';
+import { BlocklistModule } from './modules/blocklist/blocklist.module';
+import { TrainingModule } from './modules/training/training.module';
 import { ReportsModule } from './modules/reports/reports.module';
 import { ReportJobsModule } from './modules/report-jobs/report-jobs.module';
 import { CustomFieldsModule } from './modules/custom-fields/custom-fields.module';
 import { MaintenanceModule } from './modules/admin/maintenance/maintenance.module';
 import { UpdateModule } from './modules/admin/update/update.module';
+import { SyncModule } from './modules/sync/sync.module';
 
 @Module({
   imports: [
@@ -30,12 +37,18 @@ import { UpdateModule } from './modules/admin/update/update.module';
     LoggerModule.forRoot({
       pinoHttp: {
         level: process.env.LOG_LEVEL ?? 'info',
-        // structured JSON logs — задание §4/§8: никогда не логировать пароли/токены/поля форм.
-        // req.body.fields целиком (не отдельные под-ключи — pino redact не
-        // поддерживает wildcard внутри массива объектов произвольной формы)
-        // редактируется из-за POST /t/credential (CredentialSubmitDto.fields) —
-        // единственное место в API, принимающее значения полей учебной формы.
-        redact: ['req.headers.authorization', 'req.body.password', 'req.body.fields'],
+        // Структурные JSON-логи без секретов и значений форм (ADR-0003/0004).
+        redact: [
+          'req.headers.authorization',
+          'req.headers.cookie',
+          'req.body.password',
+          'req.body.newPassword',
+          'req.body.currentPassword',
+          'req.body.totp',
+          'req.body.secret',
+          'req.body.fields',
+          'req.query.token',
+        ],
       },
     }),
     ThrottlerModule.forRootAsync({
@@ -50,9 +63,13 @@ import { UpdateModule } from './modules/admin/update/update.module';
       }),
     }),
     PrismaModule,
+    QueueModule,
     CryptoModule,
+    AuditModule,
     HealthModule,
     AuthModule,
+    UsersModule,
+    IntegrationsModule,
     EmployeesModule,
     GroupsModule,
     TemplatesModule,
@@ -62,17 +79,20 @@ import { UpdateModule } from './modules/admin/update/update.module';
     SmtpModule,
     MailerModule,
     CampaignsModule,
+    BlocklistModule,
+    TrainingModule,
     ReportsModule,
     ReportJobsModule,
     CustomFieldsModule,
     MaintenanceModule,
     UpdateModule,
+    SyncModule,
   ],
   providers: [
-    // Порядок важен: Throttler → JwtAuthGuard (заполняет req.user) → RolesGuard (читает req.user).
+    // Порядок важен: Throttler → JwtAuthGuard (req.user) → PermissionsGuard (deny-by-default).
     { provide: APP_GUARD, useClass: ThrottlerGuard },
     { provide: APP_GUARD, useClass: JwtAuthGuard },
-    { provide: APP_GUARD, useClass: RolesGuard },
+    { provide: APP_GUARD, useClass: PermissionsGuard },
   ],
 })
 export class AppModule {}

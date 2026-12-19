@@ -1,15 +1,14 @@
 # syntax=docker/dockerfile:1
 # Многоступенчатая сборка: builder ставит все зависимости и компилирует TS,
-# финальный образ содержит только прод-зависимости и собранный dist/ —
-# меньше размер образа, меньше поверхность атаки (нет dev-инструментов в проде).
+# финальный образ содержит только прод-зависимости и собранный dist/.
+# Prisma CLI входит в dependencies (нужен для `prisma migrate deploy` в рантайме
+# без обращения к сети), поэтому runtime-образ самодостаточен для air-gapped.
 
 FROM node:22-alpine AS builder
 WORKDIR /app
 
 COPY package.json package-lock.json ./
-# Используем npm ci, не install — детерминированная сборка по lock-файлу,
-# требование для воспроизводимых релизных образов.
-RUN npm ci
+RUN npm ci --no-audit --no-fund
 
 COPY prisma ./prisma
 RUN npx prisma generate
@@ -22,20 +21,19 @@ FROM node:22-alpine AS runtime
 WORKDIR /app
 ENV NODE_ENV=production
 
-# dumb-init — корректная обработка сигналов (SIGTERM от docker stop) как PID 1;
-# без него Node не получает сигнал вовремя, graceful shutdown не срабатывает.
+# dumb-init — корректная обработка сигналов (SIGTERM от docker stop) как PID 1.
 RUN apk add --no-cache dumb-init
 
 COPY package.json package-lock.json ./
-RUN npm ci --omit=dev && npm cache clean --force
+RUN npm ci --omit=dev --no-audit --no-fund && npm cache clean --force
 
 COPY prisma ./prisma
 RUN npx prisma generate
 
 COPY --from=builder /app/dist ./dist
+COPY assets ./assets
 
-# Непривилегированный пользователь — контейнер приложения не должен работать
-# от root (требование задания §5: минимальные привилегии).
+# Непривилегированный пользователь (uid 10001).
 RUN addgroup -g 10001 -S app && adduser -u 10001 -S app -G app \
     && mkdir -p /data/storage && chown -R app:app /data /app
 USER app

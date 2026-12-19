@@ -16,6 +16,7 @@ import { toast } from 'sonner'
 import { Link } from 'react-router-dom'
 import { CustomFieldsTab } from './employees/CustomFieldsTab'
 import { ReportButton } from '@/components/ReportButton'
+import { PageHeader } from '@/components/PageHeader'
 
 interface Employee {
   id: string
@@ -106,24 +107,24 @@ export default function EmployeesPage() {
 
   return (
     <div className="flex flex-col gap-6">
-      <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <h1 className="text-2xl font-semibold">Сотрудники</h1>
-          <p className="text-muted-foreground">Цели для учебных кампаний, группы, доп. поля</p>
-        </div>
-        <div className="flex gap-2">
-          <Button variant="outline" onClick={() => downloadFile('/employees/export.csv', 'employees.csv')}>
-            <Download className="size-4" />
-            Экспорт CSV
-          </Button>
-          <ReportButton type="employees" label="Отчёт по сотрудникам (XLSX)" />
-          <input ref={fileInput} type="file" accept=".csv" hidden onChange={handleFileChange} />
-          <Button onClick={() => fileInput.current?.click()} disabled={importMutation.isPending}>
-            <Upload className="size-4" />
-            {importMutation.isPending ? 'Импорт…' : 'Импорт из CSV'}
-          </Button>
-        </div>
-      </div>
+      <PageHeader
+        title="Сотрудники"
+        description="Цели для учебных кампаний, группы, доп. поля"
+        actions={
+          <>
+            <Button variant="outline" onClick={() => downloadFile('/employees/export.csv', 'employees.csv')}>
+              <Download className="size-4" />
+              Экспорт CSV
+            </Button>
+            <ReportButton type="employees" label="Отчёт по сотрудникам (XLSX)" />
+            <input ref={fileInput} type="file" accept=".csv" hidden onChange={handleFileChange} />
+            <Button onClick={() => fileInput.current?.click()} disabled={importMutation.isPending}>
+              <Upload className="size-4" />
+              {importMutation.isPending ? 'Импорт…' : 'Импорт из CSV'}
+            </Button>
+          </>
+        }
+      />
 
       <Tabs defaultValue="employees">
         <TabsList>

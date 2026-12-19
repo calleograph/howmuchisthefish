@@ -1,6 +1,6 @@
 import { Body, Controller, Post } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
-import { Roles } from '../auth/roles.decorator';
+import { Permissions } from '../auth/permissions.decorator';
 import { SmtpConfigService } from '../smtp/smtp-config.service';
 import { TemplatesService } from '../templates/templates.service';
 import { MjmlRenderService } from '../templates/mjml-render.service';
@@ -8,7 +8,7 @@ import { TestSendDto } from '../campaigns/dto/campaign.dto';
 
 @ApiTags('campaigns')
 @ApiBearerAuth()
-@Roles('ADMIN', 'EDITOR')
+@Permissions('campaigns:manage')
 @Controller('campaigns/test')
 export class TestSendController {
   constructor(

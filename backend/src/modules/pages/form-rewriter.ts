@@ -14,8 +14,14 @@
  */
 export function rewriteFormsForCapture(html: string): string {
   return html.replace(/<form\b([^>]*)>/gi, (match, attrs: string) => {
-    const withoutAction = attrs.replace(/\s+action\s*=\s*(".*?"|'.*?'|[^\s>]+)/gi, '');
-    const withoutMethod = withoutAction.replace(/\s+method\s*=\s*(".*?"|'.*?'|[^\s>]+)/gi, '');
+    const withoutAction = attrs.replace(
+      /\s+action\s*=\s*(".*?"|'.*?'|[^\s>]+)/gi,
+      '',
+    );
+    const withoutMethod = withoutAction.replace(
+      /\s+method\s*=\s*(".*?"|'.*?'|[^\s>]+)/gi,
+      '',
+    );
     return `<form${withoutMethod} action="" method="post">`;
   });
 }

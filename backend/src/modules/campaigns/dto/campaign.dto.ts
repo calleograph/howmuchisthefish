@@ -2,11 +2,14 @@ import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import {
   ArrayNotEmpty,
   IsArray,
+  IsBoolean,
   IsDateString,
   IsEnum,
+  IsIn,
   IsInt,
   IsOptional,
   IsString,
+  IsUrl,
   IsUUID,
   Max,
   MaxLength,
@@ -22,8 +25,96 @@ export enum SegmentConditionDto {
   NOT_OPENED = 'NOT_OPENED',
 }
 
-// Таргетинг по результатам прошлой кампании — "кликнувшие в кампании X" без
-// ручного экспорта-импорта CSV (эскалационный/адаптивный сценарий обучения).
+export class PostActionDto {
+  @ApiPropertyOptional({ enum: ['click', 'submit', 'any'] })
+  @IsOptional()
+  @IsIn(['click', 'submit', 'any'])
+  trigger?: 'click' | 'submit' | 'any';
+
+  @ApiProperty({ enum: ['redirect', 'training', 'blocklist', 'tag'] })
+  @IsIn(['redirect', 'training', 'blocklist', 'tag'])
+  type!: 'redirect' | 'training' | 'blocklist' | 'tag';
+
+  @ApiPropertyOptional({ description: 'URL для type=redirect (http/https)' })
+  @IsOptional()
+  @IsUrl({
+    require_tld: false,
+    protocols: ['http', 'https'],
+    require_protocol: true,
+  })
+  @MaxLength(2000)
+  url?: string;
+
+  @ApiPropertyOptional({
+    description: 'ID обучающей страницы для type=training',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  courseId?: string;
+
+  @ApiPropertyOptional({ description: 'Тег сотрудника для type=tag' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(60)
+  tag?: string;
+}
+
+export class AudienceDto {
+  @ApiProperty({ enum: ['all', 'selected'] })
+  @IsIn(['all', 'selected'])
+  mode!: 'all' | 'selected';
+
+  @ApiPropertyOptional({ type: [String] })
+  @IsOptional()
+  @IsArray()
+  @IsUUID('4', { each: true })
+  includedGroupIds?: string[];
+
+  @ApiPropertyOptional({ type: [String] })
+  @IsOptional()
+  @IsArray()
+  @IsUUID('4', { each: true })
+  includedUserIds?: string[];
+
+  @ApiPropertyOptional({ type: [String] })
+  @IsOptional()
+  @IsArray()
+  @IsUUID('4', { each: true })
+  excludedGroupIds?: string[];
+
+  @ApiPropertyOptional({ type: [String] })
+  @IsOptional()
+  @IsArray()
+  @IsUUID('4', { each: true })
+  excludedUserIds?: string[];
+}
+
+export class SendWindowDto {
+  @ApiProperty({ type: [Number], description: 'Дни недели: 1 = пн … 7 = вс' })
+  @IsArray()
+  @ArrayNotEmpty()
+  @IsInt({ each: true })
+  @Min(1, { each: true })
+  @Max(7, { each: true })
+  days!: number[];
+
+  @ApiProperty({ description: 'Начало окна, HH:MM' })
+  @IsString()
+  @MaxLength(5)
+  timeFrom!: string;
+
+  @ApiProperty({ description: 'Конец окна, HH:MM' })
+  @IsString()
+  @MaxLength(5)
+  timeTo!: string;
+
+  @ApiProperty({ description: 'Часовой пояс IANA, например Europe/Moscow' })
+  @IsString()
+  @MaxLength(64)
+  timezone!: string;
+}
+
 export class SegmentTargetDto {
   @ApiProperty({ description: 'ID кампании-источника' })
   @IsUUID()
@@ -65,20 +156,47 @@ export class CreateCampaignDto {
   @IsUUID()
   smtpConfigId!: string;
 
-  @ApiPropertyOptional({
-    type: [String],
-    description: 'ID сотрудников-получателей',
-  })
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsUUID()
+  trainingCourseId?: string;
+
+  @ApiPropertyOptional({ type: [PostActionDto] })
+  @IsOptional()
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => PostActionDto)
+  postActions?: PostActionDto[];
+
+  @ApiPropertyOptional({ type: [String] })
   @IsOptional()
   @IsArray()
   @IsUUID('4', { each: true })
   employeeIds?: string[];
 
-  @ApiPropertyOptional({ type: [String], description: 'ID групп-получателей' })
+  @ApiPropertyOptional({ type: [String] })
   @IsOptional()
   @IsArray()
   @IsUUID('4', { each: true })
   groupIds?: string[];
+
+  @ApiPropertyOptional({
+    type: [String],
+    description: 'Исключаемые сотрудники',
+  })
+  @IsOptional()
+  @IsArray()
+  @IsUUID('4', { each: true })
+  excludeEmployeeIds?: string[];
+
+  @ApiPropertyOptional({
+    type: [String],
+    description: 'Исключаемые группы (с потомками)',
+  })
+  @IsOptional()
+  @IsArray()
+  @IsUUID('4', { each: true })
+  excludeGroupIds?: string[];
 
   @ApiPropertyOptional({ type: SegmentTargetDto })
   @IsOptional()
@@ -99,14 +217,30 @@ export class CreateCampaignDto {
   @Max(1000)
   sendRateLimit?: number;
 
-  @ApiPropertyOptional({
-    type: [String],
-    description: 'Если задано — получатели ограничены этими доменами',
-  })
+  @ApiPropertyOptional({ type: [String] })
   @IsOptional()
   @IsArray()
   @IsString({ each: true })
   allowedDomains?: string[];
+
+  @ApiPropertyOptional({
+    type: AudienceDto,
+    description:
+      'Расширенная аудитория include/exclude (несовместима с employeeIds/groupIds/segment/random)',
+  })
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => AudienceDto)
+  audience?: AudienceDto;
+
+  @ApiPropertyOptional({
+    type: SendWindowDto,
+    description: 'Окно рассылки по дням недели и времени',
+  })
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => SendWindowDto)
+  sendWindow?: SendWindowDto;
 }
 
 export class UpdateCampaignDto {
@@ -131,6 +265,18 @@ export class UpdateCampaignDto {
   @IsUUID()
   smtpConfigId?: string;
 
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsUUID()
+  trainingCourseId?: string;
+
+  @ApiPropertyOptional({ type: [PostActionDto] })
+  @IsOptional()
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => PostActionDto)
+  postActions?: PostActionDto[];
+
   @ApiPropertyOptional({ type: [String] })
   @IsOptional()
   @IsArray()
@@ -142,6 +288,18 @@ export class UpdateCampaignDto {
   @IsArray()
   @IsUUID('4', { each: true })
   groupIds?: string[];
+
+  @ApiPropertyOptional({ type: [String] })
+  @IsOptional()
+  @IsArray()
+  @IsUUID('4', { each: true })
+  excludeEmployeeIds?: string[];
+
+  @ApiPropertyOptional({ type: [String] })
+  @IsOptional()
+  @IsArray()
+  @IsUUID('4', { each: true })
+  excludeGroupIds?: string[];
 
   @ApiPropertyOptional({ type: SegmentTargetDto })
   @IsOptional()
@@ -161,6 +319,24 @@ export class UpdateCampaignDto {
   @Min(1)
   @Max(1000)
   sendRateLimit?: number;
+
+  @ApiPropertyOptional({ type: [String] })
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  allowedDomains?: string[];
+
+  @ApiPropertyOptional({ type: AudienceDto })
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => AudienceDto)
+  audience?: AudienceDto | null;
+
+  @ApiPropertyOptional({ type: SendWindowDto })
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => SendWindowDto)
+  sendWindow?: SendWindowDto | null;
 }
 
 export class ScheduleCampaignDto {
@@ -198,6 +374,18 @@ export class BulkTargetsDto {
   @IsUUID('4', { each: true })
   groupIds?: string[];
 
+  @ApiPropertyOptional({ type: [String] })
+  @IsOptional()
+  @IsArray()
+  @IsUUID('4', { each: true })
+  excludeEmployeeIds?: string[];
+
+  @ApiPropertyOptional({ type: [String] })
+  @IsOptional()
+  @IsArray()
+  @IsUUID('4', { each: true })
+  excludeGroupIds?: string[];
+
   @ApiPropertyOptional({ type: SegmentTargetDto })
   @IsOptional()
   @ValidateNested()
@@ -209,4 +397,39 @@ export class BulkTargetsDto {
   @ValidateNested()
   @Type(() => RandomTargetDto)
   random?: RandomTargetDto;
+}
+
+export class CreateFollowUpDto {
+  @ApiProperty({ enum: ['COMPROMISED', 'NON_OPENERS', 'ALL'] })
+  @IsIn(['COMPROMISED', 'NON_OPENERS', 'ALL'])
+  audience!: 'COMPROMISED' | 'NON_OPENERS' | 'ALL';
+
+  @ApiPropertyOptional({
+    description: 'Задержка перед созданием, часы (0..720)',
+    default: 24,
+  })
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(720)
+  delayHours?: number;
+
+  @ApiPropertyOptional({ enum: ['same', 'empty'], default: 'same' })
+  @IsOptional()
+  @IsIn(['same', 'empty'])
+  contentMode?: 'same' | 'empty';
+
+  @ApiPropertyOptional({
+    description: 'Сразу запустить дочернюю кампанию после создания',
+    default: false,
+  })
+  @IsOptional()
+  @IsBoolean()
+  autoStart?: boolean;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(180)
+  name?: string;
 }

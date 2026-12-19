@@ -1,0 +1,340 @@
+jest.mock('pg-boss', () => ({ PgBoss: class PgBoss {} }));
+jest.mock('@nestjs/config', () => ({
+  ConfigService: class ConfigService {},
+  ConfigModule: {},
+}));
+jest.mock('../integrations/webhooks.service', () => ({
+  WebhooksService: class WebhooksService {},
+}));
+
+import { BadRequestException, ConflictException } from '@nestjs/common';
+import { createHash } from 'crypto';
+import { EventsService } from './events.service';
+import { TrackingSignerService } from '../auth/tracking-signer.service';
+import { CryptoService } from '../crypto/crypto.service';
+
+const JWT_SECRET = 'unit-test-secret-value-1234567890abcdef';
+
+function makeCrypto(): CryptoService {
+  const config: any = {
+    get: (key: string) => {
+      if (key === 'APP_MASTER_KEY') return 'master-key-for-tests';
+      if (key === 'CREDENTIAL_ENCRYPTION_KEY')
+        return 'credential-key-for-tests';
+      return undefined;
+    },
+  };
+  const crypto = new CryptoService(config);
+  crypto.onModuleInit();
+  return crypto;
+}
+
+describe('EventsService — подпись, дедупликация, формы, post-actions', () => {
+  let prisma: any;
+  let events: EventsService;
+  let webhooks: any;
+  let signer: TrackingSignerService;
+  let config: any;
+  let crypto: CryptoService;
+  let target: any;
+  let page: any;
+  let eventStore: any[];
+  let nonceStore: Set<string>;
+
+  beforeEach(() => {
+    page = { id: 'p1', capturesCredentials: false };
+    target = {
+      id: 't1',
+      campaignId: 'c1',
+      trackingToken: 'raw-token-1',
+      employeeId: 'e1',
+      employee: { id: 'e1', email: 'user@example.org', tags: [] as string[] },
+      campaign: {
+        id: 'c1',
+        name: 'Кампания',
+        status: 'RUNNING',
+        deletedAt: null,
+        archivedAt: null,
+        pageId: 'p1',
+        trainingCourseId: 'course-default',
+        postActions: [
+          { trigger: 'click', type: 'tag', tag: 'clicked' },
+          { trigger: 'submit', type: 'training' },
+          { trigger: 'submit', type: 'blocklist' },
+        ],
+      },
+    };
+    eventStore = [];
+    nonceStore = new Set();
+    prisma = {
+      campaignTarget: {
+        findUnique: jest.fn(async ({ where }: any) =>
+          where.trackingToken === 'raw-token-1'
+            ? JSON.parse(JSON.stringify(target))
+            : null,
+        ),
+      },
+      campaignEvent: {
+        findFirst: jest.fn(async ({ where }: any) => {
+          return (
+            eventStore.find((e) => {
+              if (e.targetId !== where.targetId || e.type !== where.type)
+                return false;
+              if (where.createdAt?.gte)
+                return e.createdAt >= where.createdAt.gte;
+              return true;
+            }) ?? null
+          );
+        }),
+        create: jest.fn(async ({ data }: any) => {
+          const e = {
+            id: `evt-${eventStore.length + 1}`,
+            createdAt: new Date(),
+            ...data,
+          };
+          eventStore.push(e);
+          return e;
+        }),
+        count: jest.fn(
+          async ({ where }: any) =>
+            eventStore.filter(
+              (e) =>
+                e.targetId === where.targetId &&
+                (!where.createdAt?.gte || e.createdAt >= where.createdAt.gte),
+            ).length,
+        ),
+      },
+      landingPage: { findUnique: jest.fn(async () => page) },
+      capturedCredential: {
+        create: jest.fn(async ({ data }: any) => ({ id: 'cred-1', ...data })),
+      },
+      usedSubmitNonce: {
+        create: jest.fn(async ({ data }: any) => {
+          if (nonceStore.has(data.jti)) {
+            const err: any = new Error('unique');
+            err.code = 'P2002';
+            throw err;
+          }
+          nonceStore.add(data.jti);
+          return data;
+        }),
+      },
+      blocklistEntry: { upsert: jest.fn(async () => ({})) },
+      employee: { update: jest.fn(async () => ({})) },
+      auditLog: { create: jest.fn(async () => ({})) },
+    };
+    webhooks = { emit: jest.fn().mockResolvedValue(undefined) };
+    signer = new TrackingSignerService({
+      get: (k: string) => (k === 'JWT_SECRET' ? JWT_SECRET : undefined),
+    } as any);
+    config = {
+      get: (k: string, fb?: string) =>
+        k === 'PUBLIC_BASE_URL' ? 'https://app.example.org' : fb,
+    };
+    crypto = makeCrypto();
+    events = new EventsService(prisma, crypto, signer, config, webhooks);
+  });
+
+  it('отклоняет неподписанный токен (сырой UUID) и ничего не пишет', async () => {
+    const res = await events.record({
+      signedToken: 'raw-token-1',
+      type: 'email_opened',
+    });
+    expect(res.recorded).toBe(false);
+    expect(prisma.campaignEvent.create).not.toHaveBeenCalled();
+  });
+
+  it('дедуплицирует email_opened: второе открытие не создаёт событие', async () => {
+    const signed = signer.signToken('raw-token-1');
+    const first = await events.record({
+      signedToken: signed,
+      type: 'email_opened',
+      userAgent: 'Mozilla',
+    });
+    const second = await events.record({
+      signedToken: signed,
+      type: 'email_opened',
+    });
+    expect(first.recorded).toBe(true);
+    expect(second).toEqual(
+      expect.objectContaining({ recorded: false, duplicate: true }),
+    );
+    expect(prisma.campaignEvent.create).toHaveBeenCalledTimes(1);
+    expect(webhooks.emit).toHaveBeenCalledWith(
+      'event.opened',
+      expect.objectContaining({ campaignId: 'c1' }),
+    );
+  });
+
+  it('link_clicked применяет post-action tag и возвращает redirectUrl при наличии', async () => {
+    target.campaign.postActions.unshift({
+      trigger: 'click',
+      type: 'redirect',
+      url: 'https://portal.example.org/',
+    });
+    const signed = signer.signToken('raw-token-1');
+    const res = await events.record({
+      signedToken: signed,
+      type: 'link_clicked',
+      nonce: signer.createNonce('raw-token-1'),
+    });
+    expect(res.recorded).toBe(true);
+    expect(res.redirectUrl).toBe('https://portal.example.org/');
+    expect(prisma.employee.update).toHaveBeenCalledWith({
+      where: { id: 'e1' },
+      data: { tags: { push: 'clicked' } },
+    });
+  });
+
+  it('не записывает события для черновика/архивной кампании', async () => {
+    target.campaign.status = 'DRAFT';
+    const res = await events.record({
+      signedToken: signer.signToken('raw-token-1'),
+      type: 'email_opened',
+    });
+    expect(res.recorded).toBe(false);
+    expect(prisma.campaignEvent.create).not.toHaveBeenCalled();
+  });
+
+  it('form_submitted: post-action training даёт redirectUrl на /q, blocklist добавляет email', async () => {
+    const signed = signer.signToken('raw-token-1');
+    const res = await events.record({
+      signedToken: signed,
+      type: 'form_submitted',
+      nonce: signer.createNonce('raw-token-1'),
+    });
+    expect(res.recorded).toBe(true);
+    expect(res.redirectUrl).toMatch(
+      /^https:\/\/app\.example\.org\/q\/t1\.raw-token-1\./,
+    );
+    expect(res.redirectUrl).toContain('course=course-default');
+    expect(prisma.blocklistEntry.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { email: 'user@example.org' },
+        create: expect.objectContaining({ email: 'user@example.org' }),
+      }),
+    );
+  });
+
+  it('redirect с не-http(s) URL игнорируется', async () => {
+    target.campaign.postActions = [
+      { trigger: 'click', type: 'redirect', url: 'javascript:alert(1)' },
+    ];
+    const res = await events.record({
+      signedToken: signer.signToken('raw-token-1'),
+      type: 'link_clicked',
+      nonce: signer.createNonce('raw-token-1'),
+    });
+    expect(res.redirectUrl).toBeUndefined();
+  });
+
+  describe('recordCredentials', () => {
+    it('без валидного nonce отклоняет запрос', async () => {
+      const signed = signer.signToken('raw-token-1');
+      await expect(
+        events.recordCredentials({
+          signedToken: signed,
+          nonce: 'bad',
+          fields: [{ name: 'password', value: 'x' }],
+        }),
+      ).rejects.toBeInstanceOf(BadRequestException);
+    });
+
+    it('без capturesCredentials сохраняет только факт, значения не шифрует и не пишет', async () => {
+      const signed = signer.signToken('raw-token-1');
+      const nonce = signer.createNonce('raw-token-1');
+      const res = await events.recordCredentials({
+        signedToken: signed,
+        nonce,
+        fields: [{ name: 'password', value: 'Secret123!' }],
+      });
+      expect(res.recorded).toBe(true);
+      expect(res.captured).toBe(0);
+      expect(prisma.capturedCredential.create).not.toHaveBeenCalled();
+    });
+
+    it('при capturesCredentials шифрует значение и хранит HMAC-хэш (не SHA-256 значения)', async () => {
+      page.capturesCredentials = true;
+      const signed = signer.signToken('raw-token-1');
+      const nonce = signer.createNonce('raw-token-1');
+      const res = await events.recordCredentials({
+        signedToken: signed,
+        nonce,
+        fields: [
+          { name: 'login', value: 'user@example.org' },
+          { name: 'password', value: 'Secret123!' },
+          { name: 'password2', value: 'Secret123!' }, // дубль значения за отправку
+        ],
+      });
+      expect(res.captured).toBe(2);
+      const created = prisma.capturedCredential.create.mock.calls[0][0].data;
+      expect(created.valueEnc).not.toContain('user@example.org');
+      expect(crypto.decryptCredential(created.valueEnc)).toBe(
+        'user@example.org',
+      );
+      expect(created.valueHash).not.toBe(
+        // не простой sha256 значения
+        createHash('sha256').update('user@example.org').digest('hex'),
+      );
+      expect(created.valueHash).toHaveLength(64);
+    });
+
+    it('повторный nonce (replay) отклоняется с 409', async () => {
+      const signed = signer.signToken('raw-token-1');
+      const nonce = signer.createNonce('raw-token-1');
+      await events.recordCredentials({
+        signedToken: signed,
+        nonce,
+        fields: [],
+      });
+      await expect(
+        events.recordCredentials({ signedToken: signed, nonce, fields: [] }),
+      ).rejects.toBeInstanceOf(ConflictException);
+    });
+
+    it('повторная отправка формы в окне 30 секунд дедуплицируется', async () => {
+      const signed = signer.signToken('raw-token-1');
+      const first = await events.recordCredentials({
+        signedToken: signed,
+        nonce: signer.createNonce('raw-token-1'),
+        fields: [],
+      });
+      const second = await events.recordCredentials({
+        signedToken: signed,
+        nonce: signer.createNonce('raw-token-1'),
+        fields: [],
+      });
+      expect(first.recorded).toBe(true);
+      expect(second).toEqual(
+        expect.objectContaining({ recorded: false, duplicate: true }),
+      );
+      expect(prisma.campaignEvent.create).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('revealCredential пишет аудит даже при ненайденной записи', async () => {
+    prisma.capturedCredential.findFirst = jest.fn().mockResolvedValue(null);
+    await expect(
+      events.revealCredential(
+        'c1',
+        'missing',
+        {
+          id: 'admin-1',
+          email: 'admin@example.org',
+          role: 'ADMIN',
+          permissions: ['*'],
+          authType: 'session',
+        },
+        '127.0.0.1',
+      ),
+    ).rejects.toThrow();
+    expect(prisma.auditLog.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          action: 'credential.reveal',
+          entityId: 'missing',
+        }),
+      }),
+    );
+  });
+});

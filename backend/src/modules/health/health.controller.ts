@@ -1,18 +1,20 @@
-import { Controller, Get } from '@nestjs/common';
+import {
+  Controller,
+  Get,
+  Header,
+  Headers,
+  UnauthorizedException,
+} from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import { PrismaService } from '../../prisma/prisma.service';
 import { Public } from '../auth/public.decorator';
-
-// eslint-disable-next-line @typescript-eslint/no-require-imports -- package.json не ESM-импортируемый JSON без resolveJsonModule; версия берётся отсюда, а не хардкодится здесь, чтобы не рассинхронизироваться при релизах.
-const { version } = require('../../../package.json');
 
 @ApiTags('health')
 @Controller('health')
 export class HealthController {
   constructor(private readonly prisma: PrismaService) {}
 
-  // Публичный роут: используется Docker healthcheck без токена, и шагом
-  // "проверка готовности" установщика/обновления.
+  // Публичный healthcheck для Docker/установщика; версия и детали наружу не отдаются.
   @Public()
   @Get()
   async check() {
@@ -24,6 +26,66 @@ export class HealthController {
       checks.database = 'error';
     }
     const healthy = Object.values(checks).every((v) => v === 'ok');
-    return { status: healthy ? 'ok' : 'degraded', checks, version };
+    return { status: healthy ? 'ok' : 'degraded', checks };
+  }
+}
+
+@ApiTags('health')
+@Controller('metrics')
+export class MetricsController {
+  constructor(private readonly prisma: PrismaService) {}
+
+  @Public()
+  @Get()
+  @Header('Content-Type', 'text/plain; version=0.0.4; charset=utf-8')
+  @Header('Cache-Control', 'no-store')
+  async metrics(@Headers('authorization') authorization?: string) {
+    const token = process.env.METRICS_TOKEN;
+    if (token && authorization !== `Bearer ${token}`) {
+      throw new UnauthorizedException('Недействительный токен метрик');
+    }
+    const [campaigns, dispatches, events, activeSessions, pendingJobs] =
+      await Promise.all([
+        this.prisma.campaign.groupBy({
+          by: ['status'],
+          _count: { _all: true },
+        }),
+        this.prisma.emailDispatch.groupBy({
+          by: ['state'],
+          _count: { _all: true },
+        }),
+        this.prisma.campaignEvent.count(),
+        this.prisma.session.count({
+          where: { revokedAt: null, expiresAt: { gt: new Date() } },
+        }),
+        this.prisma.$queryRaw<
+          Array<{ count: bigint }>
+        >`SELECT count(*)::bigint AS count FROM pgboss.job WHERE state IN ('created', 'retry')`
+          .then((rows) => Number(rows[0]?.count ?? 0))
+          .catch(() => -1),
+      ]);
+    const lines: string[] = [
+      '# HELP hmf_campaigns_total Кампании по статусам',
+      '# TYPE hmf_campaigns_total gauge',
+      ...campaigns.map(
+        (c) => `hmf_campaigns_total{status="${c.status}"} ${c._count._all}`,
+      ),
+      '# HELP hmf_dispatches_total Письма по состояниям доставки',
+      '# TYPE hmf_dispatches_total gauge',
+      ...dispatches.map(
+        (d) => `hmf_dispatches_total{state="${d.state}"} ${d._count._all}`,
+      ),
+      '# HELP hmf_campaign_events_total События трекинга',
+      '# TYPE hmf_campaign_events_total counter',
+      `hmf_campaign_events_total ${events}`,
+      '# HELP hmf_active_sessions Активные refresh-сессии',
+      '# TYPE hmf_active_sessions gauge',
+      `hmf_active_sessions ${activeSessions}`,
+      '# HELP hmf_queue_jobs_pending Задачи pg-boss в ожидании',
+      '# TYPE hmf_queue_jobs_pending gauge',
+      `hmf_queue_jobs_pending ${pendingJobs}`,
+      '',
+    ];
+    return lines.join('\n');
   }
 }

@@ -7,8 +7,8 @@
 //   @policy:secret — переносится в зашифрованном виде, при экспорте не показывается
 //   @policy:hash   — переносится как хэш (работает, но не восстанавливается в открытом виде)
 //   @policy:reset  — не переносится, после восстановления требует повторной настройки
-// Тест backend/test/config-registry.spec.ts проверяет, что каждое поле модели
-// Settings/SmtpConfig/User(password) явно описано в реестре — иначе падает.
+// Тест backend/src/modules/admin/config-registry/config-registry.spec.ts проверяет,
+// что каждое поле модели Settings/SmtpConfig/User(password) явно описано в реестре.
 
 generator client {
   provider = "prisma-client-js"
@@ -21,8 +21,9 @@ datasource db {
 
 enum Role {
   ADMIN
-  EDITOR
+  OPERATOR
   VIEWER
+  AUDITOR
 }
 
 enum CampaignStatus {
@@ -37,7 +38,7 @@ enum CampaignStatus {
 enum DomainVerificationStatus {
   PENDING // запись DNS ещё не найдена/не совпадает
   VERIFIED // TXT-запись подтверждена, домен можно привязывать к странице
-  FAILED // последняя проверка явно не прошла (запись есть, но не совпадает, или DNS ошибка)
+  FAILED // последняя проверка явно не прошла
 }
 
 enum CampaignEventType {
@@ -45,7 +46,57 @@ enum CampaignEventType {
   EMAIL_OPENED
   LINK_CLICKED
   FORM_SUBMITTED
-  REPORTED_PHISHING // сотрудник сам сообщил о подозрительном письме — положительная метрика, не инцидент
+  REPORTED_PHISHING // сотрудник сам сообщил о подозрительном письме — положительная метрика
+  COURSE_VIEWED // открыта обучающая страница после инцидента
+}
+
+enum DispatchState {
+  PENDING
+  QUEUED
+  SENDING
+  SENT
+  SKIPPED
+  FAILED
+  UNCERTAIN
+}
+
+enum DeliveryOutcome {
+  ACCEPTED
+  NOT_ACCEPTED
+  UNKNOWN
+  SKIPPED
+}
+
+enum FollowUpAudience {
+  COMPROMISED
+  NON_OPENERS
+  ALL
+}
+
+enum FollowUpStatus {
+  PENDING
+  DONE
+  CANCELLED
+  FAILED
+}
+
+enum TrainingType {
+  LINK
+  ATTACHMENT
+  ARCHIVE
+  CREDENTIAL
+}
+
+enum SyncSourceType {
+  LDAP
+  ODATA
+  TREE
+}
+
+enum SyncRunStatus {
+  SUCCESS
+  PARTIAL
+  FAILED
 }
 
 enum CustomFieldType {
@@ -55,8 +106,7 @@ enum CustomFieldType {
   ENUM
 }
 
-// Таргетинг кампании по результатам прошлой кампании (повторный/эскалационный
-// сценарий обучения: "кликнувшие в кампании X" → цели новой кампании Y).
+// Таргетинг кампании по результатам прошлой кампании.
 enum SegmentCondition {
   EMAIL_OPENED
   LINK_CLICKED
@@ -65,20 +115,73 @@ enum SegmentCondition {
 }
 
 model User {
-  id           String     @id @default(uuid())
-  email        String     @unique // @policy:data
-  passwordHash String? // @policy:hash — bcrypt-хэш локального пароля, null если вход только через OIDC/SAML
+  id           String    @id @default(uuid())
+  email        String    @unique // @policy:data
+  passwordHash String? // @policy:hash — bcrypt-хэш локального пароля, null если вход только через OIDC
   firstName    String // @policy:data
   lastName     String // @policy:data
-  role         Role       @default(VIEWER) // @policy:data
-  mfaEnabled   Boolean    @default(false) // @policy:data
-  mfaSecret    String? // @policy:secret
-  isActive     Boolean    @default(true)
-  createdAt    DateTime   @default(now())
-  updatedAt    DateTime   @updatedAt
-  auditLogs    AuditLog[]
+  role         Role      @default(VIEWER) // @policy:data
+  mfaEnabled   Boolean   @default(false) // @policy:data
+  mfaSecret    String? // @policy:secret — TOTP-секрет, шифруется APP_MASTER_KEY
+  isActive     Boolean   @default(true)
+  lastLoginAt  DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  sessions             Session[]
+  passwordResetTokens  PasswordResetToken[]
+  auditLogs            AuditLog[]
 
   @@map("users")
+}
+
+model Session {
+  id                  String    @id @default(uuid())
+  userId              String
+  user                User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  refreshTokenHash    String    @unique
+  previousTokenHash   String?
+  rotatedAt           DateTime?
+  version             Int       @default(1)
+  expiresAt           DateTime
+  revokedAt           DateTime?
+  revokedReason       String?
+  ip                  String?
+  userAgent           String?
+  createdAt           DateTime  @default(now())
+  lastUsedAt          DateTime  @default(now())
+
+  @@index([userId])
+  @@map("sessions")
+}
+
+model PasswordResetToken {
+  id        String    @id @default(uuid())
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tokenHash String    @unique
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdBy String?
+  createdAt DateTime  @default(now())
+
+  @@index([userId])
+  @@map("password_reset_tokens")
+}
+
+model ApiToken {
+  id         String    @id @default(uuid())
+  name       String
+  prefix     String    @unique
+  tokenHash  String    @unique
+  scopes     String[]  @default([])
+  createdBy  String?
+  expiresAt  DateTime?
+  lastUsedAt DateTime?
+  revokedAt  DateTime?
+  createdAt  DateTime  @default(now())
+
+  @@map("api_tokens")
 }
 
 // Сотрудники-цели кампаний — отдельная сущность от административных User.
@@ -89,8 +192,11 @@ model Employee {
   lastName     String // @policy:data
   department   String? // @policy:data
   position     String? // @policy:data
-  customFields Json     @default("{}") // @policy:data — значения доп. полей, ключи описаны в CustomFieldDef
+  customFields Json     @default("{}") // @policy:data
   isActive     Boolean  @default(true)
+  source       String   @default("manual") // manual | csv | ldap | odata
+  sourceId     String?
+  tags         String[] @default([])
   importedAt   DateTime @default(now())
   updatedAt    DateTime @updatedAt
 
@@ -98,18 +204,16 @@ model Employee {
   targets CampaignTarget[]
   history EmployeeHistory[]
 
+  @@index([source, sourceId])
   @@map("employees")
 }
 
-// Описание дополнительных полей сотрудника, настраиваемых администратором
-// (табельный номер, локация офиса и т.п.) — значения хранятся в
-// Employee.customFields, схема полей здесь задаёт тип/метку/опции enum.
 model CustomFieldDef {
   id           String          @id @default(uuid())
-  key          String          @unique // @policy:data — используется как ключ в Employee.customFields
+  key          String          @unique // @policy:data
   label        String // @policy:data
   type         CustomFieldType // @policy:data
-  options      Json? // @policy:data — список значений для ENUM-типа
+  options      Json? // @policy:data
   defaultValue Json? // @policy:data
   createdAt    DateTime        @default(now())
   updatedAt    DateTime        @updatedAt
@@ -121,9 +225,9 @@ model EmployeeHistory {
   id         String   @id @default(uuid())
   employeeId String
   employee   Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
-  changedBy  String? // userId администратора, null для импорта
-  changeType String // created | updated | imported | deactivated
-  diff       Json // @policy:data — снимок изменённых полей (без значений форм кампаний)
+  changedBy  String?
+  changeType String
+  diff       Json
   createdAt  DateTime @default(now())
 
   @@map("employee_history")
@@ -133,7 +237,9 @@ model Group {
   id            String   @id @default(uuid())
   name          String   @unique // @policy:data
   description   String? // @policy:data
-  parentGroupId String? // @policy:data — вложенные группы для оргструктуры (департамент → отдел)
+  parentGroupId String? // @policy:data
+  source        String   @default("manual")
+  sourceId      String?
   parentGroup   Group?   @relation("GroupHierarchy", fields: [parentGroupId], references: [id], onDelete: SetNull)
   childGroups   Group[]  @relation("GroupHierarchy")
   createdAt     DateTime @default(now())
@@ -155,37 +261,89 @@ model EmployeeGroup {
   @@map("employee_groups")
 }
 
+model SyncSource {
+  id         String         @id @default(uuid())
+  name       String
+  type       SyncSourceType
+  config     Json           @default("{}")
+  secretEnc  String?
+  isActive   Boolean        @default(true)
+  lastRunAt  DateTime?
+  lastStatus SyncRunStatus?
+  lastError  String?
+  createdAt  DateTime       @default(now())
+  updatedAt  DateTime       @updatedAt
+
+  runs SyncRun[]
+
+  @@map("sync_sources")
+}
+
+model SyncRun {
+  id         String        @id @default(uuid())
+  sourceId   String
+  source     SyncSource    @relation(fields: [sourceId], references: [id], onDelete: Cascade)
+  status     SyncRunStatus
+  stats      Json          @default("{}")
+  startedAt  DateTime      @default(now())
+  finishedAt DateTime?
+
+  @@index([sourceId, startedAt])
+  @@map("sync_runs")
+}
+
+model BlocklistEntry {
+  id        String   @id @default(uuid())
+  email     String   @unique
+  reason    String?
+  createdBy String?
+  createdAt DateTime @default(now())
+
+  @@map("blocklist_entries")
+}
+
 model MailTemplate {
   id         String   @id @default(uuid())
   name       String // @policy:data
   subject    String // @policy:data
-  mjmlSource String // @policy:data — исходник MJML
-  htmlCache  String // @policy:data — скомпилированный HTML (кэш, пересчитывается из mjmlSource)
-  variables  Json     @default("[]") // @policy:data — список переменных персонализации
+  mjmlSource String // @policy:data
+  htmlCache  String // @policy:data
+  variables  Json     @default("[]") // @policy:data
   isArchived Boolean  @default(false)
   createdAt  DateTime @default(now())
   updatedAt  DateTime @updatedAt
 
-  campaigns Campaign[]
+  campaigns   Campaign[]
+  attachments TemplateAttachment[]
 
   @@map("mail_templates")
+}
+
+model TemplateAttachment {
+  id          String       @id @default(uuid())
+  templateId  String
+  template    MailTemplate @relation(fields: [templateId], references: [id], onDelete: Cascade)
+  name        String
+  mime        String
+  sizeBytes   Int
+  storagePath String
+  createdAt   DateTime     @default(now())
+
+  @@index([templateId])
+  @@map("template_attachments")
 }
 
 model LandingPage {
   id                  String   @id @default(uuid())
   name                String // @policy:data
-  slug                String   @unique // @policy:data — публичный путь /lp/{slug}
-  htmlSource          String // @policy:data — HTML учебной страницы (из конструктора, граббера или ручной правки)
+  slug                String   @unique // @policy:data
+  htmlSource          String // @policy:data
   formEnabled         Boolean  @default(false) // @policy:data
-  // Явный opt-in за каждую страницу (не глобальная настройка): сохранять ли
-  // зашифрованные значения полей при form_submitted, для проверки факта
-  // реальной компрометации. По умолчанию выключено — большинству учебных
-  // кампаний нужен только факт отправки, не содержимое. См. SECURITY.md.
+  // Явный opt-in за страницу: сохранять ли зашифрованные значения полей
+  // при form_submitted. По умолчанию выключено.
   capturesCredentials Boolean  @default(false) // @policy:data
-  screenshotPath      String? // @policy:data — путь в storage к превью-скриншоту (генерируется при сохранении)
-  sourceUrl           String? // @policy:data — исходный URL, если страница получена граббером (для аудита происхождения)
-  // Опционально: публикация на отдельном домене вместо PUBLIC_BASE_URL.
-  // Домен должен быть VERIFIED — проверяется на уровне сервиса, не схемы.
+  screenshotPath      String? // @policy:data
+  sourceUrl           String? // @policy:data
   domainId            String? // @policy:data
   domain              Domain?  @relation(fields: [domainId], references: [id])
   isArchived          Boolean  @default(false)
@@ -197,21 +355,13 @@ model LandingPage {
   @@map("landing_pages")
 }
 
-// Домены, которыми организация вправе распоряжаться, для публикации учебных
-// страниц не на общем PUBLIC_BASE_URL. Верификация владения — обязательный
-// шаг перед тем, как домен можно привязать к странице (см. domains.service.ts
-// verify()). TLS выпускается автоматически через Caddy on-demand TLS при
-// первом живом обращении — приложение не хранит сертификат/приватный ключ,
-// это ответственность Caddy (см. docs/ARCHITECTURE.md "Домены").
 model Domain {
   id                 String                   @id @default(uuid())
-  hostname           String                   @unique // @policy:data — example.com, без схемы/порта/пути
-  // Случайный токен для верификации через TXT-запись
-  // _howmuchisthefish-challenge.{hostname} TXT "howmuchisthefish-verify={token}".
-  verificationToken  String                   @default(uuid()) // @policy:data — не секрет, но и незачем отдавать посторонним
+  hostname           String                   @unique // @policy:data
+  verificationToken  String                   @default(uuid()) // @policy:data
   verificationStatus DomainVerificationStatus @default(PENDING) // @policy:data
   lastCheckedAt      DateTime? // @policy:data
-  lastCheckError     String? // @policy:data — причина последнего неуспеха, для UI
+  lastCheckError     String? // @policy:data
   createdAt          DateTime                 @default(now())
   updatedAt          DateTime                 @updatedAt
 
@@ -227,8 +377,9 @@ model SmtpConfig {
   port        Int // @policy:data
   secure      Boolean   @default(true) // @policy:data — TLS/STARTTLS
   username    String? // @policy:data
-  passwordEnc String? // @policy:secret — зашифровано APP_MASTER_KEY, не экспортируется в открытом виде
+  passwordEnc String? // @policy:secret
   fromAddress String // @policy:data
+  maxPerMinute Int? // лимит писем в минуту через этот профиль (per-SMTP throttling)
   isDefault   Boolean   @default(false)
   lastTestAt  DateTime?
   lastTestOk  Boolean?
@@ -240,27 +391,55 @@ model SmtpConfig {
   @@map("smtp_configs")
 }
 
+// Обучающая страница (упрощённый «квантовый курс» StopPhish): показывается
+// после клика/сабмита по post-action «training» или по ссылке /q/:token.
+model TrainingCourse {
+  id        String       @id @default(uuid())
+  name      String
+  type      TrainingType @default(LINK)
+  title     String
+  bodyHtml  String
+  isDefault Boolean      @default(false)
+  createdAt DateTime     @default(now())
+  updatedAt DateTime     @updatedAt
+
+  campaigns Campaign[]
+
+  @@map("training_courses")
+}
+
 model Campaign {
-  id                     String         @id @default(uuid())
+  id                     String          @id @default(uuid())
   name                   String // @policy:data
-  status                 CampaignStatus @default(DRAFT) // @policy:data
+  status                 CampaignStatus  @default(DRAFT) // @policy:data
   templateId             String
-  template               MailTemplate   @relation(fields: [templateId], references: [id])
+  template               MailTemplate    @relation(fields: [templateId], references: [id])
   pageId                 String
-  page                   LandingPage    @relation(fields: [pageId], references: [id])
+  page                   LandingPage     @relation(fields: [pageId], references: [id])
   smtpConfigId           String
-  smtpConfig             SmtpConfig     @relation(fields: [smtpConfigId], references: [id])
+  smtpConfig             SmtpConfig      @relation(fields: [smtpConfigId], references: [id])
+  trainingCourseId       String?
+  trainingCourse         TrainingCourse? @relation(fields: [trainingCourseId], references: [id], onDelete: SetNull)
   scheduledAt            DateTime?
   startedAt              DateTime?
   finishedAt             DateTime?
-  sendRateLimit          Int            @default(10) // писем в минуту — @policy:data
-  allowedDomainsOverride Json? // @policy:data — если задано, ограничивает адресатов этими доменами
-  createdAt              DateTime       @default(now())
-  updatedAt              DateTime       @updatedAt
+  archivedAt             DateTime?
+  deletedAt              DateTime?
+  sendRateLimit          Int             @default(10) // писем в минуту — @policy:data
+  allowedDomainsOverride Json? // @policy:data
+  postActions            Json            @default("[]") // @policy:data
+  audience               Json? // расширенная аудитория {mode, included*, excluded*}
+  sendWindow             Json? // окно рассылки {days[], timeFrom, timeTo, timezone}
+  createdAt              DateTime        @default(now())
+  updatedAt              DateTime        @updatedAt
 
-  targets CampaignTarget[]
-  events  CampaignEvent[]
+  targets        CampaignTarget[]
+  events         CampaignEvent[]
+  dispatches     EmailDispatch[]
+  followUpRules  FollowUpRule[]  @relation("FollowUpParent")
+  followUpChild  FollowUpRule?   @relation("FollowUpChild")
 
+  @@index([status, scheduledAt])
   @@map("campaigns")
 }
 
@@ -272,89 +451,165 @@ model CampaignTarget {
   employee         Employee? @relation(fields: [employeeId], references: [id])
   groupId          String?
   group            Group?    @relation(fields: [groupId], references: [id])
-  trackingToken    String    @unique @default(uuid()) // используется в pixel/redirect ссылках, не ПДн само по себе
-  // Источник таргетинга — для отображения "откуда взят этот получатель"
-  // (ручной выбор/группа/сегмент прошлой кампании/случайная выборка).
-  sourceKind       String    @default("manual") // @policy:data — manual | group | segment | random
-  sourceCampaignId String? // @policy:data — кампания-источник для segment-таргетинга
+  trackingToken    String    @unique @default(uuid())
+  sourceKind       String    @default("manual") // manual | group | segment | random
+  sourceCampaignId String?
   createdAt        DateTime  @default(now())
 
-  events CampaignEvent[]
+  events   CampaignEvent[]
+  dispatch EmailDispatch?
 
-  // Один сотрудник не может быть целью одной кампании дважды — делает addTargets
-  // идемпотентным при повторном вызове (например при обновлении состава получателей).
   @@unique([campaignId, employeeId])
+  @@index([campaignId])
   @@map("campaign_targets")
 }
 
-// РЕШЕНИЕ ПЕРЕСМОТРЕНО (v0.3.0, по явному запросу владельца продукта — см.
-// docs/SECURITY.md "История решения о значениях форм"): раньше здесь был
-// комментарий "здесь НИКОГДА не появится поле для значений формы". Теперь
-// CampaignEvent по-прежнему НЕ хранит значения — факт остаётся фактом
-// события без полезной нагрузки, — но связанное значение (если это
-// FORM_SUBMITTED с паролем) может существовать ОТДЕЛЬНО в CapturedCredential,
-// зашифрованным, с collection-ключом не из общего APP_MASTER_KEY/окружения
-// приложения, доступным только через явный audit-logged reveal. Это
-// осознанный компромисс, не исходная гарантия "невозможно даже при
-// компрометации сервера целиком" — см. docs/SECURITY.md для полного разбора.
+model EmailDispatch {
+  id           String           @id @default(uuid())
+  campaignId   String
+  campaign     Campaign         @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  targetId     String           @unique
+  target       CampaignTarget   @relation(fields: [targetId], references: [id], onDelete: Cascade)
+  state        DispatchState    @default(PENDING)
+  outcome      DeliveryOutcome?
+  attemptCount Int              @default(0)
+  lastError    String?
+  messageId    String?
+  claimedAt    DateTime?
+  sentAt       DateTime?
+  createdAt    DateTime         @default(now())
+  updatedAt    DateTime         @updatedAt
+
+  @@index([campaignId, state])
+  @@map("email_dispatches")
+}
+
+model FollowUpRule {
+  id                String           @id @default(uuid())
+  parentCampaignId  String
+  parentCampaign    Campaign         @relation("FollowUpParent", fields: [parentCampaignId], references: [id], onDelete: Cascade)
+  audience          FollowUpAudience
+  delayHours        Int              @default(24)
+  contentMode       String           @default("same")
+  autoStart         Boolean          @default(false)
+  status            FollowUpStatus   @default(PENDING)
+  runAt             DateTime
+  createdCampaignId String?          @unique
+  createdCampaign   Campaign?        @relation("FollowUpChild", fields: [createdCampaignId], references: [id], onDelete: SetNull)
+  createdBy         String?
+  createdAt         DateTime         @default(now())
+  executedAt        DateTime?
+  lastError         String?
+
+  @@index([status, runAt])
+  @@map("follow_up_rules")
+}
+
 model CampaignEvent {
   id                    String            @id @default(uuid())
   campaignId            String
   campaign              Campaign          @relation(fields: [campaignId], references: [id], onDelete: Cascade)
   targetId              String
   target                CampaignTarget    @relation(fields: [targetId], references: [id], onDelete: Cascade)
-  type                  CampaignEventType // @policy:data
-  isSuspiciousAutomated Boolean           @default(false) // @policy:data — похоже на сканер/почтовый клиент, не на человека
-  userAgent             String? // @policy:data — точный User-Agent браузера, доступно без отдельного согласия (стандартный HTTP-заголовок)
-  ipAddress             String? // @policy:data — точный IP, как получает его сервер (внешний/NAT-адрес клиента)
+  type                  CampaignEventType
+  isSuspiciousAutomated Boolean           @default(false)
+  userAgent             String?
+  ipAddress             String?
   createdAt             DateTime          @default(now())
 
   credentials CapturedCredential[]
 
   @@index([campaignId, type])
+  @@index([campaignId, type, createdAt])
+  @@index([targetId, type])
+  @@index([targetId, createdAt])
   @@map("campaign_events")
 }
 
-// Зашифрованное значение, введённое в форму учебной страницы — ТОЛЬКО для
-// FORM_SUBMITTED-событий, и только если задача кампании явно требует
-// проверки факта реальной компрометации (не хранится по умолчанию для
-// любой учебной страницы — см. LandingPage.capturesCredentials).
-// Ключ шифрования НЕ в APP_MASTER_KEY/основном .env — отдельный секрет,
-// см. CryptoService.encryptCredential(). Чтение — только через явный
-// reveal-эндпоинт с ролью ADMIN и обязательной записью в AuditLog.
 model CapturedCredential {
   id        String        @id @default(uuid())
-  // НЕ @unique: одна отправка формы (один CampaignEvent) обычно содержит
-  // несколько полей (login + password) — каждое уникальное значение поля
-  // за эту отправку создаёт отдельную запись. Найдено реальным
-  // тестированием: constraint-ошибка при >1 поле в форме.
   eventId   String
   event     CampaignEvent @relation(fields: [eventId], references: [id], onDelete: Cascade)
-  fieldName String // @policy:data — имя поля формы (login/password/email и т.п.), не секрет само по себе
-  valueEnc  String // @policy:reset — AES-256-GCM, отдельный ключ (CREDENTIAL_ENCRYPTION_KEY, не APP_MASTER_KEY) — без исходного ключа на новом сервере не восстановить, см. SECURITY.md
-  valueHash String // @policy:hash — SHA-256 от исходного значения, для дедупликации БЕЗ расшифровки (см. "варианты ввода")
+  fieldName String
+  valueEnc  String // AES-256-GCM отдельным ключом CREDENTIAL_ENCRYPTION_KEY
+  valueHash String // HMAC-SHA256 с серверным ключом — дедупликация без расшифровки
   createdAt DateTime      @default(now())
 
   @@index([eventId])
+  @@index([createdAt])
   @@map("captured_credentials")
+}
+
+// Журнал попыток входа для DB-backed throttle (переживает рестарт и общий для инстансов).
+model LoginAttempt {
+  id        String   @id @default(uuid())
+  email     String
+  ip        String?
+  success   Boolean
+  createdAt DateTime @default(now())
+
+  @@index([email, createdAt])
+  @@map("login_attempts")
+}
+
+model UsedSubmitNonce {
+  jti       String   @id
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  @@index([expiresAt])
+  @@map("used_submit_nonces")
 }
 
 model AuditLog {
   id         String   @id @default(uuid())
   userId     String?
-  user       User?    @relation(fields: [userId], references: [id])
-  action     String // @policy:data
-  entityType String // @policy:data
-  entityId   String? // @policy:data
-  metadata   Json? // @policy:data
-  ipAddress  String? // @policy:data
+  user       User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+  action     String
+  entityType String
+  entityId   String?
+  metadata   Json?
+  ipAddress  String?
   createdAt  DateTime @default(now())
 
+  @@index([createdAt])
+  @@index([userId])
+  @@index([action])
   @@map("audit_logs")
 }
 
-// Общие настройки приложения — key/value с явной политикой на уровне записи
-// (используется config-registry.ts, т.к. набор ключей расширяемый).
+model WebhookEndpoint {
+  id        String   @id @default(uuid())
+  name      String
+  url       String
+  secretEnc String
+  events    String[] @default(["*"])
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  deliveries WebhookDelivery[]
+
+  @@map("webhook_endpoints")
+}
+
+model WebhookDelivery {
+  id             String          @id @default(uuid())
+  endpointId     String
+  endpoint       WebhookEndpoint @relation(fields: [endpointId], references: [id], onDelete: Cascade)
+  event          String
+  payload        Json
+  status         String          @default("pending")
+  attempts       Int             @default(0)
+  lastStatusCode Int?
+  lastError      String?
+  createdAt      DateTime        @default(now())
+  deliveredAt    DateTime?
+
+  @@index([endpointId, createdAt])
+  @@map("webhook_deliveries")
+}
+
 model Setting {
   key       String   @id // @policy:data
   value     Json // политика зависит от key — см. config-registry.ts SETTINGS_POLICY
@@ -367,30 +622,24 @@ model Backup {
   id        String   @id @default(uuid())
   label     String // @policy:data
   kind      String // manual | scheduled | pre-update | pre-restore
-  filePath  String // @policy:data — путь в storage, не содержимое
+  filePath  String // @policy:data
   sizeBytes BigInt
-  checksum  String // @policy:data — sha256 для проверки целостности
+  checksum  String // @policy:data
   encrypted Boolean  @default(true)
   createdAt DateTime @default(now())
 
   @@map("backups")
 }
 
-// Единый механизм отчётности (задание §9 — "кнопка Сформировать отчёт
-// учитывает текущие фильтры", "история сформированных отчётов"), один тип
-// на каждый из 10 разделов — см. ReportExportType в reports-export.service.ts.
-// Небольшие отчёты (один раздел, CSV) формируются синхронно (completedAt
-// выставляется сразу); крупные XLSX уходят в очередь pg-boss — тот же
-// принцип, что уже применяется для рассылки писем.
 model ReportJob {
   id           String    @id @default(uuid())
-  type         String // @policy:data — employees | campaigns | campaign-detail | ...
-  format       String // @policy:data — csv | xlsx
-  filters      Json      @default("{}") // @policy:data — период/раздел-специфичные параметры
-  status       String    @default("pending") // pending | running | done | failed
-  filePath     String? // @policy:reset — путь в storage, сам файл не входит в бэкап конфигурации
+  type         String // @policy:data
+  format       String // @policy:data — csv | xlsx | pdf
+  filters      Json      @default("{}") // @policy:data
+  status       String    @default("pending")
+  filePath     String? // @policy:reset
   errorMessage String? // @policy:data
-  requestedBy  String? // @policy:data — userId, null для системных задач
+  requestedBy  String? // @policy:data
   createdAt    DateTime  @default(now())
   finishedAt   DateTime?
 

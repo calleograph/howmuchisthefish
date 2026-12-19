@@ -29,7 +29,10 @@ describe('ScreenshotService — локальное хранение ассето
     const moduleRef = await Test.createTestingModule({
       providers: [
         ScreenshotService,
-        { provide: ConfigService, useValue: new ConfigService({ STORAGE_ROOT: storageRoot }) },
+        {
+          provide: ConfigService,
+          useValue: new ConfigService({ STORAGE_ROOT: storageRoot }),
+        },
       ],
     }).compile();
     service = moduleRef.get(ScreenshotService);
@@ -53,7 +56,9 @@ describe('ScreenshotService — локальное хранение ассето
   });
 
   it('не падает, если у клона не было ассетов (временной папки не существует)', async () => {
-    await expect(service.commitClonedAssets('no-such-clone', 'page-2')).resolves.toBeUndefined();
+    await expect(
+      service.commitClonedAssets('no-such-clone', 'page-2'),
+    ).resolves.toBeUndefined();
   });
 
   it('deleteAssets удаляет всю папку ассетов страницы', async () => {

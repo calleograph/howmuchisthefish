@@ -15,4 +15,11 @@ export const EXT_CONTENT_TYPE: Record<string, string> = {
   woff2: 'font/woff2',
   woff: 'font/woff',
   ttf: 'font/ttf',
+  jpeg: 'image/jpeg',
+  eot: 'application/vnd.ms-fontobject',
+  json: 'application/json',
+  txt: 'text/plain; charset=utf-8',
+  xml: 'application/xml',
+  mp4: 'video/mp4',
+  webm: 'video/webm',
 };

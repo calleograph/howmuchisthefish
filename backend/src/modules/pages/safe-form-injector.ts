@@ -1,143 +1,128 @@
 /**
- * ТРЕБОВАНИЕ БЕЗОПАСНОСТИ ПО УМОЛЧАНИЮ (ТЗ §5, §2.5, §3): значения, введённые
- * сотрудником в форму учебной страницы, по умолчанию НЕ должны попадать на
- * backend — ни в теле запроса, ни в логах, ни в диагностике, ни в резервной
- * копии. Это свойство механизма отправки для ОБЫЧНОЙ (безопасной) страницы:
- * скрипт buildSafeFormScript() перехватывает submit и ЯВНО НЕ ОБРАЩАЕТСЯ к
- * значениям полей формы вообще — ни через FormData(form), ни через
- * element.value. Он отправляет единственный фиксированный payload
- * {token, type}, независимый от того, что ввёл пользователь.
+ * Скрипт учебной страницы (ADR-0004).
  *
- * ПЕРЕСМОТРЕНО в v0.3.0 (явный запрос владельца продукта — см.
- * docs/SECURITY.md "История решения о значениях форм"): если администратор
- * ЯВНО включил LandingPage.capturesCredentials для конкретной страницы (не
- * глобальная настройка), buildCapturingFormScript() ниже читает значения
- * полей и шлёт их на ОТДЕЛЬНЫЙ эндпоинт (/t/credential, не /t/event) —
- * backend немедленно шифрует их отдельным ключом (CREDENTIAL_ENCRYPTION_KEY,
- * не APP_MASTER_KEY) до сохранения, см. CryptoService.encryptCredential().
- * Это сознательный, явный opt-in за страницу — обычные учебные страницы
- * (capturesCredentials: false, по умолчанию) продолжают использовать
- * buildSafeFormScript() и сохраняют исходную гарантию без изменений.
+ * buildSafeFormScript — страница БЕЗ захвата значений (по умолчанию): скрипт
+ * не обращается к значениям полей формы, отправляет только {token, nonce, type}.
  *
- * Токен (trackingToken) передаётся странице через query-параметр при переходе по
- * ссылке из письма — он identifies цель кампании, но сам не является ПДн и не
- * раскрывает, кто ввёл какие данные в форму.
+ * buildCapturingFormScript — только при явно включённом
+ * LandingPage.capturesCredentials: читает значения полей и отправляет их на
+ * отдельный эндпоинт /t/credential, где backend немедленно шифрует их ключом
+ * CREDENTIAL_ENCRYPTION_KEY. nonce одноразовый (гасится на сервере).
  */
-export function buildSafeFormScript(
-  trackingToken: string,
-  publicBaseUrl: string,
-): string {
-  // JSON.stringify для безопасной вставки токена в JS-литерал (защита от инъекции
-  // через token, хотя сам токен генерируется сервером как uuid и не контролируется
-  // пользователем — защита "на всякий случай", дешёвая и не помешает).
-  const tokenLiteral = JSON.stringify(trackingToken);
-  const eventsUrl = JSON.stringify(
-    `${publicBaseUrl.replace(/\/$/, '')}/t/event`,
-  );
+function scriptBody(opts: {
+  signedToken: string;
+  nonce: string;
+  eventsUrl: string;
+  credentialUrl?: string;
+  capture: boolean;
+}): string {
+  const tokenLiteral = JSON.stringify(opts.signedToken);
+  const nonceLiteral = JSON.stringify(opts.nonce);
+  const eventsUrl = JSON.stringify(opts.eventsUrl);
+  const credentialUrl = opts.credentialUrl
+    ? JSON.stringify(opts.credentialUrl)
+    : 'null';
 
   return `
 <script>
 (function () {
   var TRACKING_TOKEN = ${tokenLiteral};
+  var NONCE = ${nonceLiteral};
   var EVENTS_URL = ${eventsUrl};
+  var CREDENTIAL_URL = ${credentialUrl};
+  var CAPTURE = ${opts.capture ? 'true' : 'false'};
 
-  function sendEvent(type) {
-    try {
-      // Fire-and-forget: сбой доставки события не должен ломать страницу для
-      // сотрудника — это учебный материал, не критичная функциональность.
-      fetch(EVENTS_URL, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ token: TRACKING_TOKEN, type: type }),
-        keepalive: true,
-      }).catch(function () {});
-    } catch (e) {}
+  function follow(data) {
+    if (data && typeof data.redirectUrl === 'string' && data.redirectUrl) {
+      try { window.location.replace(data.redirectUrl); } catch (e) {}
+    }
   }
 
-  sendEvent('link_clicked');
+  function sendEvent(type, keepalive) {
+    try {
+      var init = {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token: TRACKING_TOKEN, nonce: NONCE, type: type })
+      };
+      if (keepalive) init.keepalive = true;
+      return fetch(EVENTS_URL, init).then(function (r) { return r.json().catch(function () { return null; }); })
+        .then(function (data) { return data; }).catch(function () { return null; });
+    } catch (e) { return null; }
+  }
 
-  document.addEventListener('submit', function (event) {
-    // НЕ читаем event.target как FormData и не обращаемся к .value полей —
-    // намеренно, см. комментарий в safe-form-injector.ts. Отправляется только факт.
-    event.preventDefault();
-    sendEvent('form_submitted');
-    var form = event.target;
+  function readFields(form) {
+    var fields = [];
+    if (!form || !form.elements) return fields;
+    for (var i = 0; i < form.elements.length; i++) {
+      var el = form.elements[i];
+      if (el.name && el.value && el.type !== 'submit' && el.type !== 'button') {
+        fields.push({ name: el.name, value: String(el.value) });
+      }
+    }
+    return fields;
+  }
+
+  function showThankYou(form) {
     if (form && typeof form.reset === 'function') {
-      form.reset();
+      try { form.reset(); } catch (e) {}
     }
     var thankYou = document.getElementById('sap-thank-you');
     if (thankYou) thankYou.hidden = false;
+  }
+
+  sendEvent('link_clicked', false).then(follow);
+
+  document.addEventListener('submit', function (event) {
+    event.preventDefault();
+    var form = event.target;
+    if (!CAPTURE) {
+      // Значения полей намеренно не читаются (см. safe-form-injector.ts).
+      sendEvent('form_submitted', true).then(function (data) {
+        showThankYou(form);
+        follow(data);
+      });
+      return;
+    }
+    var fields = readFields(form);
+    try {
+      fetch(CREDENTIAL_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token: TRACKING_TOKEN, nonce: NONCE, fields: fields }),
+        keepalive: true
+      }).then(function (r) { return r.json().catch(function () { return null; }); })
+        .then(function (data) { showThankYou(form); follow(data); })
+        .catch(function () { showThankYou(form); });
+    } catch (e) { showThankYou(form); }
   }, true);
 })();
 </script>`;
 }
 
-// Используется ТОЛЬКО когда LandingPage.capturesCredentials === true — явный,
-// осознанный opt-in за конкретную страницу. Отдельная функция (не ветка
-// внутри buildSafeFormScript) намеренно: читатель кода, ищущий "где именно
-// мы читаем значения формы", находит единственное явное место, а не условие
-// внутри "безопасной" функции.
-export function buildCapturingFormScript(
-  trackingToken: string,
+export function buildSafeFormScript(
+  signedToken: string,
+  nonce: string,
   publicBaseUrl: string,
 ): string {
-  const tokenLiteral = JSON.stringify(trackingToken);
-  const eventsUrl = JSON.stringify(
-    `${publicBaseUrl.replace(/\/$/, '')}/t/event`,
-  );
-  const credentialUrl = JSON.stringify(
-    `${publicBaseUrl.replace(/\/$/, '')}/t/credential`,
-  );
+  return scriptBody({
+    signedToken,
+    nonce,
+    eventsUrl: `${publicBaseUrl.replace(/\/$/, '')}/t/event`,
+    capture: false,
+  });
+}
 
-  return `
-<script>
-(function () {
-  var TRACKING_TOKEN = ${tokenLiteral};
-  var EVENTS_URL = ${eventsUrl};
-  var CREDENTIAL_URL = ${credentialUrl};
-
-  function sendEvent(type) {
-    try {
-      fetch(EVENTS_URL, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ token: TRACKING_TOKEN, type: type }),
-        keepalive: true,
-      }).catch(function () {});
-    } catch (e) {}
-  }
-
-  sendEvent('link_clicked');
-
-  document.addEventListener('submit', function (event) {
-    event.preventDefault();
-    var form = event.target;
-    try {
-      // Читаем поля формы ТОЛЬКО здесь — только для страниц с явно включённым
-      // capturesCredentials. Пароли и прочие значения уходят на отдельный
-      // эндпоинт (не /t/event) и шифруются backend-ом немедленно при приёме.
-      var fields = [];
-      if (form && form.elements) {
-        for (var i = 0; i < form.elements.length; i++) {
-          var el = form.elements[i];
-          if (el.name && el.value && el.type !== 'submit' && el.type !== 'button') {
-            fields.push({ name: el.name, value: el.value });
-          }
-        }
-      }
-      fetch(CREDENTIAL_URL, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ token: TRACKING_TOKEN, fields: fields }),
-        keepalive: true,
-      }).catch(function () {});
-    } catch (e) {}
-    if (form && typeof form.reset === 'function') {
-      form.reset();
-    }
-    var thankYou = document.getElementById('sap-thank-you');
-    if (thankYou) thankYou.hidden = false;
-  }, true);
-})();
-</script>`;
+export function buildCapturingFormScript(
+  signedToken: string,
+  nonce: string,
+  publicBaseUrl: string,
+): string {
+  return scriptBody({
+    signedToken,
+    nonce,
+    eventsUrl: `${publicBaseUrl.replace(/\/$/, '')}/t/event`,
+    credentialUrl: `${publicBaseUrl.replace(/\/$/, '')}/t/credential`,
+    capture: true,
+  });
 }

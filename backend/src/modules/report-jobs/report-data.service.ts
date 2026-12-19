@@ -33,7 +33,10 @@ export interface ReportTable {
 export class ReportDataService {
   constructor(private readonly prisma: PrismaService) {}
 
-  async build(type: ReportType, filters: Record<string, unknown>): Promise<ReportTable> {
+  async build(
+    type: ReportType,
+    filters: Record<string, unknown>,
+  ): Promise<ReportTable> {
     switch (type) {
       case 'overview':
         return this.buildOverview();
@@ -67,7 +70,9 @@ export class ReportDataService {
       this.prisma.group.count(),
       this.prisma.campaignEvent.groupBy({ by: ['type'], _count: true }),
     ]);
-    const eventCounts = Object.fromEntries(events.map((e) => [e.type, e._count]));
+    const eventCounts = Object.fromEntries(
+      events.map((e) => [e.type, e._count]),
+    );
     return {
       headers: ['metric', 'value'],
       rows: [
@@ -101,9 +106,18 @@ export class ReportDataService {
   }
 
   private async buildEmployees(): Promise<ReportTable> {
-    const employees = await this.prisma.employee.findMany({ orderBy: { lastName: 'asc' } });
+    const employees = await this.prisma.employee.findMany({
+      orderBy: { lastName: 'asc' },
+    });
     return {
-      headers: ['email', 'first_name', 'last_name', 'department', 'position', 'is_active'],
+      headers: [
+        'email',
+        'first_name',
+        'last_name',
+        'department',
+        'position',
+        'is_active',
+      ],
       rows: employees.map((e) => [
         e.email,
         e.firstName,
@@ -122,15 +136,27 @@ export class ReportDataService {
     });
     return {
       headers: ['name', 'description', 'members', 'created_at'],
-      rows: groups.map((g) => [g.name, g.description ?? '', g._count.members, g.createdAt.toISOString()]),
+      rows: groups.map((g) => [
+        g.name,
+        g.description ?? '',
+        g._count.members,
+        g.createdAt.toISOString(),
+      ]),
     };
   }
 
   private async buildTemplates(): Promise<ReportTable> {
-    const templates = await this.prisma.mailTemplate.findMany({ orderBy: { name: 'asc' } });
+    const templates = await this.prisma.mailTemplate.findMany({
+      orderBy: { name: 'asc' },
+    });
     return {
       headers: ['name', 'subject', 'is_archived', 'created_at'],
-      rows: templates.map((t) => [t.name, t.subject, t.isArchived, t.createdAt.toISOString()]),
+      rows: templates.map((t) => [
+        t.name,
+        t.subject,
+        t.isArchived,
+        t.createdAt.toISOString(),
+      ]),
     };
   }
 
@@ -140,7 +166,14 @@ export class ReportDataService {
       orderBy: { name: 'asc' },
     });
     return {
-      headers: ['name', 'slug', 'domain', 'form_enabled', 'captures_credentials', 'is_archived'],
+      headers: [
+        'name',
+        'slug',
+        'domain',
+        'form_enabled',
+        'captures_credentials',
+        'is_archived',
+      ],
       rows: pages.map((p) => [
         p.name,
         p.slug,
@@ -169,10 +202,26 @@ export class ReportDataService {
   }
 
   private async buildSmtp(): Promise<ReportTable> {
-    const configs = await this.prisma.smtpConfig.findMany({ orderBy: { name: 'asc' } });
+    const configs = await this.prisma.smtpConfig.findMany({
+      orderBy: { name: 'asc' },
+    });
     return {
-      headers: ['name', 'host', 'port', 'from_address', 'is_default', 'last_test_ok'],
-      rows: configs.map((c) => [c.name, c.host, c.port, c.fromAddress, c.isDefault, c.lastTestOk ?? '']),
+      headers: [
+        'name',
+        'host',
+        'port',
+        'from_address',
+        'is_default',
+        'last_test_ok',
+      ],
+      rows: configs.map((c) => [
+        c.name,
+        c.host,
+        c.port,
+        c.fromAddress,
+        c.isDefault,
+        c.lastTestOk ?? '',
+      ]),
     };
   }
 
@@ -183,7 +232,17 @@ export class ReportDataService {
       where: { employeeId: { not: null } },
       include: { employee: true, events: { select: { type: true } } },
     });
-    const byEmployee = new Map<string, { email: string; name: string; opened: number; clicked: number; submitted: number; reported: number }>();
+    const byEmployee = new Map<
+      string,
+      {
+        email: string;
+        name: string;
+        opened: number;
+        clicked: number;
+        submitted: number;
+        reported: number;
+      }
+    >();
     for (const t of targets) {
       if (!t.employee) continue;
       const entry = byEmployee.get(t.employee.id) ?? {
@@ -203,20 +262,44 @@ export class ReportDataService {
       byEmployee.set(t.employee.id, entry);
     }
     return {
-      headers: ['email', 'name', 'opened', 'clicked', 'submitted', 'reported_phishing'],
-      rows: [...byEmployee.values()].map((e) => [e.email, e.name, e.opened, e.clicked, e.submitted, e.reported]),
+      headers: [
+        'email',
+        'name',
+        'opened',
+        'clicked',
+        'submitted',
+        'reported_phishing',
+      ],
+      rows: [...byEmployee.values()].map((e) => [
+        e.email,
+        e.name,
+        e.opened,
+        e.clicked,
+        e.submitted,
+        e.reported,
+      ]),
     };
   }
 
-  private async buildAuditLog(filters: Record<string, unknown>): Promise<ReportTable> {
-    const since = typeof filters.since === 'string' ? new Date(filters.since) : undefined;
+  private async buildAuditLog(
+    filters: Record<string, unknown>,
+  ): Promise<ReportTable> {
+    const since =
+      typeof filters.since === 'string' ? new Date(filters.since) : undefined;
     const logs = await this.prisma.auditLog.findMany({
       where: since ? { createdAt: { gte: since } } : undefined,
       orderBy: { createdAt: 'desc' },
       take: 10000, // shortcut: лимит вместо пагинации — upgrade, если реальные логи окажутся больше
     });
     return {
-      headers: ['action', 'entity_type', 'entity_id', 'user_id', 'ip_address', 'created_at'],
+      headers: [
+        'action',
+        'entity_type',
+        'entity_id',
+        'user_id',
+        'ip_address',
+        'created_at',
+      ],
       rows: logs.map((l) => [
         l.action,
         l.entityType,

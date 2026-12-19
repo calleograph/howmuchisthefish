@@ -53,7 +53,7 @@ export function ReportButton({
   filters?: Record<string, unknown>
 }) {
   const [open, setOpen] = useState(false)
-  const [format, setFormat] = useState<'csv' | 'xlsx'>('csv')
+  const [format, setFormat] = useState<'csv' | 'xlsx' | 'pdf'>('csv')
   const [jobId, setJobId] = useState<string | null>(null)
   const queryClient = useQueryClient()
 
@@ -105,20 +105,21 @@ export function ReportButton({
           </Button>
         }
       />
-      <DialogContent className="max-w-[720px]">
+      <DialogContent className="sm:max-w-[720px]">
         <DialogHeader>
           <DialogTitle>{label}</DialogTitle>
         </DialogHeader>
         <div className="flex flex-col gap-4">
           <div className="flex flex-col gap-2">
             <Label>Формат</Label>
-            <Select value={format} onValueChange={(v) => setFormat((v as 'csv' | 'xlsx') ?? 'csv')}>
+            <Select value={format} onValueChange={(v) => setFormat((v as 'csv' | 'xlsx' | 'pdf') ?? 'csv')}>
               <SelectTrigger>
-                <SelectValue placeholder="Формат">{(v: string) => (v === 'xlsx' ? 'XLSX' : 'CSV')}</SelectValue>
+                <SelectValue placeholder="Формат">{(v: string) => (v === 'xlsx' ? 'XLSX' : v === 'pdf' ? 'PDF' : 'CSV')}</SelectValue>
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="csv">CSV</SelectItem>
                 <SelectItem value="xlsx">XLSX</SelectItem>
+                <SelectItem value="pdf">PDF (до 500 строк)</SelectItem>
               </SelectContent>
             </Select>
           </div>

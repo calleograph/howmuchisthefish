@@ -25,7 +25,10 @@ describe('report-serializer', () => {
     });
 
     it('приводит числа и булевы значения к строке без экранирования', () => {
-      const csv = serializeCsv({ headers: ['count', 'active'], rows: [[42, true]] });
+      const csv = serializeCsv({
+        headers: ['count', 'active'],
+        rows: [[42, true]],
+      });
       expect(csv).toBe('count,active\n42,true');
     });
   });

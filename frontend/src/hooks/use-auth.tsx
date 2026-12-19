@@ -1,53 +1,87 @@
-import { createContext, useContext, useState, type ReactNode } from 'react'
-import { api, setToken, clearToken, getToken } from '@/lib/api'
-
-interface User {
-  id: string
-  email: string
-  role: 'ADMIN' | 'EDITOR' | 'VIEWER'
-}
+import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react'
+import { api, clearToken, refreshSession, setToken, type ApiUser } from '@/lib/api'
 
 interface AuthContext {
-  user: User | null
+  user: ApiUser | null
   loading: boolean
-  login: (email: string, password: string) => Promise<void>
-  logout: () => void
+  login: (email: string, password: string, totp?: string) => Promise<ApiUser>
+  logout: () => Promise<void>
+  /** Перечитывает сессию (после включения TOTP и т.п.). */
+  reloadSession: () => Promise<ApiUser | null>
+  hasPermission: (permission: string) => boolean
 }
 
 const AuthCtx = createContext<AuthContext | null>(null)
 
+export function hasPermission(user: ApiUser | null, permission: string): boolean {
+  if (!user) return false
+  if (user.permissions.includes('*') || user.permissions.includes(permission)) return true
+  const [group] = permission.split(':')
+  return user.permissions.includes(`${group}:*`)
+}
+
 export function AuthProvider({ children }: { children: ReactNode }) {
-  const [user, setUser] = useState<User | null>(null)
+  const [user, setUser] = useState<ApiUser | null>(null)
   const [loading, setLoading] = useState(true)
 
-  // При первой загрузке, если токен сохранён, подтягиваем профиль.
-  useState(() => {
-    const token = getToken()
-    if (!token) {
-      setLoading(false)
-      return
+  useEffect(() => {
+    let cancelled = false
+    refreshSession()
+      .then((res) => {
+        if (!cancelled) setUser(res?.user ?? null)
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false)
+      })
+    const onUnauthorized = () => setUser(null)
+    window.addEventListener('hmf:unauthorized', onUnauthorized)
+    return () => {
+      cancelled = true
+      window.removeEventListener('hmf:unauthorized', onUnauthorized)
     }
-    api
-      .post<User>('/auth/me')
-      .then((res) => setUser(res.data))
-      .catch(() => clearToken())
-      .finally(() => setLoading(false))
-  })
+  }, [])
 
-  async function login(email: string, password: string) {
-    const res = await api.post<{ accessToken: string }>('/auth/login', { email, password })
+  const login = useCallback(async (email: string, password: string, totp?: string) => {
+    const res = await api.post<{ accessToken: string; user: ApiUser }>('/auth/login', {
+      email,
+      password,
+      totp: totp || undefined,
+    })
     setToken(res.data.accessToken)
-    const me = await api.post<User>('/auth/me')
-    setUser(me.data)
-  }
+    // keepalive-совместимая точка: токен уже в памяти, профиль из ответа логина
+    setUser(res.data.user)
+    return res.data.user
+  }, [])
 
-  function logout() {
+  const logout = useCallback(async () => {
+    try {
+      await api.post('/auth/logout')
+    } catch {
+      /* сессия могла уже истечь */
+    }
     clearToken()
     setUser(null)
-    location.href = '/login'
-  }
+  }, [])
 
-  return <AuthCtx.Provider value={{ user, loading, login, logout }}>{children}</AuthCtx.Provider>
+  const reloadSession = useCallback(async () => {
+    const res = await refreshSession()
+    if (res?.user) {
+      setUser(res.user)
+      return res.user
+    }
+    setUser(null)
+    return null
+  }, [])
+
+  const checkPermission = useCallback((permission: string) => hasPermission(user, permission), [user])
+
+  return (
+    <AuthCtx.Provider
+      value={{ user, loading, login, logout, reloadSession, hasPermission: checkPermission }}
+    >
+      {children}
+    </AuthCtx.Provider>
+  )
 }
 
 export function useAuth() {

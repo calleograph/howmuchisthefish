@@ -3,6 +3,42 @@
 Формат на основе [Keep a Changelog](https://keepachangelog.com/ru/1.0.0/),
 версии по [Semantic Versioning](https://semver.org/lang/ru/).
 
+## [1.0.0] — 2026-12-19
+
+Переработка продукта по результатам разведки legacy-продукта (пакет `stopfish-recon/`). Подробности — `docs/RECON_APPLICATION_LOG.md`.
+
+### Добавлено
+
+- **Доступ**: refresh-сессии с ротацией и reuse-detection (HttpOnly-cookie, access-JWT 15 мин в памяти SPA), TOTP (RFC 6238, QR, обязательность для ADMIN через `REQUIRE_MFA_FOR_ADMINS`), OIDC (authorization code + PKCE), сброс пароля по одноразовой ссылке, смена пароля, управление сессиями, CRUD администраторов
+- **RBAC**: роли `ADMIN/OPERATOR/VIEWER/AUDITOR`, права на уровне действий, deny-by-default guard, API-токены со scopes (`hmf_...`, SHA-256 в БД)
+- **Аудит**: глобальный интерцептор мутаций, журнал `audit_logs` (API, UI, CSV-экспорт), аудит входов/экспортов/раскрытий
+- **Кампании и доставка**: планировщик SCHEDULED-кампаний, durable-доставка `EmailDispatch` (статусы, попытки, ошибки, ручной retry), пауза/завершение останавливают отправку, архивирование и мягкое удаление, исключения сотрудников/групп, чёрный список, follow-up-правила (compromised/non_openers/all, задержка, автозапуск), post-actions (редирект, обучение, блокировка, тег)
+- **Трекинг**: HMAC-подписанные токены, дедупликация событий, подписанный редирект `/t/redirect`, одноразовый nonce формы (защита от replay), HMAC-хэш захваченных значений, право `secrets:reveal`, retention 30 дней по умолчанию
+- **Обучение**: обучающие страницы 4 типов, публичная `/q/:token`, событие `COURSE_VIEWED`, CRUD
+- **Синхронизация**: источники LDAP/AD и OData, журнал запусков `SyncRun`
+- **Интеграции**: вебхуки с HMAC-подписью и ретраями, настройки системы/брендинга/retention, API `/settings`
+- **Отчёты**: PDF (PDFKit + DejaVu Sans), воронка кампании, аудит экспорта
+- **Инфраструктура**: `/metrics` (Prometheus), `/health` без раскрытия версии, корневой `docker-compose.yml` с Mailpit для локального запуска, демо-seed, e2e-тест на реальном PostgreSQL/pg-boss/SMTP/webhooks, `docs/` (requirements, domain-model, architecture, ADR, roadmap, deviations, migration-plan, risk-register), `docs/openapi.json`
+- **Финализация v1.0** (`docs/FINALIZATION_LOG.md`): вложения писем (до 10 МБ, персонализация имени файла), ZIP-архивы учебных страниц (импорт/экспорт, защита zip-slip, лимиты), окна рассылки (дни недели, время, IANA-таймзона, перенос с DST), расширенная аудитория include/exclude с `POST /campaigns/audience/preview`, per-SMTP throttling (`maxPerMinute`), REST `syncTree` (`POST /sync-sources/tree`, add/replace), CSV-импорт с несколькими группами и кастомными полями, DB-backed throttle (логин `login_attempts`, трекинг по `campaign_events`), SSRF-пиннинг скрапера через локальный прокси (`safe-proxy.js`)
+- **Безопасность**: SSRF-фильтр/пиннинг и проверка TLS в screenshot-service, CSP sandbox для `/lp/*`, CORS same-origin по умолчанию, запрет SMTP без TLS (кроме dev), обязательный nonce для `link_clicked`/`form_submitted` с публичной страницы, права `700` на каталог обмена root-helper
+- **Эксплуатация**: `docs/OPERATIONS.md` (обновление, backup/restore, RPO/RTO, алерты, инциденты, секреты, HA-рекомендации), ADR-0009 (SAML не в v1.0), ADR-0010 (fingerprint/WYSIWYG — отказ), ADR-0011 (финализация v1.0), live-проверки OIDC (Dex, `docker-compose.oidc.yml`) и SMTP STARTTLS (`tests/live/`, `docker-compose.smtp-tls.yml`), `tests/live/compose-smoke.mjs`
+
+### Изменено
+
+- Стек сохранён (NestJS + Prisma + PostgreSQL + pg-boss + React/Vite), но auth/RBAC/трекинг/доставка переписаны; фронтенд — ленивые маршруты (первый бандл ~92 КБ gzip)
+- Скрипты backup/restore/apply_update: выбор compose-файлов по `TLS_MODE`, восстановление `.env`, пароль через stdin/файл, неинтерактивный откат
+- Seed требует `SEED_ADMIN_PASSWORD` (дефолтный пароль убран), демо-данные — только при `SEED_DEMO=true`
+- CI: e2e-джоб, сборка screenshot-service, аудит зависимостей, lint без автофикса
+- Интерфейс: единый `PageHeader` и выровненная левая ось на всех страницах, сетка показателей 3×2 без переносов и «плавающих» чисел, исправлены ширины диалогов (шаблоны, отчёты, домены, SMTP), убрана ложная тень таблиц и горизонтальный оверфлоу журнала аудита, sticky-сайдбар и мобильная шапка, шаги мастера кампании в одну строку с прокруткой на узких экранах, русские подписи в выпадающих списках, единые отступы вкладок и пустых состояний
+
+### Исправлено
+
+- `internal/tls-ask` не исключался из глобального префикса `/api` — Caddy on-demand TLS получал 404
+- `RolesGuard` разрешал недекорированные маршруты; JWT не отзывался; убраны небезопасные дефолты CORS
+- `SCHEDULED`-кампании не запускались, пауза не останавливала очередь, повторный старт мог задвоить письма
+- В ходе живых проверок финализации: `nginx` кэшировал IP backend (502 после пересоздания контейнера — добавлен dynamic resolver); `restore.sh` падал на `pg_restore --clean` для секционированных таблиц pg-boss (пересоздание БД + `--exit-on-error`); `envlib.sh` ложно реагировал на комментарий `CHANGE_ME_*`; `apply_update.sh` обращался к переменным до их определения (ключ бэкапа не создавался); `updater.sh` выставлял каталогу обмена `1777` вместо `700`
+- `npm audit`: high-уязвимости `unzipper`/`effect`/`deepmerge-ts` закрыты через `overrides` (high 0 / critical 0; 49 moderate обоснованы в `risk-register.md` R-04)
+
 ## [0.4.0]
 
 ### Добавлено

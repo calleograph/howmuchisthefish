@@ -1,0 +1,30 @@
+# Override для живой проверки SMTP с STARTTLS (тестовый TLS-релей).
+# 1) ./tests/live/smtp-tls-certs.sh
+# 2) docker compose -f docker-compose.yml -f docker-compose.smtp-tls.yml up -d
+# SMTP-профиль в UI: host smtp-tls, port 587, TLS/STARTTLS=true → тест проходит;
+#                   host smtp-tls, port 588 (самоподписанный) → должен быть отклонён.
+# Для проверки писем: docker compose ... exec smtp-tls cat /data/accepted.log (или messages-587.eml).
+services:
+  smtp-tls:
+    image: node:22-alpine
+    command: ["node", "/app/smtp-tls-server.js"]
+    restart: unless-stopped
+    environment:
+      OUT_DIR: /data
+      TLS_CERT: /certs/server.crt
+      TLS_KEY: /certs/server.key
+      TLS_CERT_ALT: /certs/untrusted.crt
+      TLS_KEY_ALT: /certs/untrusted.key
+    volumes:
+      - ./tests/live/smtp-tls-server.js:/app/smtp-tls-server.js:ro
+      - ./deployment/certs:/certs:ro
+      - smtp-tls-data:/data
+
+  backend:
+    environment:
+      NODE_EXTRA_CA_CERTS: /certs/ca.crt
+    volumes:
+      - ./deployment/certs:/certs:ro
+
+volumes:
+  smtp-tls-data:

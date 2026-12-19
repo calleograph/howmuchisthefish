@@ -1,4 +1,9 @@
-import { BadRequestException, Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  Logger,
+  ServiceUnavailableException,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { randomUUID } from 'crypto';
 import { mkdir, rename, rm, writeFile } from 'fs/promises';
@@ -18,6 +23,15 @@ export class ScreenshotService {
 
   constructor(private readonly config: ConfigService) {}
 
+  private headers(): Record<string, string> {
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+    };
+    const token = this.config.get<string>('SCREENSHOT_INTERNAL_TOKEN');
+    if (token) headers['X-Internal-Token'] = token;
+    return headers;
+  }
+
   async generate(html: string): Promise<string | null> {
     const serviceUrl = this.config.get<string>('SCREENSHOT_SERVICE_URL');
     if (!serviceUrl) return null;
@@ -25,17 +39,22 @@ export class ScreenshotService {
     try {
       const response = await fetch(`${serviceUrl}/screenshot`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: this.headers(),
         body: JSON.stringify({ html }),
-        signal: AbortSignal.timeout(15000),
+        signal: AbortSignal.timeout(25000),
       });
       if (!response.ok) {
-        this.logger.warn(`screenshot-service вернул ${response.status} — превью не создано`);
+        this.logger.warn(
+          `screenshot-service вернул ${response.status} — превью не создано`,
+        );
         return null;
       }
       const buffer = Buffer.from(await response.arrayBuffer());
 
-      const storageRoot = this.config.get<string>('STORAGE_ROOT', '/data/storage');
+      const storageRoot = this.config.get<string>(
+        'STORAGE_ROOT',
+        '/data/storage',
+      );
       const dir = join(storageRoot, 'landing-screenshots');
       await mkdir(dir, { recursive: true });
       const fileName = `${randomUUID()}.png`;
@@ -44,7 +63,9 @@ export class ScreenshotService {
     } catch (err) {
       // Недоступность сервиса (не запущен, нет профиля screenshots) — ожидаемый,
       // не экстренный случай, не на уровне error.
-      this.logger.warn(`Превью-скриншот не создан (screenshot-service недоступен): ${err}`);
+      this.logger.warn(
+        `Превью-скриншот не создан (screenshot-service недоступен): ${err}`,
+      );
       return null;
     }
   }
@@ -68,7 +89,9 @@ export class ScreenshotService {
    * подгрузка по скроллу — всё ещё не копируются, это по-прежнему
    * ограничение headless-снимка, не проксирования).
    */
-  async clone(url: string): Promise<{ html: string; cloneId: string; assetCount: number }> {
+  async clone(
+    url: string,
+  ): Promise<{ html: string; cloneId: string; assetCount: number }> {
     const serviceUrl = this.config.get<string>('SCREENSHOT_SERVICE_URL');
     if (!serviceUrl) {
       throw new ServiceUnavailableException(
@@ -79,20 +102,29 @@ export class ScreenshotService {
     try {
       response = await fetch(`${serviceUrl}/clone`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: this.headers(),
         body: JSON.stringify({ url }),
-        signal: AbortSignal.timeout(25000),
+        signal: AbortSignal.timeout(30000),
       });
     } catch (err) {
-      throw new ServiceUnavailableException(`screenshot-service недоступен: ${err}`);
+      throw new ServiceUnavailableException(
+        `screenshot-service недоступен: ${err}`,
+      );
     }
     if (!response.ok) {
       const body = await response.text().catch(() => '');
-      throw new BadRequestException(`Не удалось загрузить страницу: ${body || response.status}`);
+      throw new BadRequestException(
+        `Не удалось загрузить страницу: ${body || response.status}`,
+      );
     }
-    const data = (await response.json()) as { html?: string; assets?: ClonedAsset[] };
+    const data = (await response.json()) as {
+      html?: string;
+      assets?: ClonedAsset[];
+    };
     if (!data.html) {
-      throw new BadRequestException('Сервис клонирования вернул пустой результат');
+      throw new BadRequestException(
+        'Сервис клонирования вернул пустой результат',
+      );
     }
     const assets = data.assets ?? [];
     // Ассеты сохраняются во ВРЕМЕННУЮ папку (cloneId, не pageId) — на
@@ -106,12 +138,18 @@ export class ScreenshotService {
     // использовании, не раньше).
     const cloneId = randomUUID();
     if (assets.length > 0) {
-      const storageRoot = this.config.get<string>('STORAGE_ROOT', '/data/storage');
+      const storageRoot = this.config.get<string>(
+        'STORAGE_ROOT',
+        '/data/storage',
+      );
       const dir = join(storageRoot, 'landing-assets', `tmp-${cloneId}`);
       await mkdir(dir, { recursive: true });
       await Promise.all(
         assets.map((asset) =>
-          writeFile(join(dir, asset.filename), Buffer.from(asset.dataBase64, 'base64')),
+          writeFile(
+            join(dir, asset.filename),
+            Buffer.from(asset.dataBase64, 'base64'),
+          ),
         ),
       );
     }
@@ -120,14 +158,19 @@ export class ScreenshotService {
 
   /** Переносит временную папку ассетов клона под постоянный id сохранённой страницы. */
   async commitClonedAssets(cloneId: string, pageId: string): Promise<void> {
-    const storageRoot = this.config.get<string>('STORAGE_ROOT', '/data/storage');
+    const storageRoot = this.config.get<string>(
+      'STORAGE_ROOT',
+      '/data/storage',
+    );
     const tmpDir = join(storageRoot, 'landing-assets', `tmp-${cloneId}`);
     const finalDir = join(storageRoot, 'landing-assets', pageId);
     try {
       await rename(tmpDir, finalDir);
     } catch (err: any) {
       if (err.code !== 'ENOENT') {
-        this.logger.warn(`Не удалось перенести ассеты клона ${cloneId} → страница ${pageId}: ${err}`);
+        this.logger.warn(
+          `Не удалось перенести ассеты клона ${cloneId} → страница ${pageId}: ${err}`,
+        );
       }
       // ENOENT — у клона не было ассетов (например обычная HTML-страница без
       // внешних ресурсов) или cloneId не из реального /pages/clone-preview —
@@ -137,19 +180,31 @@ export class ScreenshotService {
 
   /** Публичная раздача локально сохранённого ассета — см. public-pages.controller.ts. */
   assetPath(pageId: string, filename: string): string {
-    const storageRoot = this.config.get<string>('STORAGE_ROOT', '/data/storage');
+    const storageRoot = this.config.get<string>(
+      'STORAGE_ROOT',
+      '/data/storage',
+    );
     return join(storageRoot, 'landing-assets', pageId, filename);
   }
 
   /** Раздача ассета ДО сохранения страницы — см. pages.controller.ts clonePreviewAsset(). */
   tmpClonedAssetPath(cloneId: string, filename: string): string {
-    const storageRoot = this.config.get<string>('STORAGE_ROOT', '/data/storage');
+    const storageRoot = this.config.get<string>(
+      'STORAGE_ROOT',
+      '/data/storage',
+    );
     return join(storageRoot, 'landing-assets', `tmp-${cloneId}`, filename);
   }
 
   async deleteAssets(pageId: string): Promise<void> {
-    const storageRoot = this.config.get<string>('STORAGE_ROOT', '/data/storage');
-    await rm(join(storageRoot, 'landing-assets', pageId), { recursive: true, force: true });
+    const storageRoot = this.config.get<string>(
+      'STORAGE_ROOT',
+      '/data/storage',
+    );
+    await rm(join(storageRoot, 'landing-assets', pageId), {
+      recursive: true,
+      force: true,
+    });
   }
 }
 

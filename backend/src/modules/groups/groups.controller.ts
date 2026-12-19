@@ -8,7 +8,7 @@ import {
   Post,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
-import { Roles } from '../auth/roles.decorator';
+import { Permissions } from '../auth/permissions.decorator';
 import { GroupsService } from './groups.service';
 import { CreateGroupDto, UpdateGroupDto } from './dto/group.dto';
 
@@ -19,33 +19,36 @@ export class GroupsController {
   constructor(private readonly groups: GroupsService) {}
 
   @Get()
+  @Permissions('employees:read')
   list() {
     return this.groups.list();
   }
 
   @Get(':id')
+  @Permissions('employees:read')
   get(@Param('id') id: string) {
     return this.groups.get(id);
   }
 
   @Get(':id/users')
+  @Permissions('employees:read')
   members(@Param('id') id: string) {
     return this.groups.members(id);
   }
 
-  @Roles('ADMIN', 'EDITOR')
+  @Permissions('employees:manage')
   @Post()
   create(@Body() dto: CreateGroupDto) {
     return this.groups.create(dto);
   }
 
-  @Roles('ADMIN', 'EDITOR')
+  @Permissions('employees:manage')
   @Patch(':id')
   update(@Param('id') id: string, @Body() dto: UpdateGroupDto) {
     return this.groups.update(id, dto);
   }
 
-  @Roles('ADMIN')
+  @Permissions('employees:manage')
   @Delete(':id')
   remove(@Param('id') id: string) {
     return this.groups.remove(id);

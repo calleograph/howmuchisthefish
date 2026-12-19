@@ -1,6 +1,13 @@
-import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import {
+  ConflictException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
-import { CreateCustomFieldDto, UpdateCustomFieldDto } from './dto/custom-field.dto';
+import {
+  CreateCustomFieldDto,
+  UpdateCustomFieldDto,
+} from './dto/custom-field.dto';
 
 @Injectable()
 export class CustomFieldsService {
@@ -11,14 +18,19 @@ export class CustomFieldsService {
   }
 
   async get(id: string) {
-    const field = await this.prisma.customFieldDef.findUnique({ where: { id } });
+    const field = await this.prisma.customFieldDef.findUnique({
+      where: { id },
+    });
     if (!field) throw new NotFoundException('Доп. поле не найдено');
     return field;
   }
 
   async create(dto: CreateCustomFieldDto) {
-    const existing = await this.prisma.customFieldDef.findUnique({ where: { key: dto.key } });
-    if (existing) throw new ConflictException('Поле с таким ключом уже существует');
+    const existing = await this.prisma.customFieldDef.findUnique({
+      where: { key: dto.key },
+    });
+    if (existing)
+      throw new ConflictException('Поле с таким ключом уже существует');
     return this.prisma.customFieldDef.create({
       data: {
         key: dto.key,

@@ -1,3 +1,5 @@
+> **Статус:** документ предыдущей версии (v0.3–0.4), частично устарел. Актуальные материалы v1.0 — в [00-README.md](00-README.md) (architecture.md, feature-matrix.md, current-state.md, SECURITY.md, INSTALL.md).
+
 # Матрица функциональной полноты — версия 0.3.0
 
 Легенда:

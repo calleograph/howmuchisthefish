@@ -30,7 +30,7 @@ function Tabs({
         // а flex-row — исключение для vertical. Из-за этого TabsContent
         // вставал СБОКУ от TabsList, а не под ним (например, полностью ломало
         // поле URL во вкладке "Клонировать по адресу" — сжато до 22px).
-        "group/tabs flex flex-col gap-2 data-[orientation=vertical]:flex-row",
+        "group/tabs flex flex-col gap-4 data-[orientation=vertical]:flex-row",
         className
       )}
       {...props}

@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Body,
   Controller,
   Get,
@@ -7,15 +8,21 @@ import {
   Patch,
   Post,
   Query,
+  Req,
   Res,
+  UploadedFile,
+  UseInterceptors,
 } from '@nestjs/common';
-import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
-import type { Response } from 'express';
+import { FileInterceptor } from '@nestjs/platform-express';
+import { ApiBearerAuth, ApiConsumes, ApiTags } from '@nestjs/swagger';
+import type { Request, Response } from 'express';
 import { createReadStream, existsSync } from 'fs';
 import { basename, join } from 'path';
-import { Roles } from '../auth/roles.decorator';
+import { Permissions } from '../auth/permissions.decorator';
 import { Public } from '../auth/public.decorator';
 import { PagesService } from './pages.service';
+import { PagesArchiveService } from './archive.service';
+import type { Principal } from '../auth/permissions';
 import { ScreenshotService } from './screenshot.service';
 import { CreatePageDto, UpdatePageDto, CloneUrlDto } from './dto/page.dto';
 import { EXT_CONTENT_TYPE } from './asset-content-type';
@@ -27,9 +34,11 @@ export class PagesController {
   constructor(
     private readonly pages: PagesService,
     private readonly screenshots: ScreenshotService,
+    private readonly pagesArchive: PagesArchiveService,
   ) {}
 
   @Get()
+  @Permissions('content:read')
   list(@Query('includeArchived') includeArchived?: string) {
     return this.pages.list(includeArchived === 'true');
   }
@@ -55,11 +64,15 @@ export class PagesController {
     const filePath = this.screenshots.tmpClonedAssetPath(cloneId, safeFilename);
     if (!existsSync(filePath)) throw new NotFoundException('Ресурс не найден');
     const ext = safeFilename.split('.').pop()?.toLowerCase() ?? '';
-    res.set('Content-Type', EXT_CONTENT_TYPE[ext] ?? 'application/octet-stream');
+    res.set(
+      'Content-Type',
+      EXT_CONTENT_TYPE[ext] ?? 'application/octet-stream',
+    );
     createReadStream(filePath).pipe(res);
   }
 
   @Get(':id')
+  @Permissions('content:read')
   get(@Param('id') id: string) {
     return this.pages.get(id);
   }
@@ -76,17 +89,68 @@ export class PagesController {
   async screenshot(@Param('id') id: string, @Res() res: Response) {
     const page = await this.pages.get(id);
     const storageRoot = process.env.STORAGE_ROOT ?? '/data/storage';
-    if (!page.screenshotPath) throw new NotFoundException('Превью ещё не создано');
+    if (!page.screenshotPath)
+      throw new NotFoundException('Превью ещё не создано');
     const filePath = join(storageRoot, page.screenshotPath);
-    if (!existsSync(filePath)) throw new NotFoundException('Превью ещё не создано');
+    if (!existsSync(filePath))
+      throw new NotFoundException('Превью ещё не создано');
     res.set('Content-Type', 'image/png');
     createReadStream(filePath).pipe(res);
   }
 
-  @Roles('ADMIN', 'EDITOR')
+  @Permissions('content:manage')
   @Post()
   create(@Body() dto: CreatePageDto) {
     return this.pages.create(dto);
+  }
+
+  @Permissions('content:manage')
+  @ApiConsumes('multipart/form-data')
+  @UseInterceptors(
+    FileInterceptor('file', {
+      limits: { fileSize: 10 * 1024 * 1024 },
+    }),
+  )
+  @Post('import-archive')
+  importArchive(
+    @UploadedFile() file: Express.Multer.File,
+    @Body()
+    body: {
+      name?: string;
+      slug?: string;
+      formEnabled?: string;
+      capturesCredentials?: string;
+      domainId?: string;
+    },
+    @Req() req: Request & { user: Principal },
+  ) {
+    if (!file?.buffer?.length)
+      throw new BadRequestException('ZIP-файл не передан');
+    return this.pagesArchive.importArchive(
+      file.buffer,
+      {
+        name: body.name ?? '',
+        slug: body.slug ?? '',
+        formEnabled:
+          body.formEnabled === undefined ? true : body.formEnabled === 'true',
+        capturesCredentials: body.capturesCredentials === 'true',
+        domainId: body.domainId || undefined,
+      },
+      req.user.id,
+      req.ip,
+    );
+  }
+
+  @Permissions('content:read')
+  @Get(':id/export-archive')
+  async exportArchive(@Param('id') id: string, @Res() res: Response) {
+    const { filename, buffer } = await this.pagesArchive.exportArchive(id);
+    res.setHeader('Content-Type', 'application/zip');
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename*=UTF-8''${encodeURIComponent(filename)}`,
+    );
+    res.send(buffer);
   }
 
   // Граббер страниц: получает готовый HTML по URL (headless-рендер, не
@@ -94,25 +158,25 @@ export class PagesController {
   // администратор видит результат в редакторе и сам решает, сохранять ли,
   // прежде чем он станет реальным лендингом кампании. См. docs/SECURITY.md
   // "Граббер страниц" про ограничения (CSP/anti-cloning/authwalled сайты).
-  @Roles('ADMIN', 'EDITOR')
+  @Permissions('content:manage')
   @Post('clone-preview')
   clonePreview(@Body() dto: CloneUrlDto) {
     return this.pages.clonePreview(dto.url);
   }
 
-  @Roles('ADMIN', 'EDITOR')
+  @Permissions('content:manage')
   @Patch(':id')
   update(@Param('id') id: string, @Body() dto: UpdatePageDto) {
     return this.pages.update(id, dto);
   }
 
-  @Roles('ADMIN', 'EDITOR')
+  @Permissions('content:manage')
   @Post(':id/duplicate')
   duplicate(@Param('id') id: string) {
     return this.pages.duplicate(id);
   }
 
-  @Roles('ADMIN', 'EDITOR')
+  @Permissions('content:manage')
   @Post(':id/archive')
   archive(@Param('id') id: string) {
     return this.pages.archive(id);

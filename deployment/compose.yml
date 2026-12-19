@@ -44,9 +44,16 @@ services:
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:?Задайте PUBLIC_BASE_URL в .env (https://ваш-домен)}
       CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-}
       JWT_SECRET: ${JWT_SECRET:?Задайте JWT_SECRET в .env (openssl rand -hex 32)}
-      JWT_EXPIRES_IN: 24h
+      JWT_EXPIRES_IN: 15m
+      REFRESH_TTL_DAYS: ${REFRESH_TTL_DAYS:-7}
       APP_MASTER_KEY: ${APP_MASTER_KEY:?Задайте APP_MASTER_KEY в .env (openssl rand -hex 32)}
       CREDENTIAL_ENCRYPTION_KEY: ${CREDENTIAL_ENCRYPTION_KEY:-}
+      SEED_ADMIN_EMAIL: ${SEED_ADMIN_EMAIL:-admin@example.local}
+      SEED_ADMIN_PASSWORD: ${SEED_ADMIN_PASSWORD:-}
+      TRACKING_SECRET: ${TRACKING_SECRET:-}
+      COOKIE_SECURE: "true"
+      REQUIRE_MFA_FOR_ADMINS: ${REQUIRE_MFA_FOR_ADMINS:-true}
+      METRICS_TOKEN: ${METRICS_TOKEN:-}
       STORAGE_ROOT: /data/storage
       LOG_LEVEL: ${LOG_LEVEL:-info}
       RATE_LIMIT_TTL_SECONDS: 60
@@ -56,13 +63,12 @@ services:
       OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-}
       OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:-}
       OIDC_REDIRECT_URI: ${OIDC_REDIRECT_URI:-}
-      SAML_ENABLED: ${SAML_ENABLED:-false}
-      SAML_IDP_METADATA_URL: ${SAML_IDP_METADATA_URL:-}
-      SAML_ENTITY_ID: ${SAML_ENTITY_ID:-}
+      OIDC_DEFAULT_ROLE: ${OIDC_DEFAULT_ROLE:-VIEWER}
       # Пусто по умолчанию — без профиля screenshots сервис не запущен,
       # backend сам определяет недоступность по ошибке соединения и просто
       # не создаёт превью, не падает (см. pages/screenshot.service.ts).
       SCREENSHOT_SERVICE_URL: ${SCREENSHOT_SERVICE_URL:-http://screenshot-service:4000}
+      SCREENSHOT_INTERNAL_TOKEN: ${SCREENSHOT_INTERNAL_TOKEN:-}
       # Каталог обмена с root-helper (scripts/root-helper/) — backend пишет
       # request.json, root-служба на хосте читает и выполняет обновление/
       # бэкап (у контейнера нет доступа к Docker socket, см. docs/UPDATE.md).
@@ -106,6 +112,9 @@ services:
       context: ../screenshot-service
     profiles: ["screenshots"]
     restart: unless-stopped
+    environment:
+      INTERNAL_TOKEN: ${SCREENSHOT_INTERNAL_TOKEN:-}
+      CHROMIUM_NO_SANDBOX: "true"
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4000/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 15s

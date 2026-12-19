@@ -19,6 +19,8 @@ export default defineConfig({
       '/api': 'http://localhost:3000',
       '/lp': 'http://localhost:3000',
       '/t': 'http://localhost:3000',
+      '/q': 'http://localhost:3000',
+      '/metrics': 'http://localhost:3000',
       '/health': 'http://localhost:3000',
     },
   },

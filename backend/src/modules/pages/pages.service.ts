@@ -24,7 +24,9 @@ export class PagesService {
   // (см. domains.service.ts verify()).
   private async assertDomainUsable(domainId: string | null | undefined) {
     if (!domainId) return;
-    const domain = await this.prisma.domain.findUnique({ where: { id: domainId } });
+    const domain = await this.prisma.domain.findUnique({
+      where: { id: domainId },
+    });
     if (!domain) throw new NotFoundException('Домен не найден');
     if (domain.verificationStatus !== 'VERIFIED') {
       throw new BadRequestException(
@@ -46,7 +48,11 @@ export class PagesService {
           });
         }
       })
-      .catch((err) => this.logger.warn(`Не удалось обновить превью страницы ${pageId}: ${err}`));
+      .catch((err) =>
+        this.logger.warn(
+          `Не удалось обновить превью страницы ${pageId}: ${err}`,
+        ),
+      );
   }
 
   list(includeArchived = false) {
@@ -63,7 +69,10 @@ export class PagesService {
   }
 
   async getBySlug(slug: string) {
-    const page = await this.prisma.landingPage.findUnique({ where: { slug } });
+    const page = await this.prisma.landingPage.findUnique({
+      where: { slug },
+      include: { domain: true },
+    });
     if (!page || page.isArchived)
       throw new NotFoundException('Страница не найдена');
     return page;
@@ -87,7 +96,8 @@ export class PagesService {
         domainId: dto.domainId,
       },
     });
-    if (dto.cloneId) await this.screenshots.commitClonedAssets(dto.cloneId, page.id);
+    if (dto.cloneId)
+      await this.screenshots.commitClonedAssets(dto.cloneId, page.id);
     this.regenerateScreenshot(page.id, page.htmlSource);
     return page;
   }
@@ -105,7 +115,11 @@ export class PagesService {
   // сохранения. cloneId возвращается клиенту и должен быть передан обратно
   // в CreatePageDto.cloneId при сохранении — иначе ассеты останутся orphan.
   async clonePreview(url: string) {
-    const { html: rawHtml, cloneId, assetCount } = await this.screenshots.clone(url);
+    const {
+      html: rawHtml,
+      cloneId,
+      assetCount,
+    } = await this.screenshots.clone(url);
     const htmlSource = rewriteFormsForCapture(rawHtml);
     return { htmlSource, sourceUrl: url, cloneId, assetCount };
   }

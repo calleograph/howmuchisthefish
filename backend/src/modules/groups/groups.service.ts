@@ -31,7 +31,13 @@ export class GroupsService {
       seen.add(id);
       const own = directCounts.get(id) ?? 0;
       const children = childrenByParent.get(id) ?? [];
-      return own + children.reduce((sum, childId) => sum + recursiveCount(childId, seen), 0);
+      return (
+        own +
+        children.reduce(
+          (sum, childId) => sum + recursiveCount(childId, seen),
+          0,
+        )
+      );
     };
     return groups.map((g) => ({
       ...g,

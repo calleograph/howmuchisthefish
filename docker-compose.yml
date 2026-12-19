@@ -1,0 +1,92 @@
+# Локальный запуск и демо: docker compose up -d
+#   приложение  — http://localhost:8080
+#   Mailpit     — http://localhost:8025 (SMTP 127.0.0.1:1025)
+#   демо-вход   — admin@example.local / DevAdmin12345! (или SEED_ADMIN_PASSWORD)
+# Для production используйте deployment/compose.yml + scripts/install.sh (см. README).
+name: howmuchisthefish-dev
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: hmf
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-hmf_dev_password}
+      POSTGRES_DB: hmf
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U hmf -d hmf"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  backend:
+    build:
+      context: ./backend
+    environment:
+      NODE_ENV: development
+      PORT: 3000
+      DATABASE_URL: postgresql://hmf:${DB_PASSWORD:-hmf_dev_password}@postgres:5432/hmf
+      JWT_SECRET: ${JWT_SECRET:-dev-jwt-secret-change-in-production-0123456789}
+      APP_MASTER_KEY: ${APP_MASTER_KEY:-dev-master-key-change-in-production-0123456789}
+      CREDENTIAL_ENCRYPTION_KEY: ${CREDENTIAL_ENCRYPTION_KEY:-dev-credential-key-change-in-production-012345}
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:8080}
+      STORAGE_ROOT: /data/storage
+      LOG_LEVEL: info
+      SMTP_ALLOW_INSECURE: "true"
+      REQUIRE_MFA_FOR_ADMINS: "false"
+      COOKIE_SECURE: "false"
+      SEED_DEMO: "true"
+      SEED_ADMIN_EMAIL: admin@example.local
+      SEED_ADMIN_PASSWORD: ${SEED_ADMIN_PASSWORD:-DevAdmin12345!}
+      SMTP_HOST: mailpit
+      SMTP_PORT: 1025
+      SCREENSHOT_SERVICE_URL: http://screenshot-service:4000
+      SCREENSHOT_INTERNAL_TOKEN: ${SCREENSHOT_INTERNAL_TOKEN:-dev-internal-token-change-me}
+      SCHEDULER_INTERVAL_MS: 5000
+    command: sh -c "npx prisma migrate deploy && node prisma/seed.js && node dist/main.js"
+    volumes:
+      - storage:/data/storage
+    depends_on:
+      postgres:
+        condition: service_healthy
+      mailpit:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 15s
+
+  frontend:
+    build:
+      context: ./frontend
+    ports:
+      - "${APP_PORT:-8080}:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+
+  mailpit:
+    image: axllent/mailpit:v1.21
+    ports:
+      - "127.0.0.1:1025:1025"
+      - "127.0.0.1:8025:8025"
+
+  screenshot-service:
+    build:
+      context: ./screenshot-service
+    environment:
+      INTERNAL_TOKEN: ${SCREENSHOT_INTERNAL_TOKEN:-dev-internal-token-change-me}
+      CHROMIUM_NO_SANDBOX: "true"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4000/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+volumes:
+  pgdata:
+  storage:

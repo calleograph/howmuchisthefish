@@ -16,6 +16,7 @@ import { Badge } from '@/components/ui/badge'
 import { Plus, Globe, RefreshCw, Trash2, Copy } from 'lucide-react'
 import { toast } from 'sonner'
 import { ReportButton } from '@/components/ReportButton'
+import { PageHeader } from '@/components/PageHeader'
 
 interface Domain {
   id: string
@@ -85,60 +86,57 @@ export default function DomainsPage() {
 
   return (
     <div className="flex flex-col gap-6">
-      <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <h1 className="text-2xl font-semibold">Домены</h1>
-          <p className="text-muted-foreground">
-            Домены, которыми ваша организация вправе распоряжаться, для публикации учебных страниц вместо общего
-            адреса системы.
+      <PageHeader
+        title="Домены"
+        description={
+          <>
+            Домены для публикации учебных страниц вместо общего адреса системы.
             {tlsManaged === false && (
-              <>
-                {' '}
-                HTTPS-сертификат для подтверждённого домена нужно настроить в вашем reverse-proxy самостоятельно —
-                автоматический выпуск доступен только при встроенном HTTPS (Caddy).
-              </>
+              <> Сертификат подтверждённого домена настраивается в reverse-proxy (автовыпуск — только с Caddy).</>
             )}
-          </p>
-        </div>
-        <div className="flex gap-2">
-          <ReportButton type="domains" label="Отчёт по доменам" />
-        <Dialog open={createOpen} onOpenChange={setCreateOpen}>
-          <DialogTrigger
-            render={
-              <Button>
-                <Plus className="size-4" />
-                Добавить домен
-              </Button>
-            }
-          />
-          <DialogContent className="max-w-[480px]">
-            <DialogHeader>
-              <DialogTitle>Новый домен</DialogTitle>
-            </DialogHeader>
-            <div className="flex flex-col gap-4">
-              <div className="flex flex-col gap-2">
-                <Label htmlFor="hostname">Домен</Label>
-                <Input
-                  id="hostname"
-                  placeholder="training.example-org.com"
-                  value={hostname}
-                  onChange={(e) => setHostname(e.target.value)}
-                />
-                <p className="text-sm text-muted-foreground">
-                  Без схемы и пути — только имя домена. После добавления нужно подтвердить владение TXT-записью.
-                </p>
-              </div>
-              <Button
-                onClick={() => createMutation.mutate()}
-                disabled={!hostname || createMutation.isPending}
-              >
-                Добавить
-              </Button>
-            </div>
-          </DialogContent>
-        </Dialog>
-        </div>
-      </div>
+          </>
+        }
+        actions={
+          <>
+            <ReportButton type="domains" label="Отчёт по доменам" />
+            <Dialog open={createOpen} onOpenChange={setCreateOpen}>
+              <DialogTrigger
+                render={
+                  <Button>
+                    <Plus className="size-4" />
+                    Добавить домен
+                  </Button>
+                }
+              />
+              <DialogContent className="sm:max-w-[480px]">
+                <DialogHeader>
+                  <DialogTitle>Новый домен</DialogTitle>
+                </DialogHeader>
+                <div className="flex flex-col gap-4">
+                  <div className="flex flex-col gap-2">
+                    <Label htmlFor="hostname">Домен</Label>
+                    <Input
+                      id="hostname"
+                      placeholder="training.example-org.com"
+                      value={hostname}
+                      onChange={(e) => setHostname(e.target.value)}
+                    />
+                    <p className="text-sm text-muted-foreground">
+                      Без схемы и пути — только имя домена. После добавления нужно подтвердить владение TXT-записью.
+                    </p>
+                  </div>
+                  <Button
+                    onClick={() => createMutation.mutate()}
+                    disabled={!hostname || createMutation.isPending}
+                  >
+                    Добавить
+                  </Button>
+                </div>
+              </DialogContent>
+            </Dialog>
+          </>
+        }
+      />
 
       {isLoading ? (
         <p className="text-muted-foreground">Загрузка…</p>
@@ -238,7 +236,7 @@ function VerificationDialog({ domainId, onClose }: { domainId: string | null; on
 
   return (
     <Dialog open={!!domainId} onOpenChange={(v) => !v && onClose()}>
-      <DialogContent className="max-w-[560px]">
+      <DialogContent className="sm:max-w-[560px]">
         <DialogHeader>
           <DialogTitle>Подтверждение владения доменом</DialogTitle>
         </DialogHeader>

@@ -17,6 +17,15 @@ import {
 } from 'lucide-react'
 import { toast } from 'sonner'
 
+const CAMPAIGN_STATUS_LABEL: Record<string, string> = {
+  DRAFT: 'Черновик',
+  SCHEDULED: 'Запланирована',
+  RUNNING: 'Запущена',
+  PAUSED: 'На паузе',
+  FINISHED: 'Завершена',
+  FAILED: 'Ошибка',
+}
+
 type ActionType = 'EMAIL_SENT' | 'EMAIL_OPENED' | 'LINK_CLICKED' | 'FORM_SUBMITTED' | 'REPORTED_PHISHING'
 
 interface Action {
@@ -77,7 +86,7 @@ export default function EmployeeDetailPage() {
             а тап-зона выросла до стандартных 44px (было 20px по высоте). */}
         <Link
           to="/employees"
-          className="-mx-2 mb-2 inline-flex min-h-11 items-center gap-1 px-2 text-sm text-muted-foreground hover:underline"
+          className="-mx-2 mb-1 inline-flex min-h-11 items-center gap-1 px-2 text-sm text-muted-foreground hover:underline"
         >
           <ArrowLeft className="size-3.5" />
           Назад к сотрудникам
@@ -86,8 +95,8 @@ export default function EmployeeDetailPage() {
           <Skeleton className="h-8 w-64" />
         ) : (
           <>
-            <h1 className="text-2xl font-semibold">{data?.fullName}</h1>
-            <p className="text-muted-foreground">
+            <h1 className="text-2xl leading-tight font-semibold tracking-tight">{data?.fullName}</h1>
+            <p className="mt-1 text-sm text-muted-foreground">
               {data?.email}
               {data?.department ? ` · ${data.department}` : ''}
               {data?.position ? ` · ${data.position}` : ''}
@@ -126,7 +135,7 @@ function CampaignHistoryCard({ campaign }: { campaign: CampaignHistory }) {
               {campaign.campaignName}
             </Link>
           </CardTitle>
-          <Badge variant="outline">{campaign.campaignStatus}</Badge>
+          <Badge variant="outline">{CAMPAIGN_STATUS_LABEL[campaign.campaignStatus] ?? campaign.campaignStatus}</Badge>
         </div>
       </CardHeader>
       <CardContent className="flex flex-col gap-3">

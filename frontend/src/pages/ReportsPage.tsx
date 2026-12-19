@@ -8,6 +8,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Badge } from '@/components/ui/badge'
 import { ShieldCheck, X, Download } from 'lucide-react'
 import { ReportButton } from '@/components/ReportButton'
+import { PageHeader } from '@/components/PageHeader'
 import { downloadFile } from '@/lib/api'
 
 interface EmployeeRow {
@@ -66,24 +67,24 @@ export default function ReportsPage() {
 
   return (
     <div className="flex flex-col gap-6">
-      <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <h1 className="text-2xl font-semibold">Аналитика</h1>
-          <p className="text-muted-foreground">Срезы по сотрудникам и группам</p>
-        </div>
-        <div className="flex items-center gap-2">
-          <ReportButton type="analytics" label="Отчёт по аналитике" />
-        </div>
-        {filter && (
-          <div className="flex items-center gap-2 rounded-lg border bg-muted/30 px-3 py-2 text-sm">
-            <span className="text-muted-foreground">Фильтр:</span>
-            <span className="font-medium">{filter.label}</span>
-            <Button variant="ghost" size="icon-sm" onClick={() => setSearchParams({})} aria-label="Сбросить фильтр">
-              <X className="size-3.5" />
-            </Button>
-          </div>
-        )}
-      </div>
+      <PageHeader
+        title="Аналитика"
+        description="Срезы по сотрудникам и группам"
+        actions={
+          <>
+            {filter && (
+              <div className="flex min-h-11 items-center gap-2 rounded-lg border bg-muted/30 pr-1 pl-3 text-sm">
+                <span className="text-muted-foreground">Фильтр:</span>
+                <span className="font-medium">{filter.label}</span>
+                <Button variant="ghost" size="icon" onClick={() => setSearchParams({})} aria-label="Сбросить фильтр">
+                  <X className="size-4" />
+                </Button>
+              </div>
+            )}
+            <ReportButton type="analytics" label="Отчёт по аналитике" />
+          </>
+        }
+      />
 
       <Tabs defaultValue="employees">
         <TabsList>

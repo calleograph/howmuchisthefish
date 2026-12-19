@@ -13,7 +13,10 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Plus, Server, CheckCircle2, XCircle, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { UpdateTab } from './settings/UpdateTab'
+import { SystemTab } from './settings/SystemTab'
+import { IntegrationsTab } from './settings/IntegrationsTab'
 import { ReportButton } from '@/components/ReportButton'
+import { PageHeader } from '@/components/PageHeader'
 
 interface SmtpConfig {
   id: string
@@ -22,12 +25,14 @@ interface SmtpConfig {
   port: number
   secure: boolean
   fromAddress: string
+  maxPerMinute: number | null
   hasPassword: boolean
   lastTestOk: boolean | null
 }
 
 export default function SettingsPage() {
   const queryClient = useQueryClient()
+  const [tab, setTab] = useState('smtp')
   const [open, setOpen] = useState(false)
   const [name, setName] = useState('')
   const [host, setHost] = useState('')
@@ -36,6 +41,7 @@ export default function SettingsPage() {
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
   const [fromAddress, setFromAddress] = useState('')
+  const [maxPerMinute, setMaxPerMinute] = useState('')
 
   const { data: smtps } = useQuery({
     queryKey: ['smtps'],
@@ -52,6 +58,7 @@ export default function SettingsPage() {
         username: username || undefined,
         password: password || undefined,
         fromAddress,
+        maxPerMinute: maxPerMinute ? Number(maxPerMinute) : undefined,
       }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['smtps'] })
@@ -73,64 +80,83 @@ export default function SettingsPage() {
 
   return (
     <div className="flex flex-col gap-6">
-      <div>
-        <h1 className="text-2xl font-semibold">Настройки</h1>
-        <p className="text-muted-foreground">SMTP-подключения и обслуживание системы</p>
-      </div>
+      <PageHeader
+        title="Настройки"
+        description="Системные настройки, SMTP, интеграции и обслуживание"
+        actions={
+          tab === 'smtp' ? (
+            <>
+              <ReportButton type="smtp" label="Отчёт по SMTP" />
+              <Dialog open={open} onOpenChange={setOpen}>
+                <DialogTrigger
+                  render={
+                    <Button>
+                      <Plus className="size-4" />
+                      Новое подключение
+                    </Button>
+                  }
+                />
+                <DialogContent className="sm:max-w-[460px]">
+                  <DialogHeader>
+                    <DialogTitle>Новое SMTP-подключение</DialogTitle>
+                  </DialogHeader>
+                  <div className="flex flex-col gap-4">
+                    <Field label="Название" value={name} onChange={setName} />
+                    <Field label="Хост" value={host} onChange={setHost} placeholder="smtp.example.com" />
+                    <Field label="Порт" value={port} onChange={setPort} />
+                    <div className="flex items-center gap-2">
+                      <Switch checked={secure} onCheckedChange={setSecure} />
+                      <Label>TLS/STARTTLS</Label>
+                    </div>
+                    <Field label="Пользователь (опционально)" value={username} onChange={setUsername} />
+                    <Field label="Пароль (опционально)" value={password} onChange={setPassword} type="password" />
+                    <Field
+                      label="Адрес отправителя"
+                      value={fromAddress}
+                      onChange={setFromAddress}
+                      placeholder="security-training@example.local"
+                    />
+                    <Field
+                      label="Лимит писем в минуту через профиль (опционально)"
+                      value={maxPerMinute}
+                      onChange={setMaxPerMinute}
+                      placeholder="например 60"
+                    />
+                    <Button
+                      onClick={() => createMutation.mutate()}
+                      disabled={!name || !host || !fromAddress || createMutation.isPending}
+                    >
+                      {createMutation.isPending ? 'Сохранение…' : 'Сохранить'}
+                    </Button>
+                  </div>
+                </DialogContent>
+              </Dialog>
+            </>
+          ) : undefined
+        }
+      />
 
-      <Tabs defaultValue="smtp">
-        <TabsList>
+      <Tabs value={tab} onValueChange={(v) => setTab(v ?? 'smtp')}>
+        <TabsList className="flex-wrap">
+          <TabsTrigger value="system">Система</TabsTrigger>
           <TabsTrigger value="smtp">SMTP</TabsTrigger>
+          <TabsTrigger value="integrations">Интеграции</TabsTrigger>
           <TabsTrigger value="maintenance">Обслуживание</TabsTrigger>
           <TabsTrigger value="update">Обновление</TabsTrigger>
         </TabsList>
 
-        <TabsContent value="smtp" className="flex flex-col gap-4">
-          <div className="flex justify-end gap-2">
-            <ReportButton type="smtp" label="Отчёт по SMTP" />
-            <Dialog open={open} onOpenChange={setOpen}>
-              <DialogTrigger
-                render={
-                  <Button>
-                    <Plus className="size-4" />
-                    Новое подключение
-                  </Button>
-                }
-              />
-              <DialogContent>
-                <DialogHeader>
-                  <DialogTitle>Новое SMTP-подключение</DialogTitle>
-                </DialogHeader>
-                <div className="flex flex-col gap-4">
-                  <Field label="Название" value={name} onChange={setName} />
-                  <Field label="Хост" value={host} onChange={setHost} placeholder="smtp.example.com" />
-                  <Field label="Порт" value={port} onChange={setPort} />
-                  <div className="flex items-center gap-2">
-                    <Switch checked={secure} onCheckedChange={setSecure} />
-                    <Label>TLS/STARTTLS</Label>
-                  </div>
-                  <Field label="Пользователь (опционально)" value={username} onChange={setUsername} />
-                  <Field label="Пароль (опционально)" value={password} onChange={setPassword} type="password" />
-                  <Field
-                    label="Адрес отправителя"
-                    value={fromAddress}
-                    onChange={setFromAddress}
-                    placeholder="security-training@example.local"
-                  />
-                  <Button
-                    onClick={() => createMutation.mutate()}
-                    disabled={!name || !host || !fromAddress || createMutation.isPending}
-                  >
-                    {createMutation.isPending ? 'Сохранение…' : 'Сохранить'}
-                  </Button>
-                </div>
-              </DialogContent>
-            </Dialog>
-          </div>
+        <TabsContent value="system">
+          <SystemTab />
+        </TabsContent>
 
+        <TabsContent value="integrations">
+          <IntegrationsTab />
+        </TabsContent>
+
+        <TabsContent value="smtp" className="flex flex-col gap-4">
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             {smtps?.map((smtp) => (
-              <Card key={smtp.id}>
+              <Card key={smtp.id} className="h-full">
                 <CardHeader className="flex flex-row items-center justify-between pb-2">
                   <CardTitle className="flex items-center gap-2 text-base">
                     <Server className="size-4" />
@@ -139,15 +165,20 @@ export default function SettingsPage() {
                   {smtp.lastTestOk === true && <CheckCircle2 className="size-4 text-success" />}
                   {smtp.lastTestOk === false && <XCircle className="size-4 text-destructive" />}
                 </CardHeader>
-                <CardContent className="flex flex-col gap-2">
+                <CardContent className="flex flex-1 flex-col gap-2">
                   <p className="text-sm text-muted-foreground">
                     {smtp.host}:{smtp.port} {smtp.secure && <Badge variant="outline">TLS</Badge>}
                   </p>
                   <p className="text-sm">От: {smtp.fromAddress}</p>
-                  <TestButton
-                    smtpId={smtp.id}
-                    onTest={(toAddress) => testMutation.mutate({ id: smtp.id, toAddress })}
-                  />
+                  {smtp.maxPerMinute ? (
+                    <p className="text-sm text-muted-foreground">Лимит профиля: {smtp.maxPerMinute} писем/мин</p>
+                  ) : null}
+                  <div className="mt-auto pt-1">
+                    <TestButton
+                      smtpId={smtp.id}
+                      onTest={(toAddress) => testMutation.mutate({ id: smtp.id, toAddress })}
+                    />
+                  </div>
                 </CardContent>
               </Card>
             ))}
