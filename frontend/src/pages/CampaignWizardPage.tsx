@@ -63,6 +63,7 @@ export default function CampaignWizardPage() {
   const [segmentCondition, setSegmentCondition] = useState('LINK_CLICKED')
   const [randomCount, setRandomCount] = useState('10')
   const [randomGroupId, setRandomGroupId] = useState('')
+  const [trainingCourseId, setTrainingCourseId] = useState('')
   const [sendRateLimit, setSendRateLimit] = useState('10')
   const [scheduledAt, setScheduledAt] = useState('')
 
@@ -91,6 +92,10 @@ export default function CampaignWizardPage() {
     queryKey: ['domains'],
     queryFn: () => api.get<{ id: string; hostname: string }[]>('/domains').then((r) => r.data),
   })
+  const { data: trainingCourses } = useQuery({
+    queryKey: ['training-courses'],
+    queryFn: () => api.get<NamedOption[]>('/training-courses').then((r) => r.data),
+  })
 
   const selectedPage = pages?.find((p) => p.id === pageId)
   const selectedPageDomain = selectedPage?.domainId
@@ -105,6 +110,8 @@ export default function CampaignWizardPage() {
         pageId,
         smtpConfigId,
         sendRateLimit: sendRateLimit ? Number(sendRateLimit) : undefined,
+        trainingCourseId: trainingCourseId || undefined,
+        postActions: trainingCourseId ? [{ trigger: 'submit', type: 'training' }] : undefined,
         groupIds: targetMode === 'group' && groupId ? [groupId] : undefined,
         segment:
           targetMode === 'segment' && segmentCampaignId
@@ -292,6 +299,18 @@ export default function CampaignWizardPage() {
                   {selectedPageDomain ? ` — на домене ${selectedPageDomain.hostname}` : ' — на общем адресе системы'}
                 </p>
               )}
+              <div className="border-t pt-3">
+                <SelectField
+                  label="Обучающая страница после отправки формы (необязательно)"
+                  value={trainingCourseId}
+                  onChange={setTrainingCourseId}
+                  options={trainingCourses}
+                />
+                <p className="mt-1 text-sm text-muted-foreground">
+                  Post-action «Обучение»: сотрудник увидит разбор инцидента. Другие post-actions (редирект, тег,
+                  чёрный список) можно добавить в карточке кампании.
+                </p>
+              </div>
             </div>
           )}
 
@@ -349,6 +368,7 @@ export default function CampaignWizardPage() {
                 value={`${selectedPage?.name ?? '—'} (/lp/${selectedPage?.slug ?? ''}${selectedPageDomain ? `, домен ${selectedPageDomain.hostname}` : ''})`}
               />
               <SummaryRow label="SMTP" value={smtps?.find((s) => s.id === smtpConfigId)?.name ?? '—'} />
+              <SummaryRow label="Обучение после формы" value={trainingCourses?.find((c) => c.id === trainingCourseId)?.name ?? '—'} />
               <SummaryRow label="Скорость отправки" value={`${sendRateLimit} писем/мин`} />
               <SummaryRow
                 label="Расписание"

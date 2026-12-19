@@ -13,6 +13,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Plus, Server, CheckCircle2, XCircle, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { UpdateTab } from './settings/UpdateTab'
+import { SystemTab } from './settings/SystemTab'
+import { IntegrationsTab } from './settings/IntegrationsTab'
 import { ReportButton } from '@/components/ReportButton'
 
 interface SmtpConfig {
@@ -75,15 +77,25 @@ export default function SettingsPage() {
     <div className="flex flex-col gap-6">
       <div>
         <h1 className="text-2xl font-semibold">Настройки</h1>
-        <p className="text-muted-foreground">SMTP-подключения и обслуживание системы</p>
+        <p className="text-muted-foreground">Системные настройки, SMTP, интеграции и обслуживание</p>
       </div>
 
       <Tabs defaultValue="smtp">
-        <TabsList>
+        <TabsList className="flex-wrap">
+          <TabsTrigger value="system">Система</TabsTrigger>
           <TabsTrigger value="smtp">SMTP</TabsTrigger>
+          <TabsTrigger value="integrations">Интеграции</TabsTrigger>
           <TabsTrigger value="maintenance">Обслуживание</TabsTrigger>
           <TabsTrigger value="update">Обновление</TabsTrigger>
         </TabsList>
+
+        <TabsContent value="system">
+          <SystemTab />
+        </TabsContent>
+
+        <TabsContent value="integrations">
+          <IntegrationsTab />
+        </TabsContent>
 
         <TabsContent value="smtp" className="flex flex-col gap-4">
           <div className="flex justify-end gap-2">
