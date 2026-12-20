@@ -63,10 +63,10 @@
 ## 6. Документация и выпуск
 
 - [x] `CHANGELOG.md` (1.2.0), `docs/V1.2_LOG.md`, `docs/V1.2_FINAL_REPORT.md`, `docs/V1.2_OWNER_QUESTIONS.md` (итог Q1–Q4), `docs/RELEASE_CHECKLIST.md`
-- [ ] PR `feat/v1.2` → `main` создан и смержен (CI PR зелёный)
-- [ ] Тег `v1.2.0` отправлен; Release workflow дождался зелёного CI и опубликовал GitHub Release
-- [ ] Образы `ghcr.io/calleograph/howmuchisthefish-backend:1.2.0` и `...-frontend:1.2.0` (+ `latest`) опубликованы
-- [ ] `scripts/root-helper/check_update.sh` видит последнюю версию `1.2.0` (GitHub Releases API)
+- [x] PR [#4](https://github.com/calleograph/howmuchisthefish/pull/4) `feat/v1.2` → `main` смержен (CI PR и `main` зелёные)
+- [x] Тег `v1.2.0` отправлен; Release workflow дождался зелёного CI и опубликовал GitHub Release (https://github.com/calleograph/howmuchisthefish/releases/tag/v1.2.0)
+- [x] Образы `ghcr.io/calleograph/howmuchisthefish-backend:1.2.0` и `...-frontend:1.2.0` (+ `latest`) опубликованы (manifest проверен)
+- [x] `scripts/root-helper/check_update.sh` видит последнюю версию `1.2.0` (GitHub Releases API → `currentVersion=1.2.0, latestVersion=1.2.0`)
 - [ ] Стенд `192.168.1.107` обновлён до v1.2.0 после бэкапа и проверен (ожидает доступ от владельца)
 
 ## 7. Подпись
