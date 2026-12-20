@@ -2332,6 +2332,144 @@ async function main() {
     );
 
     await step(
+      'V12-01: персональные ссылки для каждого получателя — клик определяется по сотруднику',
+      async () => {
+        const created = await api('POST', '/api/campaigns', {
+          token: operatorToken,
+          body: {
+            name: 'Персональные ссылки e2e',
+            templateId,
+            pageId,
+            smtpConfigId: smtpId,
+            employeeIds: [employeeIds[0], employeeIds[1]],
+            postCampaignNotify: false,
+            sendRateLimit: 600,
+          },
+        });
+        assert.equal(created.status, 201, JSON.stringify(created.body));
+        const cid = created.body.id;
+        assert.equal(created.body.targets.length, 2);
+        const targets = created.body.targets;
+        const tokens = targets.map((t) => t.trackingToken);
+        assert.equal(
+          new Set(tokens).size,
+          2,
+          'у каждой цели свой trackingToken',
+        );
+        const targetA = targets.find(
+          (t) => t.employee.email === 'anna@example.org',
+        );
+        const targetB = targets.find(
+          (t) => t.employee.email === 'boris@example.org',
+        );
+        assert.ok(targetA && targetB);
+
+        const beforeMails = smtpMessages.length;
+        const started = await api('POST', `/api/campaigns/${cid}/start`, {
+          token: operatorToken,
+        });
+        assert.equal(started.status, 201, JSON.stringify(started.body));
+        await waitFor(
+          async () => {
+            const sent = await prisma.emailDispatch.count({
+              where: { campaignId: cid, state: 'SENT' },
+            });
+            return sent === 2 && smtpMessages.length >= beforeMails + 2;
+          },
+          { timeout: 20000, label: 'персональные письма SENT' },
+        );
+        const decodeMail = (raw) =>
+          raw
+            .replace(/=\r?\n/g, '')
+            .replace(/=([0-9A-Fa-f]{2})/g, (_, hex) =>
+              String.fromCharCode(parseInt(hex, 16)),
+            );
+        const mailByToken = new Map();
+        for (const raw of smtpMessages.slice(beforeMails)) {
+          const mail = decodeMail(raw);
+          const tokenMatch = /\/t\/redirect\?token=(t1\.[^"&\s<]+)/.exec(mail);
+          assert.ok(
+            tokenMatch,
+            'в письме есть персональная ссылка /t/redirect',
+          );
+          const signed = decodeURIComponent(tokenMatch[1]);
+          const rawToken = signed.split('.')[1];
+          mailByToken.set(rawToken, { mail, signed });
+        }
+        assert.ok(mailByToken.has(tokens[0]), 'письмо цели 1 найдено');
+        assert.ok(mailByToken.has(tokens[1]), 'письмо цели 2 найдено');
+        assert.notEqual(
+          mailByToken.get(targetA.trackingToken).signed,
+          mailByToken.get(targetB.trackingToken).signed,
+          'подписанные ссылки разных сотрудников различаются',
+        );
+
+        // Клик без JS по ссылке Анны: должен записаться ровно её цели.
+        const mailA = mailByToken.get(targetA.trackingToken).mail;
+        const hrefMatch = /href="(http:\/\/[^"]*\/t\/redirect\?[^"]+)"/.exec(
+          mailA,
+        );
+        assert.ok(hrefMatch, 'HTML-ссылка Анны переписана на /t/redirect');
+        const redirectUrl = new URL(hrefMatch[1].replace(/&amp;/g, '&'));
+        const redirected = await api(
+          'GET',
+          `${redirectUrl.pathname}${redirectUrl.search}`,
+        );
+        assert.equal(redirected.status, 302, redirected.text);
+        assert.match(
+          redirected.headers.get('location') || '',
+          /\/lp\/e2e-login\?token=t1\./,
+        );
+
+        const clickedA = await prisma.campaignEvent.count({
+          where: {
+            campaignId: cid,
+            targetId: targetA.id,
+            type: 'LINK_CLICKED',
+          },
+        });
+        const clickedB = await prisma.campaignEvent.count({
+          where: {
+            campaignId: cid,
+            targetId: targetB.id,
+            type: 'LINK_CLICKED',
+          },
+        });
+        assert.equal(clickedA, 1, 'клик Анны записан на её цель');
+        assert.equal(clickedB, 0, 'клик не записан на Бориса');
+        const eventsApi = await api('GET', `/api/campaigns/${cid}/events`, {
+          token: operatorToken,
+        });
+        assert.equal(eventsApi.status, 200);
+        const clickEvents = eventsApi.body.filter(
+          (e) => e.type === 'LINK_CLICKED',
+        );
+        assert.equal(clickEvents.length, 1);
+        assert.equal(
+          clickEvents[0].target?.employee?.email,
+          'anna@example.org',
+          'событие клика содержит сотрудника, который перешёл по ссылке',
+        );
+        const userStats = await api(
+          'GET',
+          `/api/reports/user-stats?from=2000-01-01&to=2099-12-31&search=anna@example.org`,
+          { token: operatorToken },
+        );
+        assert.equal(userStats.status, 200);
+        const annaStat = userStats.body.items.find(
+          (u) => u.email === 'anna@example.org',
+        );
+        assert.ok(annaStat && annaStat.clicked >= 1 && annaStat.incidents >= 1);
+
+        // Убираем тестовую кампанию.
+        await api('POST', `/api/campaigns/${cid}/finish`, {
+          token: operatorToken,
+        });
+        await api('DELETE', `/api/campaigns/${cid}`, { token: operatorToken });
+      },
+    );
+
+    await step(
       'V12-04: ручной CRUD сотрудников, группы, customFields, реактивация, история и источник',
       async () => {
         const fields = await api('GET', '/api/custom-fields', {

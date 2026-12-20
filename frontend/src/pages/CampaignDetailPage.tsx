@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, downloadFile, errorMessage } from "@/lib/api";
@@ -145,6 +145,7 @@ export default function CampaignDetailPage() {
   const [scheduleAt, setScheduleAt] = useState("");
   const [testOpen, setTestOpen] = useState(false);
   const [testEmail, setTestEmail] = useState("");
+  const [onlyCaught, setOnlyCaught] = useState(false);
 
   const { data: campaign } = useQuery({
     queryKey: ["campaigns", id],
@@ -210,6 +211,31 @@ export default function CampaignDetailPage() {
     enabled: !!id,
   });
 
+  // Кто именно перешёл по ссылке и кто ввёл данные: статусы по targetId из
+  // событий кампании (у каждого письма/ссылки персональный подписанный токен).
+  const eventsByTarget = useMemo(() => {
+    const map = new Map<string, Set<string>>();
+    for (const ev of (events ?? []) as Array<{
+      targetId?: string;
+      type?: string;
+    }>) {
+      if (!ev.targetId || !ev.type) continue;
+      const set = map.get(ev.targetId) ?? new Set<string>();
+      set.add(ev.type);
+      map.set(ev.targetId, set);
+    }
+    return map;
+  }, [events]);
+  const allTargets: Array<any> = campaign?.targets ?? [];
+  const isCaught = (targetId: string) => {
+    const set = eventsByTarget.get(targetId);
+    return !!set && (set.has("FORM_SUBMITTED") || set.has("LINK_CLICKED"));
+  };
+  const caughtCount = allTargets.filter((t) => isCaught(t.id)).length;
+  const visibleTargets = onlyCaught
+    ? allTargets.filter((t) => isCaught(t.id))
+    : allTargets;
+
   const invalidate = () => {
     queryClient.invalidateQueries({ queryKey: ["campaigns"] });
     queryClient.invalidateQueries({ queryKey: ["campaigns", id] });
@@ -229,47 +255,59 @@ export default function CampaignDetailPage() {
 
   const scheduleCampaign = useMutation({
     mutationFn: async () => {
-      const iso = new Date(scheduleAt).toISOString()
-      if (status === 'SCHEDULED') {
-        await api.post(`/campaigns/${id}/draft`)
+      const iso = new Date(scheduleAt).toISOString();
+      if (status === "SCHEDULED") {
+        await api.post(`/campaigns/${id}/draft`);
       }
-      return api.post(`/campaigns/${id}/schedule`, { scheduledAt: iso }).then((r) => r.data)
+      return api
+        .post(`/campaigns/${id}/schedule`, { scheduledAt: iso })
+        .then((r) => r.data);
     },
     onSuccess: () => {
-      setScheduleOpen(false)
-      setScheduleAt('')
-      invalidate()
-      toast.success(status === 'SCHEDULED' ? 'Расписание перенесено' : 'Кампания запланирована')
+      setScheduleOpen(false);
+      setScheduleAt("");
+      invalidate();
+      toast.success(
+        status === "SCHEDULED"
+          ? "Расписание перенесено"
+          : "Кампания запланирована",
+      );
     },
-    onError: (err) => toast.error(errorMessage(err, 'Не удалось запланировать кампанию')),
-  })
+    onError: (err) =>
+      toast.error(errorMessage(err, "Не удалось запланировать кампанию")),
+  });
 
   const duplicateCampaign = useMutation({
-    mutationFn: () => api.post<{ id: string }>(`/campaigns/${id}/duplicate`).then((r) => r.data),
+    mutationFn: () =>
+      api
+        .post<{ id: string }>(`/campaigns/${id}/duplicate`)
+        .then((r) => r.data),
     onSuccess: (copy) => {
-      invalidate()
-      toast.success('Создана копия кампании (черновик)')
-      navigate(`/campaigns/${copy.id}`)
+      invalidate();
+      toast.success("Создана копия кампании (черновик)");
+      navigate(`/campaigns/${copy.id}`);
     },
-    onError: (err) => toast.error(errorMessage(err, 'Не удалось дублировать кампанию')),
-  })
+    onError: (err) =>
+      toast.error(errorMessage(err, "Не удалось дублировать кампанию")),
+  });
 
   const testSend = useMutation({
     mutationFn: () =>
       api
-        .post<{ ok: boolean; attachments: number }>('/campaigns/test/send', {
+        .post<{ ok: boolean; attachments: number }>("/campaigns/test/send", {
           campaignId: id,
           toAddress: testEmail.trim(),
         })
         .then((r) => r.data),
     onSuccess: (res) => {
-      setTestOpen(false)
+      setTestOpen(false);
       toast.success(
-        `Тестовое письмо отправлено${res.attachments ? ` (вложений: ${res.attachments})` : ''} — проверьте почту и ссылки`,
-      )
+        `Тестовое письмо отправлено${res.attachments ? ` (вложений: ${res.attachments})` : ""} — проверьте почту и ссылки`,
+      );
     },
-    onError: (err) => toast.error(errorMessage(err, 'Не удалось отправить тестовое письмо')),
-  })
+    onError: (err) =>
+      toast.error(errorMessage(err, "Не удалось отправить тестовое письмо")),
+  });
 
   const removeCampaign = useMutation({
     mutationFn: () => api.delete(`/campaigns/${id}`),
@@ -1266,11 +1304,23 @@ export default function CampaignDetailPage() {
       </Card>
 
       <Card>
-        <CardHeader>
-          <CardTitle className="text-base">Участники и активность</CardTitle>
-          <CardDescription>
-            Откройте ленту действий участника: время, гео, IP, введённые поля
-          </CardDescription>
+        <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+          <div className="flex flex-col gap-1">
+            <CardTitle className="text-base">Участники и активность</CardTitle>
+            <CardDescription>
+              Кто перешёл по ссылке и кто ввёл данные. Откройте ленту действий
+              участника: время, гео, IP, введённые поля.
+            </CardDescription>
+          </div>
+          <Button
+            variant={onlyCaught ? "default" : "outline"}
+            size="sm"
+            className="min-h-11 shrink-0"
+            aria-pressed={onlyCaught}
+            onClick={() => setOnlyCaught((v) => !v)}
+          >
+            Только попавшиеся: {caughtCount}
+          </Button>
         </CardHeader>
         <CardContent>
           <Table>
@@ -1278,68 +1328,109 @@ export default function CampaignDetailPage() {
               <TableRow>
                 <TableHead>Сотрудник</TableHead>
                 <TableHead>Подразделение</TableHead>
+                <TableHead>Что сделал</TableHead>
                 <TableHead>Проверка пароля</TableHead>
                 <TableHead>Уведомление</TableHead>
                 <TableHead className="text-right">Активность</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
-              {campaign?.targets?.map((t: any) => (
-                <TableRow key={t.id}>
-                  <TableCell>
-                    <div className="font-medium">
-                      {t.employee
-                        ? `${t.employee.firstName} ${t.employee.lastName}`
+              {visibleTargets.map((t: any) => {
+                const types = eventsByTarget.get(t.id) ?? new Set<string>();
+                const submitted = types.has("FORM_SUBMITTED");
+                const clicked = types.has("LINK_CLICKED");
+                const opened = types.has("EMAIL_OPENED");
+                const reported = types.has("REPORTED_PHISHING");
+                return (
+                  <TableRow
+                    key={t.id}
+                    className={
+                      submitted
+                        ? "bg-destructive/5"
+                        : clicked
+                          ? "bg-warning/5"
+                          : undefined
+                    }
+                  >
+                    <TableCell>
+                      <div className="font-medium">
+                        {t.employee
+                          ? `${t.employee.firstName} ${t.employee.lastName}`
+                          : "—"}
+                      </div>
+                      <div className="text-xs text-muted-foreground">
+                        {t.employee?.email ?? "—"}
+                      </div>
+                    </TableCell>
+                    <TableCell className="text-sm">
+                      {t.employee?.department ?? "Не определено"}
+                    </TableCell>
+                    <TableCell>
+                      <div className="flex flex-wrap gap-1">
+                        {submitted && (
+                          <Badge variant="destructive">Ввёл данные</Badge>
+                        )}
+                        {clicked && (
+                          <Badge variant="secondary">Перешёл по ссылке</Badge>
+                        )}
+                        {opened && !clicked && !submitted && (
+                          <Badge variant="outline">Открыл письмо</Badge>
+                        )}
+                        {reported && (
+                          <Badge className="bg-success text-success-foreground">
+                            Сообщил о фишинге
+                          </Badge>
+                        )}
+                        {!submitted && !clicked && !opened && !reported && (
+                          <span className="text-muted-foreground">—</span>
+                        )}
+                      </div>
+                    </TableCell>
+                    <TableCell>
+                      <Badge
+                        variant={
+                          t.reviewStatus === "ACTIVE"
+                            ? "destructive"
+                            : t.reviewStatus === "INACTIVE"
+                              ? "secondary"
+                              : "outline"
+                        }
+                      >
+                        {REVIEW_STATUS_LABEL[t.reviewStatus ?? "UNREVIEWED"] ??
+                          t.reviewStatus ??
+                          "Не проверен"}
+                      </Badge>
+                    </TableCell>
+                    <TableCell className="text-xs text-muted-foreground">
+                      {t.notifiedAt
+                        ? new Date(t.notifiedAt).toLocaleString("ru-RU")
                         : "—"}
-                    </div>
-                    <div className="text-xs text-muted-foreground">
-                      {t.employee?.email ?? "—"}
-                    </div>
-                  </TableCell>
-                  <TableCell className="text-sm">
-                    {t.employee?.department ?? "Не определено"}
-                  </TableCell>
-                  <TableCell>
-                    <Badge
-                      variant={
-                        t.reviewStatus === "ACTIVE"
-                          ? "destructive"
-                          : t.reviewStatus === "INACTIVE"
-                            ? "secondary"
-                            : "outline"
-                      }
-                    >
-                      {REVIEW_STATUS_LABEL[t.reviewStatus ?? "UNREVIEWED"] ??
-                        t.reviewStatus ??
-                        "Не проверен"}
-                    </Badge>
-                  </TableCell>
-                  <TableCell className="text-xs text-muted-foreground">
-                    {t.notifiedAt
-                      ? new Date(t.notifiedAt).toLocaleString("ru-RU")
-                      : "—"}
-                  </TableCell>
-                  <TableCell className="text-right">
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      nativeButton={false}
-                      render={
-                        <Link to={`/campaigns/${id}/participants/${t.id}`} />
-                      }
-                    >
-                      Активность
-                    </Button>
-                  </TableCell>
-                </TableRow>
-              ))}
-              {campaign?.targets?.length === 0 && (
+                    </TableCell>
+                    <TableCell className="text-right">
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        className="min-h-11"
+                        nativeButton={false}
+                        render={
+                          <Link to={`/campaigns/${id}/participants/${t.id}`} />
+                        }
+                      >
+                        Активность
+                      </Button>
+                    </TableCell>
+                  </TableRow>
+                );
+              })}
+              {visibleTargets.length === 0 && (
                 <TableRow>
                   <TableCell
-                    colSpan={5}
+                    colSpan={6}
                     className="text-center text-muted-foreground"
                   >
-                    Участников нет
+                    {onlyCaught && allTargets.length > 0
+                      ? "Пока никто не перешёл по ссылке и не ввёл данные"
+                      : "Участников нет"}
                   </TableCell>
                 </TableRow>
               )}

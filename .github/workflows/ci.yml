@@ -137,6 +137,18 @@ jobs:
         run: docker build -t hmf-frontend-ci:test ./frontend
       - name: Собрать screenshot-service
         run: docker build -t hmf-screenshot-ci:test ./screenshot-service
+      - name: Самопроверка screenshot-service — старт, fail-closed токен, реальный скриншот
+        run: |
+          docker run -d --name screenshot-selfcheck -e INTERNAL_TOKEN=ci-test-token hmf-screenshot-ci:test
+          ok=0
+          for i in $(seq 1 20); do
+            if docker exec screenshot-selfcheck node -e "fetch('http://127.0.0.1:4000/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))" >/dev/null 2>&1; then ok=1; break; fi
+            sleep 1
+          done
+          if [ "$ok" != "1" ]; then docker logs screenshot-selfcheck; docker rm -f screenshot-selfcheck; exit 1; fi
+          docker exec screenshot-selfcheck node -e "fetch('http://127.0.0.1:4000/screenshot',{method:'POST',headers:{'Content-Type':'application/json','X-Internal-Token':'ci-test-token'},body:JSON.stringify({html:'<h1>ci</h1>'})}).then(async r=>{const b=await r.arrayBuffer();if(!r.ok||b.byteLength<100){console.error('bad screenshot',r.status,b.byteLength);process.exit(1)}console.log('screenshot ok',b.byteLength)}).catch(e=>{console.error(e);process.exit(1)})"
+          docker rm -f screenshot-selfcheck
+          if docker run --rm hmf-screenshot-ci:test >/dev/null 2>&1; then echo "screenshot-service без токена не должен стартовать"; exit 1; else echo "fail-closed ok"; fi
       - name: Самопроверка backend-образа — контейнер стартует без MODULE_NOT_FOUND
         run: |
           docker run -d --name backend-selfcheck \
