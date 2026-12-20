@@ -49,7 +49,10 @@ async function step(name, fn) {
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-async function waitFor(fn, { timeout = 15000, interval = 150, label = 'condition' } = {}) {
+async function waitFor(
+  fn,
+  { timeout = 15000, interval = 150, label = 'condition' } = {},
+) {
   const started = Date.now();
   let last;
   while (Date.now() - started < timeout) {
@@ -80,7 +83,13 @@ async function api(method, path, { token, body, cookie, headers = {} } = {}) {
     json = undefined;
   }
   const setCookies = res.headers.getSetCookie ? res.headers.getSetCookie() : [];
-  return { status: res.status, headers: res.headers, text, body: json, setCookies };
+  return {
+    status: res.status,
+    headers: res.headers,
+    text,
+    body: json,
+    setCookies,
+  };
 }
 
 function refreshCookieFrom(res) {
@@ -113,12 +122,26 @@ function generateTotp(secret) {
   buf.writeUInt32BE(counter >>> 0, 4);
   const hmac = createHmac('sha1', base32Decode(secret)).update(buf).digest();
   const offset = hmac[hmac.length - 1] & 0x0f;
-  const code = ((hmac[offset] & 0x7f) << 24) | ((hmac[offset + 1] & 0xff) << 16) | ((hmac[offset + 2] & 0xff) << 8) | (hmac[offset + 3] & 0xff);
+  const code =
+    ((hmac[offset] & 0x7f) << 24) |
+    ((hmac[offset + 1] & 0xff) << 16) |
+    ((hmac[offset + 2] & 0xff) << 8) |
+    (hmac[offset + 3] & 0xff);
   return String(code % 1000000).padStart(6, '0');
 }
 function signRedirect(rawToken, url) {
-  const key = Buffer.from(hkdfSync('sha256', Buffer.from(JWT_SECRET), Buffer.from('hmf-tracking-v1'), Buffer.from('redirect'), 32));
-  return createHmac('sha256', key).update(`redirect:${rawToken}:${url}`).digest('base64url');
+  const key = Buffer.from(
+    hkdfSync(
+      'sha256',
+      Buffer.from(JWT_SECRET),
+      Buffer.from('hmf-tracking-v1'),
+      Buffer.from('redirect'),
+      32,
+    ),
+  );
+  return createHmac('sha256', key)
+    .update(`redirect:${rawToken}:${url}`)
+    .digest('base64url');
 }
 
 // ---------- Локальный SMTP-приёмник ----------
@@ -149,15 +172,18 @@ function startFakeSmtp() {
           const line = buffer.slice(0, idx);
           buffer = buffer.slice(idx + 2);
           const cmd = line.slice(0, 4).toUpperCase();
-          if (cmd === 'EHLO' || cmd === 'HELO') socket.write('250-localhost\r\n250 SIZE 10485760\r\n');
-          else if (cmd === 'MAIL' || cmd === 'RCPT') socket.write('250 2.1.0 OK\r\n');
+          if (cmd === 'EHLO' || cmd === 'HELO')
+            socket.write('250-localhost\r\n250 SIZE 10485760\r\n');
+          else if (cmd === 'MAIL' || cmd === 'RCPT')
+            socket.write('250 2.1.0 OK\r\n');
           else if (cmd === 'DATA') {
             inData = true;
             socket.write('354 End data with <CR><LF>.<CR><LF>\r\n');
           } else if (cmd === 'QUIT') {
             socket.write('221 Bye\r\n');
             socket.end();
-          } else if (cmd === 'RSET' || cmd === 'NOOP') socket.write('250 OK\r\n');
+          } else if (cmd === 'RSET' || cmd === 'NOOP')
+            socket.write('250 OK\r\n');
           else socket.write('250 OK\r\n');
         }
       });
@@ -175,7 +201,10 @@ function startWebhookReceiver() {
       const chunks = [];
       req.on('data', (c) => chunks.push(c));
       req.on('end', () => {
-        webhookRequests.push({ headers: req.headers, body: Buffer.concat(chunks).toString('utf8') });
+        webhookRequests.push({
+          headers: req.headers,
+          body: Buffer.concat(chunks).toString('utf8'),
+        });
         res.writeHead(200, { 'Content-Type': 'text/plain' });
         res.end('ok');
       });
@@ -190,7 +219,9 @@ async function cleanDatabase() {
     `SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename <> '_prisma_migrations'`,
   );
   if (tables.length) {
-    await prisma.$executeRawUnsafe(`TRUNCATE TABLE ${tables.map((t) => `"${t.tablename}"`).join(', ')} RESTART IDENTITY CASCADE`);
+    await prisma.$executeRawUnsafe(
+      `TRUNCATE TABLE ${tables.map((t) => `"${t.tablename}"`).join(', ')} RESTART IDENTITY CASCADE`,
+    );
   }
 }
 
@@ -273,77 +304,122 @@ async function main() {
     let auditorToken = '';
     let viewerId = '';
 
-    const login = async (email, pwd = password, totp) => api('POST', '/api/auth/login', { body: { email, password: pwd, totp } });
+    const login = async (email, pwd = password, totp) =>
+      api('POST', '/api/auth/login', { body: { email, password: pwd, totp } });
 
-    await step('health и metrics публичны, версия не раскрывается', async () => {
-      const health = await api('GET', '/health');
-      assert.equal(health.status, 200);
-      assert.deepEqual(health.body, { status: 'ok', checks: { app: 'ok', database: 'ok' } });
-      const metrics = await api('GET', '/metrics');
-      assert.equal(metrics.status, 200);
-      assert.match(metrics.text, /hmf_campaigns_total/);
-    });
-
-    await step('вход администратора, refresh-cookie HttpOnly, создание ролей через API', async () => {
-      const res = await login('admin@example.org');
-      assert.equal(res.status, 200);
-      adminToken = res.body.accessToken;
-      adminCookie = refreshCookieFrom(res);
-      assert.match(adminCookie, /^hmf_refresh=/);
-      const rawCookie = res.setCookies.find((c) => c.startsWith('hmf_refresh='));
-      assert.match(rawCookie, /HttpOnly/i);
-      assert.match(rawCookie, /SameSite=Lax/i);
-      assert.equal(res.body.refreshToken, undefined);
-
-      for (const [email, role] of [
-        ['operator@example.org', 'OPERATOR'],
-        ['viewer@example.org', 'VIEWER'],
-        ['auditor@example.org', 'AUDITOR'],
-      ]) {
-        const created = await api('POST', '/api/users', {
-          token: adminToken,
-          body: { email, firstName: role, lastName: 'Тест', role, password },
+    await step(
+      'health и metrics публичны, версия не раскрывается',
+      async () => {
+        const health = await api('GET', '/health');
+        assert.equal(health.status, 200);
+        assert.deepEqual(health.body, {
+          status: 'ok',
+          checks: { app: 'ok', database: 'ok' },
         });
-        assert.equal(created.status, 201, JSON.stringify(created.body));
-        if (role === 'VIEWER') viewerId = created.body.id;
-      }
-      operatorToken = (await login('operator@example.org')).body.accessToken;
-      viewerToken = (await login('viewer@example.org')).body.accessToken;
-      auditorToken = (await login('auditor@example.org')).body.accessToken;
-      assert.ok(operatorToken && viewerToken && auditorToken);
-    });
+        const metrics = await api('GET', '/metrics');
+        assert.equal(metrics.status, 200);
+        assert.match(metrics.text, /hmf_campaigns_total/);
+      },
+    );
 
-    await step('RBAC deny-by-default: роли не получают лишних прав', async () => {
-      assert.equal((await api('GET', '/api/campaigns')).status, 401);
-      assert.equal((await api('GET', '/api/campaigns', { token: viewerToken })).status, 200);
-      const forbidden = await api('POST', '/api/campaigns', {
-        token: viewerToken,
-        body: { name: 'x', templateId: '00000000-0000-4000-8000-000000000000', pageId: '00000000-0000-4000-8000-000000000000', smtpConfigId: '00000000-0000-4000-8000-000000000000' },
-      });
-      assert.equal(forbidden.status, 403);
-      assert.equal((await api('GET', '/api/audit-logs', { token: viewerToken })).status, 403);
-      assert.equal((await api('GET', '/api/users', { token: operatorToken })).status, 403);
-      assert.equal((await api('GET', '/api/audit-logs', { token: auditorToken })).status, 200);
-      assert.equal((await api('GET', '/api/users', { token: auditorToken })).status, 200);
-    });
+    await step(
+      'вход администратора, refresh-cookie HttpOnly, создание ролей через API',
+      async () => {
+        const res = await login('admin@example.org');
+        assert.equal(res.status, 200);
+        adminToken = res.body.accessToken;
+        adminCookie = refreshCookieFrom(res);
+        assert.match(adminCookie, /^hmf_refresh=/);
+        const rawCookie = res.setCookies.find((c) =>
+          c.startsWith('hmf_refresh='),
+        );
+        assert.match(rawCookie, /HttpOnly/i);
+        assert.match(rawCookie, /SameSite=Lax/i);
+        assert.equal(res.body.refreshToken, undefined);
 
-    await step('refresh: ротация, повтор старой cookie → reuse-detection и отзыв сессии', async () => {
-      const l = await login('viewer@example.org');
-      const cookie1 = refreshCookieFrom(l);
-      const rot = await api('POST', '/api/auth/refresh', { cookie: cookie1 });
-      assert.equal(rot.status, 200);
-      const cookie2 = refreshCookieFrom(rot);
-      assert.notEqual(cookie2, cookie1);
-      const reuse = await api('POST', '/api/auth/refresh', { cookie: cookie1 });
-      assert.equal(reuse.status, 401);
-      const afterReuse = await api('POST', '/api/auth/refresh', { cookie: cookie2 });
-      assert.equal(afterReuse.status, 401);
-      // обычная сессия продолжает работать
-      viewerToken = (await login('viewer@example.org')).body.accessToken;
-    });
+        for (const [email, role] of [
+          ['operator@example.org', 'OPERATOR'],
+          ['viewer@example.org', 'VIEWER'],
+          ['auditor@example.org', 'AUDITOR'],
+        ]) {
+          const created = await api('POST', '/api/users', {
+            token: adminToken,
+            body: { email, firstName: role, lastName: 'Тест', role, password },
+          });
+          assert.equal(created.status, 201, JSON.stringify(created.body));
+          if (role === 'VIEWER') viewerId = created.body.id;
+        }
+        operatorToken = (await login('operator@example.org')).body.accessToken;
+        viewerToken = (await login('viewer@example.org')).body.accessToken;
+        auditorToken = (await login('auditor@example.org')).body.accessToken;
+        assert.ok(operatorToken && viewerToken && auditorToken);
+      },
+    );
+
+    await step(
+      'RBAC deny-by-default: роли не получают лишних прав',
+      async () => {
+        assert.equal((await api('GET', '/api/campaigns')).status, 401);
+        assert.equal(
+          (await api('GET', '/api/campaigns', { token: viewerToken })).status,
+          200,
+        );
+        const forbidden = await api('POST', '/api/campaigns', {
+          token: viewerToken,
+          body: {
+            name: 'x',
+            templateId: '00000000-0000-4000-8000-000000000000',
+            pageId: '00000000-0000-4000-8000-000000000000',
+            smtpConfigId: '00000000-0000-4000-8000-000000000000',
+          },
+        });
+        assert.equal(forbidden.status, 403);
+        assert.equal(
+          (await api('GET', '/api/audit-logs', { token: viewerToken })).status,
+          403,
+        );
+        assert.equal(
+          (await api('GET', '/api/users', { token: operatorToken })).status,
+          403,
+        );
+        assert.equal(
+          (await api('GET', '/api/audit-logs', { token: auditorToken })).status,
+          200,
+        );
+        assert.equal(
+          (await api('GET', '/api/users', { token: auditorToken })).status,
+          200,
+        );
+      },
+    );
+
+    await step(
+      'refresh: ротация, повтор старой cookie → reuse-detection и отзыв сессии',
+      async () => {
+        const l = await login('viewer@example.org');
+        const cookie1 = refreshCookieFrom(l);
+        const rot = await api('POST', '/api/auth/refresh', { cookie: cookie1 });
+        assert.equal(rot.status, 200);
+        const cookie2 = refreshCookieFrom(rot);
+        assert.notEqual(cookie2, cookie1);
+        const reuse = await api('POST', '/api/auth/refresh', {
+          cookie: cookie1,
+        });
+        assert.equal(reuse.status, 401);
+        const afterReuse = await api('POST', '/api/auth/refresh', {
+          cookie: cookie2,
+        });
+        assert.equal(afterReuse.status, 401);
+        // обычная сессия продолжает работать
+        viewerToken = (await login('viewer@example.org')).body.accessToken;
+      },
+    );
 
     await step('API-токен: scopes, отзыв, отсутствие лишних прав', async () => {
-      const created = await api('POST', '/api/api-tokens', { token: operatorToken, body: { name: 'ci', scopes: ['campaigns:read'] } });
+      const created = await api('POST', '/api/api-tokens', {
+        token: operatorToken,
+        body: { name: 'ci', scopes: ['campaigns:read'] },
+      });
       assert.equal(created.status, 201, JSON.stringify(created.body));
       assert.equal(created.body.tokenHash, undefined);
       const token = created.body.token;
@@ -351,51 +427,99 @@ async function main() {
       assert.equal((await api('GET', '/api/campaigns', { token })).status, 200);
       const denied = await api('POST', '/api/campaigns', {
         token,
-        body: { name: 'x', templateId: '00000000-0000-4000-8000-000000000000', pageId: '00000000-0000-4000-8000-000000000000', smtpConfigId: '00000000-0000-4000-8000-000000000000' },
+        body: {
+          name: 'x',
+          templateId: '00000000-0000-4000-8000-000000000000',
+          pageId: '00000000-0000-4000-8000-000000000000',
+          smtpConfigId: '00000000-0000-4000-8000-000000000000',
+        },
       });
       assert.equal(denied.status, 403);
-      assert.equal((await api('DELETE', `/api/api-tokens/${created.body.id}`, { token: operatorToken })).status, 200);
+      assert.equal(
+        (
+          await api('DELETE', `/api/api-tokens/${created.body.id}`, {
+            token: operatorToken,
+          })
+        ).status,
+        200,
+      );
       assert.equal((await api('GET', '/api/campaigns', { token })).status, 401);
       // нельзя выдать право, которого нет у создателя
-      const escalate = await api('POST', '/api/api-tokens', { token: operatorToken, body: { name: 'bad', scopes: ['secrets:reveal'] } });
+      const escalate = await api('POST', '/api/api-tokens', {
+        token: operatorToken,
+        body: { name: 'bad', scopes: ['secrets:reveal'] },
+      });
       assert.equal(escalate.status, 400);
     });
 
-    await step('TOTP: настройка, включение, обязательный код при входе, неверный код', async () => {
-      const setup = await api('POST', '/api/auth/totp/setup', { token: viewerToken });
-      assert.equal(setup.status, 200);
-      assert.match(setup.body.otpauthUrl, /^otpauth:\/\/totp\//);
-      assert.match(setup.body.qrDataUrl, /^data:image\/png/);
-      const enable = await api('POST', '/api/auth/totp/enable', { token: viewerToken, body: { code: generateTotp(setup.body.secret) } });
-      assert.equal(enable.status, 200);
-      const noCode = await login('viewer@example.org');
-      assert.equal(noCode.status, 401);
-      assert.equal(noCode.body.code, 'TOTP_REQUIRED');
-      const badCode = await login('viewer@example.org', password, '000000');
-      assert.equal(badCode.status, 401);
-      const ok = await login('viewer@example.org', password, generateTotp(setup.body.secret));
-      assert.equal(ok.status, 200);
-      viewerToken = ok.body.accessToken;
-      // сброс TOTP администратором возвращает вход без кода
-      assert.equal((await api('POST', `/api/users/${viewerId}/reset-totp`, { token: adminToken })).status, 201);
-      viewerToken = (await login('viewer@example.org')).body.accessToken;
-    });
+    await step(
+      'TOTP: настройка, включение, обязательный код при входе, неверный код',
+      async () => {
+        const setup = await api('POST', '/api/auth/totp/setup', {
+          token: viewerToken,
+        });
+        assert.equal(setup.status, 200);
+        assert.match(setup.body.otpauthUrl, /^otpauth:\/\/totp\//);
+        assert.match(setup.body.qrDataUrl, /^data:image\/png/);
+        const enable = await api('POST', '/api/auth/totp/enable', {
+          token: viewerToken,
+          body: { code: generateTotp(setup.body.secret) },
+        });
+        assert.equal(enable.status, 200);
+        const noCode = await login('viewer@example.org');
+        assert.equal(noCode.status, 401);
+        assert.equal(noCode.body.code, 'TOTP_REQUIRED');
+        const badCode = await login('viewer@example.org', password, '000000');
+        assert.equal(badCode.status, 401);
+        const ok = await login(
+          'viewer@example.org',
+          password,
+          generateTotp(setup.body.secret),
+        );
+        assert.equal(ok.status, 200);
+        viewerToken = ok.body.accessToken;
+        // сброс TOTP администратором возвращает вход без кода
+        assert.equal(
+          (
+            await api('POST', `/api/users/${viewerId}/reset-totp`, {
+              token: adminToken,
+            })
+          ).status,
+          201,
+        );
+        viewerToken = (await login('viewer@example.org')).body.accessToken;
+      },
+    );
 
-    await step('сброс пароля: одноразовая ссылка, смена пароля, повтор ссылки отклоняется', async () => {
-      const link = await api('POST', `/api/users/${viewerId}/reset-password`, { token: adminToken });
-      assert.equal(link.status, 201);
-      const token = new URL(link.body.resetUrl).searchParams.get('token');
-      assert.ok(token);
-      // старый пароль ещё работает до сброса
-      const reset = await api('POST', '/api/auth/reset-password', { body: { token, newPassword: 'NewViewerPass123!' } });
-      assert.equal(reset.status, 200, JSON.stringify(reset.body));
-      assert.equal((await login('viewer@example.org')).status, 401);
-      assert.equal((await login('viewer@example.org', 'NewViewerPass123!')).status, 200);
-      const reuse = await api('POST', '/api/auth/reset-password', { body: { token, newPassword: 'AnotherPass1234!' } });
-      assert.equal(reuse.status, 400);
-      const l = await login('viewer@example.org', 'NewViewerPass123!');
-      viewerToken = l.body.accessToken;
-    });
+    await step(
+      'сброс пароля: одноразовая ссылка, смена пароля, повтор ссылки отклоняется',
+      async () => {
+        const link = await api(
+          'POST',
+          `/api/users/${viewerId}/reset-password`,
+          { token: adminToken },
+        );
+        assert.equal(link.status, 201);
+        const token = new URL(link.body.resetUrl).searchParams.get('token');
+        assert.ok(token);
+        // старый пароль ещё работает до сброса
+        const reset = await api('POST', '/api/auth/reset-password', {
+          body: { token, newPassword: 'NewViewerPass123!' },
+        });
+        assert.equal(reset.status, 200, JSON.stringify(reset.body));
+        assert.equal((await login('viewer@example.org')).status, 401);
+        assert.equal(
+          (await login('viewer@example.org', 'NewViewerPass123!')).status,
+          200,
+        );
+        const reuse = await api('POST', '/api/auth/reset-password', {
+          body: { token, newPassword: 'AnotherPass1234!' },
+        });
+        assert.equal(reuse.status, 400);
+        const l = await login('viewer@example.org', 'NewViewerPass123!');
+        viewerToken = l.body.accessToken;
+      },
+    );
 
     // ---------- Контент ----------
     let templateId = '';
@@ -407,361 +531,829 @@ async function main() {
     const employeeIds = [];
     const blockedEmail = 'blocked@example.org';
 
-    await step('контент: шаблон, страница, SMTP, группа с потомком, сотрудники, чёрный список, обучение', async () => {
-      const tpl = await api('POST', '/api/templates', {
-        token: operatorToken,
-        body: {
-          name: 'Сброс пароля',
-          subject: '{{firstName}}, подтвердите аккаунт',
-          mjmlSource:
-            '<mjml><mj-body><mj-section><mj-column><mj-text>Привет {{firstName}}</mj-text><mj-button href="{{landingPageUrl}}">Войти</mj-button><mj-text>{{reportPhishingUrl}}</mj-text></mj-column></mj-section></mj-body></mjml>',
-        },
-      });
-      assert.equal(tpl.status, 201, JSON.stringify(tpl.body));
-      templateId = tpl.body.id;
+    await step(
+      'контент: шаблон, страница, SMTP, группа с потомком, сотрудники, чёрный список, обучение',
+      async () => {
+        const tpl = await api('POST', '/api/templates', {
+          token: operatorToken,
+          body: {
+            name: 'Сброс пароля',
+            subject: '{{firstName}}, подтвердите аккаунт',
+            mjmlSource:
+              '<mjml><mj-body><mj-section><mj-column><mj-text>Привет {{firstName}}</mj-text><mj-button href="{{landingPageUrl}}">Войти</mj-button><mj-text>{{reportPhishingUrl}}</mj-text></mj-column></mj-section></mj-body></mjml>',
+          },
+        });
+        assert.equal(tpl.status, 201, JSON.stringify(tpl.body));
+        templateId = tpl.body.id;
 
-      // Вложение шаблона: загрузка multipart, затем попадёт в письмо.
-      const attForm = new FormData();
-      attForm.append('file', new Blob(['INVOICE-CONTENT-42'], { type: 'text/plain' }), 'invoice.txt');
-      const attRes = await fetch(`${BASE}/api/templates/${templateId}/attachments`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${operatorToken}` },
-        body: attForm,
-      });
-      const attText = await attRes.text();
-      assert.equal(attRes.status, 201, attText);
-      const att = JSON.parse(attText);
-      assert.equal(att.name, 'invoice.txt');
+        // Вложение шаблона: загрузка multipart, затем попадёт в письмо.
+        const attForm = new FormData();
+        attForm.append(
+          'file',
+          new Blob(['INVOICE-CONTENT-42'], { type: 'text/plain' }),
+          'invoice.txt',
+        );
+        const attRes = await fetch(
+          `${BASE}/api/templates/${templateId}/attachments`,
+          {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${operatorToken}` },
+            body: attForm,
+          },
+        );
+        const attText = await attRes.text();
+        assert.equal(attRes.status, 201, attText);
+        const att = JSON.parse(attText);
+        assert.equal(att.name, 'invoice.txt');
 
-      const page = await api('POST', '/api/pages', {
-        token: operatorToken,
-        body: {
-          name: 'Вход',
-          slug: 'e2e-login',
-          formEnabled: true,
-          capturesCredentials: false,
-          htmlSource: '<html><body><form><input name="login"><input name="password" type="password"><button>Войти</button></form></body></html>',
-        },
-      });
-      assert.equal(page.status, 201, JSON.stringify(page.body));
-      pageId = page.body.id;
+        const page = await api('POST', '/api/pages', {
+          token: operatorToken,
+          body: {
+            name: 'Вход',
+            slug: 'e2e-login',
+            formEnabled: true,
+            capturesCredentials: false,
+            htmlSource:
+              '<html><body><form><input name="login"><input name="password" type="password"><button>Войти</button></form></body></html>',
+          },
+        });
+        assert.equal(page.status, 201, JSON.stringify(page.body));
+        pageId = page.body.id;
 
-      const smtp = await api('POST', '/api/smtps', {
-        token: operatorToken,
-        body: { name: 'Fake SMTP', host: '127.0.0.1', port: smtpPort, secure: false, fromAddress: 'training@example.org' },
-      });
-      assert.equal(smtp.status, 201, JSON.stringify(smtp.body));
-      assert.equal(smtp.body.hasPassword, false);
-      smtpId = smtp.body.id;
+        const smtp = await api('POST', '/api/smtps', {
+          token: operatorToken,
+          body: {
+            name: 'Fake SMTP',
+            host: '127.0.0.1',
+            port: smtpPort,
+            secure: false,
+            fromAddress: 'training@example.org',
+          },
+        });
+        assert.equal(smtp.status, 201, JSON.stringify(smtp.body));
+        assert.equal(smtp.body.hasPassword, false);
+        smtpId = smtp.body.id;
 
-      const group = await api('POST', '/api/groups', { token: operatorToken, body: { name: 'Бухгалтерия' } });
-      assert.equal(group.status, 201);
-      groupId = group.body.id;
-      const child = await api('POST', '/api/groups', { token: operatorToken, body: { name: 'Расчётный отдел', parentGroupId: groupId } });
-      assert.equal(child.status, 201);
-      childGroupId = child.body.id;
+        const group = await api('POST', '/api/groups', {
+          token: operatorToken,
+          body: { name: 'Бухгалтерия' },
+        });
+        assert.equal(group.status, 201);
+        groupId = group.body.id;
+        const child = await api('POST', '/api/groups', {
+          token: operatorToken,
+          body: { name: 'Расчётный отдел', parentGroupId: groupId },
+        });
+        assert.equal(child.status, 201);
+        childGroupId = child.body.id;
 
-      for (const e of [
-        { email: 'anna@example.org', firstName: 'Анна', lastName: 'Иванова' },
-        { email: 'boris@example.org', firstName: 'Борис', lastName: 'Петров' },
-        { email: blockedEmail, firstName: 'Блок', lastName: 'Список' },
-      ]) {
-        const r = await api('POST', '/api/employees', { token: operatorToken, body: e });
-        assert.equal(r.status, 201, JSON.stringify(r.body));
-        employeeIds.push(r.body.id);
-      }
-      const assign = await api('POST', '/api/employees/bulk/assign-group', {
-        token: operatorToken,
-        body: { employeeIds: employeeIds.slice(0, 2), groupId: childGroupId },
-      });
-      assert.equal(assign.status, 201, JSON.stringify(assign.body));
-      const blocked = await api('POST', '/api/blocklist', { token: operatorToken, body: { email: blockedEmail, reason: 'тест' } });
-      assert.equal(blocked.status, 201);
-      const course = await api('POST', '/api/training-courses', {
-        token: operatorToken,
-        body: { name: 'Разбор', type: 'CREDENTIAL', title: 'Что делать', bodyHtml: '<p>Смените пароль.</p>', isDefault: true },
-      });
-      assert.equal(course.status, 201);
-      courseId = course.body.id;
-    });
+        for (const e of [
+          { email: 'anna@example.org', firstName: 'Анна', lastName: 'Иванова' },
+          {
+            email: 'boris@example.org',
+            firstName: 'Борис',
+            lastName: 'Петров',
+          },
+          { email: blockedEmail, firstName: 'Блок', lastName: 'Список' },
+        ]) {
+          const r = await api('POST', '/api/employees', {
+            token: operatorToken,
+            body: e,
+          });
+          assert.equal(r.status, 201, JSON.stringify(r.body));
+          employeeIds.push(r.body.id);
+        }
+        const assign = await api('POST', '/api/employees/bulk/assign-group', {
+          token: operatorToken,
+          body: { employeeIds: employeeIds.slice(0, 2), groupId: childGroupId },
+        });
+        assert.equal(assign.status, 201, JSON.stringify(assign.body));
+        const blocked = await api('POST', '/api/blocklist', {
+          token: operatorToken,
+          body: { email: blockedEmail, reason: 'тест' },
+        });
+        assert.equal(blocked.status, 201);
+        const course = await api('POST', '/api/training-courses', {
+          token: operatorToken,
+          body: {
+            name: 'Разбор',
+            type: 'CREDENTIAL',
+            title: 'Что делать',
+            bodyHtml: '<p>Смените пароль.</p>',
+            isDefault: true,
+          },
+        });
+        assert.equal(course.status, 201);
+        courseId = course.body.id;
+      },
+    );
 
     // ---------- Кампания, доставка, трекинг ----------
     let campaignId = '';
+    let mailRedirectUrl = '';
     let targetId = '';
     let signedToken = '';
     let provisioningEmail = '';
 
-    await step('кампания: группа с потомками, исключения и чёрный список; запуск и реальная доставка через pg-boss + SMTP', async () => {
-      const created = await api('POST', '/api/campaigns', {
-        token: operatorToken,
-        body: {
-          name: 'E2E-кампания',
-          templateId,
-          pageId,
-          smtpConfigId: smtpId,
-          trainingCourseId: courseId,
-          groupIds: [groupId],
-          excludeEmployeeIds: [employeeIds[1]],
-          postActions: [
-            { trigger: 'submit', type: 'training' },
-            { trigger: 'click', type: 'tag', tag: 'clicked' },
-          ],
-          sendRateLimit: 600,
-        },
-      });
-      assert.equal(created.status, 201, JSON.stringify(created.body));
-      campaignId = created.body.id;
-      assert.equal(created.body.targets.length, 1);
-      assert.equal(created.body.targets[0].employee.email, 'anna@example.org');
-      targetId = created.body.targets[0].id;
+    await step(
+      'кампания: группа с потомками, исключения и чёрный список; запуск и реальная доставка через pg-boss + SMTP',
+      async () => {
+        const created = await api('POST', '/api/campaigns', {
+          token: operatorToken,
+          body: {
+            name: 'E2E-кампания',
+            templateId,
+            pageId,
+            smtpConfigId: smtpId,
+            trainingCourseId: courseId,
+            groupIds: [groupId],
+            excludeEmployeeIds: [employeeIds[1]],
+            postActions: [
+              { trigger: 'submit', type: 'training' },
+              { trigger: 'click', type: 'tag', tag: 'clicked' },
+            ],
+            sendRateLimit: 600,
+          },
+        });
+        assert.equal(created.status, 201, JSON.stringify(created.body));
+        campaignId = created.body.id;
+        assert.equal(created.body.targets.length, 1);
+        assert.equal(
+          created.body.targets[0].employee.email,
+          'anna@example.org',
+        );
+        targetId = created.body.targets[0].id;
 
-      const started = await api('POST', `/api/campaigns/${campaignId}/start`, { token: operatorToken });
-      assert.equal(started.status, 201, JSON.stringify(started.body));
-      assert.equal(started.body.status, 'RUNNING');
+        const started = await api(
+          'POST',
+          `/api/campaigns/${campaignId}/start`,
+          { token: operatorToken },
+        );
+        assert.equal(started.status, 201, JSON.stringify(started.body));
+        assert.equal(started.body.status, 'RUNNING');
 
-      const dispatch = await waitFor(
-        async () => {
-          const d = await prisma.emailDispatch.findFirst({ where: { campaignId } });
-          return d && d.state === 'SENT' ? d : null;
-        },
-        { timeout: 20000, label: 'dispatch SENT' },
-      );
-      assert.equal(dispatch.outcome, 'ACCEPTED');
-      assert.equal(await prisma.campaignEvent.count({ where: { campaignId, type: 'EMAIL_SENT' } }), 1);
+        const dispatch = await waitFor(
+          async () => {
+            const d = await prisma.emailDispatch.findFirst({
+              where: { campaignId },
+            });
+            return d && d.state === 'SENT' ? d : null;
+          },
+          { timeout: 20000, label: 'dispatch SENT' },
+        );
+        assert.equal(dispatch.outcome, 'ACCEPTED');
+        assert.equal(
+          await prisma.campaignEvent.count({
+            where: { campaignId, type: 'EMAIL_SENT' },
+          }),
+          1,
+        );
 
-      await waitFor(() => smtpMessages.length >= 1, { timeout: 5000, label: 'SMTP message' });
-      const rawMail = smtpMessages[smtpMessages.length - 1];
-      // Nodemailer кодирует HTML в quoted-printable: декодируем мягкие переносы и =XX
-      const mail = rawMail
-        .replace(/=\r?\n/g, '')
-        .replace(/=([0-9A-Fa-f]{2})/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
-      provisioningEmail = mail;
-      const tokenMatch = /\/lp\/e2e-login\?token=(t1\.[^"&\s<]+)/.exec(mail);
-      assert.ok(tokenMatch, 'в письме должна быть подписанная ссылка на /lp');
-      signedToken = decodeURIComponent(tokenMatch[1]);
-      assert.match(mail, /\/t\/pixel\.gif\?token=t1\./);
-      assert.match(mail, /\/t\/report\?token=t1\./);
-      // вложение шаблона дошло до письма
-      assert.match(mail, /invoice\.txt/);
-      // содержимое вложения в base64 (INVOICE-CONTENT-42)
-      assert.match(mail, /SU5WT0lDRS1DT05URU5ULTQy/);
-    });
+        await waitFor(() => smtpMessages.length >= 1, {
+          timeout: 5000,
+          label: 'SMTP message',
+        });
+        const rawMail = smtpMessages[smtpMessages.length - 1];
+        // Nodemailer кодирует HTML в quoted-printable: декодируем мягкие переносы и =XX
+        const mail = rawMail
+          .replace(/=\r?\n/g, '')
+          .replace(/=([0-9A-Fa-f]{2})/g, (_, hex) =>
+            String.fromCharCode(parseInt(hex, 16)),
+          );
+        provisioningEmail = mail;
+        const tokenMatch = /\/t\/redirect\?token=(t1\.[^"&\s<]+)/.exec(mail);
+        assert.ok(
+          tokenMatch,
+          'в письме должна быть подписанная ссылка /t/redirect',
+        );
+        signedToken = decodeURIComponent(tokenMatch[1]);
+        const hrefMatch = /href="(http:\/\/[^"]*\/t\/redirect\?[^"]+)"/.exec(
+          mail,
+        );
+        assert.ok(
+          hrefMatch,
+          'HTML-ссылка письма должна быть переписана на /t/redirect',
+        );
+        mailRedirectUrl = hrefMatch[1].replace(/&amp;/g, '&');
+        const decodedTarget = decodeURIComponent(
+          /[?&]to=([^&]+)/.exec(mailRedirectUrl)?.[1] ?? '',
+        );
+        assert.match(
+          decodedTarget,
+          /\/lp\/e2e-login\?token=t1\./,
+          'цель редиректа — подписанный лендинг',
+        );
+        assert.match(mail, /\/t\/pixel\.gif\?token=t1\./);
+        assert.match(mail, /\/t\/report\?token=t1\./);
+        // вложение шаблона дошло до письма
+        assert.match(mail, /invoice\.txt/);
+        // содержимое вложения в base64 (INVOICE-CONTENT-42)
+        assert.match(mail, /SU5WT0lDRS1DT05URU5ULTQy/);
+      },
+    );
 
-    await step('трекер: неподписанный токен игнорируется, подписанный пишет открытие один раз', async () => {
-      const target = await prisma.campaignTarget.findUniqueOrThrow({ where: { id: targetId } });
-      const rawPixel = await fetch(`${BASE}/t/pixel.gif?token=${target.trackingToken}`);
-      assert.equal(rawPixel.status, 200);
-      assert.equal(await prisma.campaignEvent.count({ where: { campaignId, type: 'EMAIL_OPENED' } }), 0);
-      await fetch(`${BASE}/t/pixel.gif?token=${encodeURIComponent(signedToken)}`);
-      await fetch(`${BASE}/t/pixel.gif?token=${encodeURIComponent(signedToken)}`);
-      assert.equal(await prisma.campaignEvent.count({ where: { campaignId, type: 'EMAIL_OPENED' } }), 1);
-    });
+    await step(
+      'трекер: неподписанный токен игнорируется, подписанный пишет открытие один раз',
+      async () => {
+        const target = await prisma.campaignTarget.findUniqueOrThrow({
+          where: { id: targetId },
+        });
+        const rawPixel = await fetch(
+          `${BASE}/t/pixel.gif?token=${target.trackingToken}`,
+        );
+        assert.equal(rawPixel.status, 200);
+        assert.equal(
+          await prisma.campaignEvent.count({
+            where: { campaignId, type: 'EMAIL_OPENED' },
+          }),
+          0,
+        );
+        await fetch(
+          `${BASE}/t/pixel.gif?token=${encodeURIComponent(signedToken)}`,
+        );
+        await fetch(
+          `${BASE}/t/pixel.gif?token=${encodeURIComponent(signedToken)}`,
+        );
+        assert.equal(
+          await prisma.campaignEvent.count({
+            where: { campaignId, type: 'EMAIL_OPENED' },
+          }),
+          1,
+        );
+      },
+    );
 
     let pageToken = '';
     let pageNonce = '';
 
-    await step('учебная страница: CSP sandbox, подписанный токен и одноразовый nonce', async () => {
-      const lp = await api('GET', `/lp/e2e-login?token=${encodeURIComponent(signedToken)}`);
-      assert.equal(lp.status, 200);
-      assert.match(lp.headers.get('content-security-policy') || '', /sandbox allow-scripts/);
-      const t = /var TRACKING_TOKEN = "([^"]+)"/.exec(lp.text);
-      const n = /var NONCE = "([^"]+)"/.exec(lp.text);
-      assert.ok(t && n, 'скрипт страницы должен содержать токен и nonce');
-      pageToken = t[1];
-      pageNonce = n[1];
-      const unsigned = await api('GET', '/lp/e2e-login?token=not-a-signed-token');
-      assert.equal(unsigned.status, 200);
-      assert.doesNotMatch(unsigned.text, /var NONCE/);
-    });
+    await step(
+      'учебная страница: CSP sandbox, подписанный токен и одноразовый nonce',
+      async () => {
+        const lp = await api(
+          'GET',
+          `/lp/e2e-login?token=${encodeURIComponent(signedToken)}`,
+        );
+        assert.equal(lp.status, 200);
+        assert.match(
+          lp.headers.get('content-security-policy') || '',
+          /sandbox allow-scripts/,
+        );
+        const t = /var TRACKING_TOKEN = "([^"]+)"/.exec(lp.text);
+        const n = /var NONCE = "([^"]+)"/.exec(lp.text);
+        assert.ok(t && n, 'скрипт страницы должен содержать токен и nonce');
+        pageToken = t[1];
+        pageNonce = n[1];
+        const unsigned = await api(
+          'GET',
+          '/lp/e2e-login?token=not-a-signed-token',
+        );
+        assert.equal(unsigned.status, 200);
+        assert.doesNotMatch(unsigned.text, /var NONCE/);
+      },
+    );
 
-    await step('редирект: неверная подпись → 400 без события; верная → 302 и LINK_CLICKED + post-action tag', async () => {
-      const target = await prisma.campaignTarget.findUniqueOrThrow({ where: { id: targetId } });
-      const to = 'https://portal.example.org/';
-      const bad = await api('GET', `/t/redirect?token=${encodeURIComponent(signedToken)}&to=${encodeURIComponent(to)}&sig=wrong`);
-      assert.equal(bad.status, 400);
-      assert.equal(await prisma.campaignEvent.count({ where: { campaignId, type: 'LINK_CLICKED' } }), 0);
-      const sig = signRedirect(target.trackingToken, to);
-      const ok = await api('GET', `/t/redirect?token=${encodeURIComponent(signedToken)}&to=${encodeURIComponent(to)}&sig=${encodeURIComponent(sig)}`);
-      assert.equal(ok.status, 302);
-      assert.equal(ok.headers.get('location'), to);
-      assert.equal(await prisma.campaignEvent.count({ where: { campaignId, type: 'LINK_CLICKED' } }), 1);
-      const anna = await prisma.employee.findFirstOrThrow({ where: { email: 'anna@example.org' } });
-      assert.ok(anna.tags.includes('clicked'));
-    });
+    await step(
+      'редирект: неверная подпись → 400 без события; верная → 302 и LINK_CLICKED + post-action tag',
+      async () => {
+        const target = await prisma.campaignTarget.findUniqueOrThrow({
+          where: { id: targetId },
+        });
+        const to = 'https://portal.example.org/';
+        const bad = await api(
+          'GET',
+          `/t/redirect?token=${encodeURIComponent(signedToken)}&to=${encodeURIComponent(to)}&sig=wrong`,
+        );
+        assert.equal(bad.status, 400);
+        assert.equal(
+          await prisma.campaignEvent.count({
+            where: { campaignId, type: 'LINK_CLICKED' },
+          }),
+          0,
+        );
+        // Клик без JS по ссылке из настоящего письма: прямой GET /t/redirect из письма → 302 на лендинг
+        assert.ok(mailRedirectUrl, 'ссылка из письма сохранена');
+        const mailClick = await api('GET', mailRedirectUrl.replace(BASE, ''));
+        assert.equal(mailClick.status, 302);
+        assert.match(
+          mailClick.headers.get('location') || '',
+          /\/lp\/e2e-login\?token=t1\./,
+        );
+        assert.equal(
+          await prisma.campaignEvent.count({
+            where: { campaignId, type: 'LINK_CLICKED' },
+          }),
+          1,
+        );
+        const anna = await prisma.employee.findFirstOrThrow({
+          where: { email: 'anna@example.org' },
+        });
+        assert.ok(anna.tags.includes('clicked'));
+        // Повторный (подписанный вручную) редирект не плодит клики (дедупликация)
+        const sig = signRedirect(target.trackingToken, to);
+        const ok = await api(
+          'GET',
+          `/t/redirect?token=${encodeURIComponent(signedToken)}&to=${encodeURIComponent(to)}&sig=${encodeURIComponent(sig)}`,
+        );
+        assert.equal(ok.status, 302);
+        assert.equal(ok.headers.get('location'), to);
+        assert.equal(
+          await prisma.campaignEvent.count({
+            where: { campaignId, type: 'LINK_CLICKED' },
+          }),
+          1,
+        );
+      },
+    );
 
-    await step('форма: nonce одноразовый (replay → 409), post-action training, значение не сохранено', async () => {
-      const first = await api('POST', '/t/credential', {
-        body: { token: pageToken, nonce: pageNonce, fields: [{ name: 'password', value: 'not-saved' }] },
-      });
-      assert.equal(first.status, 201, JSON.stringify(first.body));
-      assert.equal(first.body.recorded, true);
-      assert.equal(first.body.captured, 0);
-      assert.match(first.body.redirectUrl, /\/q\/t1\./);
-      assert.match(first.body.redirectUrl, new RegExp(`course=${courseId}`));
-      assert.equal(await prisma.capturedCredential.count(), 0);
+    await step(
+      'форма: nonce одноразовый (replay → 409), post-action training, значение не сохранено',
+      async () => {
+        const first = await api('POST', '/t/credential', {
+          body: {
+            token: pageToken,
+            nonce: pageNonce,
+            fields: [{ name: 'password', value: 'not-saved' }],
+          },
+        });
+        assert.equal(first.status, 201, JSON.stringify(first.body));
+        assert.equal(first.body.recorded, true);
+        assert.equal(first.body.captured, 0);
+        assert.match(first.body.redirectUrl, /\/q\/t1\./);
+        assert.match(first.body.redirectUrl, new RegExp(`course=${courseId}`));
+        assert.equal(await prisma.capturedCredential.count(), 0);
 
-      const replay = await api('POST', '/t/credential', {
-        body: { token: pageToken, nonce: pageNonce, fields: [{ name: 'password', value: 'not-saved' }] },
-      });
-      assert.equal(replay.status, 409);
+        const replay = await api('POST', '/t/credential', {
+          body: {
+            token: pageToken,
+            nonce: pageNonce,
+            fields: [{ name: 'password', value: 'not-saved' }],
+          },
+        });
+        assert.equal(replay.status, 409);
 
-      const q = await api('GET', new URL(first.body.redirectUrl).pathname);
-      assert.equal(q.status, 200);
-      assert.match(q.text, /Учебная страница/);
-      assert.equal(await prisma.campaignEvent.count({ where: { campaignId, type: 'COURSE_VIEWED' } }), 1);
-    });
+        const q = await api('GET', new URL(first.body.redirectUrl).pathname);
+        assert.equal(q.status, 200);
+        assert.match(q.text, /Учебная страница/);
+        assert.equal(
+          await prisma.campaignEvent.count({
+            where: { campaignId, type: 'COURSE_VIEWED' },
+          }),
+          1,
+        );
+      },
+    );
 
-    await step('воронка кампании: отправлено/открыто/клик/форма = 1', async () => {
-      const res = await api('GET', `/api/campaigns/${campaignId}/funnel`, { token: viewerToken });
-      assert.equal(res.status, 200);
-      assert.equal(res.body.totalTargets, 1);
-      for (const [k, v] of Object.entries({ sent: 1, opened: 1, clicked: 1, submitted: 1 })) {
-        assert.equal(res.body[k], v, k);
-      }
-    });
+    await step(
+      'воронка кампании: отправлено/открыто/клик/форма = 1',
+      async () => {
+        const res = await api('GET', `/api/campaigns/${campaignId}/funnel`, {
+          token: viewerToken,
+        });
+        assert.equal(res.status, 200);
+        assert.equal(res.body.totalTargets, 1);
+        for (const [k, v] of Object.entries({
+          sent: 1,
+          opened: 1,
+          clicked: 1,
+          submitted: 1,
+        })) {
+          assert.equal(res.body[k], v, k);
+        }
+      },
+    );
 
     let childCampaignId = '';
-    await step('follow-up: правило материализуется планировщиком в дочернюю кампанию', async () => {
-      const rule = await api('POST', `/api/campaigns/${campaignId}/follow-up`, {
-        token: operatorToken,
-        body: { audience: 'COMPROMISED', delayHours: 0, autoStart: false },
-      });
-      assert.equal(rule.status, 201, JSON.stringify(rule.body));
-      const rules = await waitFor(
-        async () => {
-          const r = await api('GET', `/api/campaigns/${campaignId}/follow-ups`, { token: viewerToken });
-          return r.body && r.body[0] && r.body[0].status === 'DONE' ? r.body : null;
-        },
-        { timeout: 8000, label: 'follow-up DONE' },
-      );
-      childCampaignId = rules[0].createdCampaignId;
-      assert.ok(childCampaignId);
-      const child = await api('GET', `/api/campaigns/${childCampaignId}`, { token: viewerToken });
-      assert.equal(child.body.name, 'Follow-up: E2E-кампания');
-      assert.deepEqual(child.body.targets.map((t) => t.employee.email), ['anna@example.org']);
-    });
+    await step(
+      'follow-up: правило материализуется планировщиком в дочернюю кампанию',
+      async () => {
+        const rule = await api(
+          'POST',
+          `/api/campaigns/${campaignId}/follow-up`,
+          {
+            token: operatorToken,
+            body: { audience: 'COMPROMISED', delayHours: 0, autoStart: false },
+          },
+        );
+        assert.equal(rule.status, 201, JSON.stringify(rule.body));
+        const rules = await waitFor(
+          async () => {
+            const r = await api(
+              'GET',
+              `/api/campaigns/${campaignId}/follow-ups`,
+              { token: viewerToken },
+            );
+            return r.body && r.body[0] && r.body[0].status === 'DONE'
+              ? r.body
+              : null;
+          },
+          { timeout: 8000, label: 'follow-up DONE' },
+        );
+        childCampaignId = rules[0].createdCampaignId;
+        assert.ok(childCampaignId);
+        const child = await api('GET', `/api/campaigns/${childCampaignId}`, {
+          token: viewerToken,
+        });
+        assert.equal(child.body.name, 'Follow-up: E2E-кампания');
+        assert.deepEqual(
+          child.body.targets.map((t) => t.employee.email),
+          ['anna@example.org'],
+        );
+      },
+    );
 
-    await step('планировщик запускает SCHEDULED-кампанию по времени', async () => {
-      const created = await api('POST', '/api/campaigns', {
-        token: operatorToken,
-        body: { name: 'Запланированная', templateId, pageId, smtpConfigId: smtpId, employeeIds: [employeeIds[1]], sendRateLimit: 600 },
-      });
-      assert.equal(created.status, 201, JSON.stringify(created.body));
-      assert.equal(created.body.targets.length, 1);
-      const id = created.body.id;
-      const scheduled = await api('POST', `/api/campaigns/${id}/schedule`, {
-        token: operatorToken,
-        body: { scheduledAt: new Date(Date.now() + 3600_000).toISOString() },
-      });
-      assert.equal(scheduled.status, 201, JSON.stringify(scheduled.body));
-      await prisma.campaign.update({ where: { id }, data: { scheduledAt: new Date(Date.now() - 1000) } });
-      await waitFor(
-        async () => (await prisma.campaign.findUnique({ where: { id } })).status === 'RUNNING',
-        { timeout: 12000, interval: 200, label: 'scheduled → RUNNING' },
-      );
-    });
+    await step(
+      'планировщик запускает SCHEDULED-кампанию по времени',
+      async () => {
+        const created = await api('POST', '/api/campaigns', {
+          token: operatorToken,
+          body: {
+            name: 'Запланированная',
+            templateId,
+            pageId,
+            smtpConfigId: smtpId,
+            employeeIds: [employeeIds[1]],
+            sendRateLimit: 600,
+          },
+        });
+        assert.equal(created.status, 201, JSON.stringify(created.body));
+        assert.equal(created.body.targets.length, 1);
+        const id = created.body.id;
+        const scheduled = await api('POST', `/api/campaigns/${id}/schedule`, {
+          token: operatorToken,
+          body: { scheduledAt: new Date(Date.now() + 3600_000).toISOString() },
+        });
+        assert.equal(scheduled.status, 201, JSON.stringify(scheduled.body));
+        await prisma.campaign.update({
+          where: { id },
+          data: { scheduledAt: new Date(Date.now() - 1000) },
+        });
+        await waitFor(
+          async () =>
+            (await prisma.campaign.findUnique({ where: { id } })).status ===
+            'RUNNING',
+          { timeout: 12000, interval: 200, label: 'scheduled → RUNNING' },
+        );
+      },
+    );
 
-    await step('ручной retry FAILED-доставки: сброс попыток, повторная отправка, аудит', async () => {
-      const dispatch = await prisma.emailDispatch.findFirstOrThrow({ where: { campaignId } });
-      await prisma.emailDispatch.update({
-        where: { id: dispatch.id },
-        data: { state: 'FAILED', outcome: 'NOT_ACCEPTED', attemptCount: 3, lastError: 'SMTP 550' },
-      });
-      const before = smtpMessages.length;
-      const retry = await api('POST', `/api/campaigns/${campaignId}/dispatches/${dispatch.id}/retry`, { token: operatorToken });
-      assert.equal(retry.status, 201, JSON.stringify(retry.body));
-      await waitFor(
-        async () => {
-          const d = await prisma.emailDispatch.findUnique({ where: { id: dispatch.id } });
-          return d.state === 'SENT' && d.attemptCount === 1;
-        },
-        { timeout: 15000, label: 'retry → SENT' },
-      );
-      await waitFor(() => smtpMessages.length > before, { timeout: 5000, label: 'повторное письмо' });
-      assert.equal(await prisma.campaignEvent.count({ where: { campaignId, type: 'EMAIL_SENT' } }), 1, 'EMAIL_SENT не дублируется');
-      assert.ok(await prisma.auditLog.findFirst({ where: { action: 'campaign.dispatch_retried' } }));
-    });
+    await step(
+      'ручной retry FAILED-доставки: сброс попыток, повторная отправка, аудит',
+      async () => {
+        const dispatch = await prisma.emailDispatch.findFirstOrThrow({
+          where: { campaignId },
+        });
+        await prisma.emailDispatch.update({
+          where: { id: dispatch.id },
+          data: {
+            state: 'FAILED',
+            outcome: 'NOT_ACCEPTED',
+            attemptCount: 3,
+            lastError: 'SMTP 550',
+          },
+        });
+        const before = smtpMessages.length;
+        const retry = await api(
+          'POST',
+          `/api/campaigns/${campaignId}/dispatches/${dispatch.id}/retry`,
+          { token: operatorToken },
+        );
+        assert.equal(retry.status, 201, JSON.stringify(retry.body));
+        await waitFor(
+          async () => {
+            const d = await prisma.emailDispatch.findUnique({
+              where: { id: dispatch.id },
+            });
+            return d.state === 'SENT' && d.attemptCount === 1;
+          },
+          { timeout: 15000, label: 'retry → SENT' },
+        );
+        await waitFor(() => smtpMessages.length > before, {
+          timeout: 5000,
+          label: 'повторное письмо',
+        });
+        assert.equal(
+          await prisma.campaignEvent.count({
+            where: { campaignId, type: 'EMAIL_SENT' },
+          }),
+          1,
+          'EMAIL_SENT не дублируется',
+        );
+        assert.ok(
+          await prisma.auditLog.findFirst({
+            where: { action: 'campaign.dispatch_retried' },
+          }),
+        );
+      },
+    );
 
-    await step('аудит: мутации записаны, экспорт CSV доступен AUDITOR', async () => {
-      const list = await api('GET', '/api/audit-logs?pageSize=100', { token: auditorToken });
-      assert.equal(list.status, 200);
-      assert.ok(list.body.total > 10);
-      assert.ok(list.body.rows.some((r) => r.action === 'http:POST /api/campaigns'));
-      const csv = await api('GET', '/api/audit-logs/export', { token: auditorToken });
-      assert.equal(csv.status, 200);
-      assert.match(csv.headers.get('content-type') || '', /text\/csv/);
-      assert.match(csv.text, /createdAt,action/);
-      assert.ok(await prisma.auditLog.findFirst({ where: { action: 'audit.viewed' } }));
-    });
+    await step(
+      'V12-02: пакетный retry идемпотентен по requestId; ручная сверка sent с evidence и историей',
+      async () => {
+        const dispatch = await prisma.emailDispatch.findFirstOrThrow({
+          where: { campaignId },
+        });
+        // 1) пакетный retry: FAILED → повтор, повтор с тем же requestId возвращает сохранённый результат
+        await prisma.emailDispatch.update({
+          where: { id: dispatch.id },
+          data: {
+            state: 'FAILED',
+            outcome: 'NOT_ACCEPTED',
+            attemptCount: 3,
+            lastError: 'SMTP 550',
+          },
+        });
+        const requestId = crypto.randomUUID();
+        const before = smtpMessages.length;
+        const firstBatch = await api(
+          'POST',
+          `/api/campaigns/${campaignId}/dispatches/retry`,
+          {
+            token: operatorToken,
+            body: { requestId, evidence: 'e2e batch retry' },
+          },
+        );
+        assert.equal(firstBatch.status, 201, JSON.stringify(firstBatch.body));
+        assert.equal(firstBatch.body.retried, 1);
+        const replayBatch = await api(
+          'POST',
+          `/api/campaigns/${campaignId}/dispatches/retry`,
+          {
+            token: operatorToken,
+            body: { requestId, evidence: 'e2e batch retry' },
+          },
+        );
+        assert.equal(replayBatch.status, 201, JSON.stringify(replayBatch.body));
+        assert.deepEqual(replayBatch.body, firstBatch.body);
+        assert.equal(
+          await prisma.auditLog.count({
+            where: { action: 'campaign.dispatches_retried' },
+          }),
+          1,
+          'идемпотентный повтор не пишет второй аудит',
+        );
+        const conflict = await api(
+          'POST',
+          `/api/campaigns/${campaignId}/dispatches/retry`,
+          {
+            token: operatorToken,
+            body: {
+              requestId,
+              evidence: 'other params',
+              dispatchIds: [dispatch.id],
+            },
+          },
+        );
+        assert.equal(conflict.status, 409);
+        await waitFor(
+          async () => {
+            const d = await prisma.emailDispatch.findUnique({
+              where: { id: dispatch.id },
+            });
+            return d.state === 'SENT' && d.attemptCount === 1;
+          },
+          { timeout: 15000, label: 'batch retry → SENT' },
+        );
+        await waitFor(() => smtpMessages.length > before, {
+          timeout: 5000,
+          label: 'письмо после batch retry',
+        });
+        const attemptsAfterRetry = await prisma.emailDispatchAttempt.findMany({
+          where: { dispatchId: dispatch.id },
+        });
+        assert.ok(attemptsAfterRetry.length >= 1, 'история попыток записана');
 
-    await step('PDF-отчёт: фоновая генерация, скачивание, сигнатура %PDF, аудит экспорта', async () => {
-      const job = await api('POST', '/api/report-jobs', { token: operatorToken, body: { type: 'campaigns', format: 'pdf', filters: {} } });
-      assert.equal(job.status, 201, JSON.stringify(job.body));
-      const done = await waitFor(
-        async () => {
-          const check = await api('GET', `/api/report-jobs/${job.body.id}`, { token: operatorToken });
-          if (check.body.status === 'failed') throw new Error(check.body.errorMessage);
-          return check.body.status === 'done' ? check.body : null;
-        },
-        { timeout: 10000, label: 'PDF report done' },
-      );
-      assert.equal(done.format, 'pdf');
-      const dl = await fetch(`${BASE}/api/report-jobs/${job.body.id}/download`, { headers: { Authorization: `Bearer ${operatorToken}` } });
-      assert.equal(dl.status, 200);
-      assert.match(dl.headers.get('content-type') || '', /application\/pdf/);
-      const buf = Buffer.from(await dl.arrayBuffer());
-      assert.equal(buf.subarray(0, 5).toString(), '%PDF-');
-      assert.ok(await prisma.auditLog.findFirst({ where: { action: 'export.report' } }));
-    });
+        // 2) ручная сверка sent: UNCERTAIN → SENT с evidence, без дубля EMAIL_SENT
+        const sentBefore = await prisma.campaignEvent.count({
+          where: { campaignId, type: 'EMAIL_SENT' },
+        });
+        await prisma.emailDispatch.update({
+          where: { id: dispatch.id },
+          data: {
+            state: 'UNCERTAIN',
+            outcome: 'UNKNOWN',
+            attemptCount: 3,
+            lastError: 'timeout',
+          },
+        });
+        const shortEvidence = await api(
+          'POST',
+          `/api/campaigns/${campaignId}/dispatches/${dispatch.id}/reconcile`,
+          {
+            token: operatorToken,
+            body: { outcome: 'sent', evidence: 'x' },
+          },
+        );
+        assert.equal(shortEvidence.status, 400);
+        const reconciled = await api(
+          'POST',
+          `/api/campaigns/${campaignId}/dispatches/${dispatch.id}/reconcile`,
+          {
+            token: operatorToken,
+            body: {
+              outcome: 'sent',
+              evidence: 'SMTP log: 250 OK, message accepted',
+            },
+          },
+        );
+        assert.equal(reconciled.status, 201, JSON.stringify(reconciled.body));
+        assert.equal(reconciled.body.outcome, 'sent');
+        const after = await prisma.emailDispatch.findUniqueOrThrow({
+          where: { id: dispatch.id },
+        });
+        assert.equal(after.state, 'SENT');
+        assert.equal(
+          await prisma.campaignEvent.count({
+            where: { campaignId, type: 'EMAIL_SENT' },
+          }),
+          sentBefore,
+          'EMAIL_SENT не дублируется',
+        );
+        const manualAttempt = await prisma.emailDispatchAttempt.findFirst({
+          where: { dispatchId: dispatch.id, outcome: 'MANUAL_SENT' },
+        });
+        assert.ok(manualAttempt && manualAttempt.comment?.includes('250 OK'));
+        assert.ok(
+          await prisma.auditLog.findFirst({
+            where: { action: 'campaign.dispatch_reconciled' },
+          }),
+        );
 
-    await step('настройки: брендинг публичен, менять может только ADMIN', async () => {
-      assert.equal((await api('GET', '/api/settings/public')).status, 200);
-      const denied = await api('PUT', '/api/settings', { token: operatorToken, body: { branding: { title: 'Hack' } } });
-      assert.equal(denied.status, 403);
-      const upd = await api('PUT', '/api/settings', {
-        token: adminToken,
-        body: { branding: { title: 'Учебный портал', primaryColor: '#0f766e' }, retention: { eventsDays: 180, auditDays: 400, credentialsDays: 14 } },
-      });
-      assert.equal(upd.status, 200, JSON.stringify(upd.body));
-      const pub = await api('GET', '/api/settings/public');
-      assert.deepEqual(pub.body, { title: 'Учебный портал', primaryColor: '#0f766e' });
-      const bad = await api('PUT', '/api/settings', { token: adminToken, body: { branding: { primaryColor: 'red' } } });
-      assert.equal(bad.status, 400);
-    });
+        // 3) фильтр/поиск/пагинация в API доставок
+        const filtered = await api(
+          'GET',
+          `/api/campaigns/${campaignId}/dispatches?state=SENT&search=anna&page=1&pageSize=10`,
+          { token: viewerToken },
+        );
+        assert.equal(filtered.status, 200);
+        assert.ok(filtered.body.total >= 1);
+        assert.ok(filtered.body.rows.every((r) => r.state === 'SENT'));
+        assert.ok(
+          filtered.body.rows[0].attempts?.length >= 1,
+          'attempts включены в список',
+        );
+        const failedFiltered = await api(
+          'GET',
+          `/api/campaigns/${campaignId}/dispatches?state=FAILED&search=zzz-no-match`,
+          { token: viewerToken },
+        );
+        assert.equal(failedFiltered.body.total, 0);
+      },
+    );
 
-    await step('вебхуки: доставка campaign.started с валидной HMAC-подписью', async () => {
-      const secret = 'very-secret-webhook-key';
-      const hook = await api('POST', '/api/webhooks', {
-        token: operatorToken,
-        body: { name: 'SIEM', url: `http://127.0.0.1:${webhookPort}/hook`, secret },
-      });
-      assert.equal(hook.status, 201, JSON.stringify(hook.body));
-      assert.equal(hook.body.secretEnc, undefined);
-      const created = await api('POST', '/api/campaigns', {
-        token: operatorToken,
-        body: { name: 'Webhook-кампания', templateId, pageId, smtpConfigId: smtpId, employeeIds: [employeeIds[1]], sendRateLimit: 600 },
-      });
-      assert.equal(created.status, 201);
-      const started = await api('POST', `/api/campaigns/${created.body.id}/start`, { token: operatorToken });
-      assert.equal(started.status, 201, JSON.stringify(started.body));
-      const req = await waitFor(
-        () => webhookRequests.find((r) => r.headers['x-hmf-event'] === 'campaign.started'),
-        { timeout: 10000, label: 'webhook campaign.started' },
-      );
-      const ts = req.headers['x-hmf-timestamp'];
-      const expected = `sha256=${createHmac('sha256', secret).update(`${ts}.${req.body}`).digest('hex')}`;
-      assert.equal(req.headers['x-hmf-signature'], expected);
-      const parsed = JSON.parse(req.body);
-      assert.equal(parsed.event, 'campaign.started');
-      assert.equal(parsed.data.campaignId, created.body.id);
-    });
+    await step(
+      'аудит: мутации записаны, экспорт CSV доступен AUDITOR',
+      async () => {
+        const list = await api('GET', '/api/audit-logs?pageSize=100', {
+          token: auditorToken,
+        });
+        assert.equal(list.status, 200);
+        assert.ok(list.body.total > 10);
+        assert.ok(
+          list.body.rows.some((r) => r.action === 'http:POST /api/campaigns'),
+        );
+        const csv = await api('GET', '/api/audit-logs/export', {
+          token: auditorToken,
+        });
+        assert.equal(csv.status, 200);
+        assert.match(csv.headers.get('content-type') || '', /text\/csv/);
+        assert.match(csv.text, /createdAt,action/);
+        assert.ok(
+          await prisma.auditLog.findFirst({
+            where: { action: 'audit.viewed' },
+          }),
+        );
+      },
+    );
 
-    await step('internal/tls-ask вне /api; неизвестный домен не разрешён', async () => {
-      const res = await api('GET', '/internal/tls-ask?domain=unknown.example.org');
-      assert.ok([200, 403, 404].includes(res.status));
-      const viaApi = await api('GET', '/api/internal/tls-ask?domain=unknown.example.org');
-      assert.equal(viaApi.status, 404);
-    });
+    await step(
+      'PDF-отчёт: фоновая генерация, скачивание, сигнатура %PDF, аудит экспорта',
+      async () => {
+        const job = await api('POST', '/api/report-jobs', {
+          token: operatorToken,
+          body: { type: 'campaigns', format: 'pdf', filters: {} },
+        });
+        assert.equal(job.status, 201, JSON.stringify(job.body));
+        const done = await waitFor(
+          async () => {
+            const check = await api('GET', `/api/report-jobs/${job.body.id}`, {
+              token: operatorToken,
+            });
+            if (check.body.status === 'failed')
+              throw new Error(check.body.errorMessage);
+            return check.body.status === 'done' ? check.body : null;
+          },
+          { timeout: 10000, label: 'PDF report done' },
+        );
+        assert.equal(done.format, 'pdf');
+        const dl = await fetch(
+          `${BASE}/api/report-jobs/${job.body.id}/download`,
+          { headers: { Authorization: `Bearer ${operatorToken}` } },
+        );
+        assert.equal(dl.status, 200);
+        assert.match(dl.headers.get('content-type') || '', /application\/pdf/);
+        const buf = Buffer.from(await dl.arrayBuffer());
+        assert.equal(buf.subarray(0, 5).toString(), '%PDF-');
+        assert.ok(
+          await prisma.auditLog.findFirst({
+            where: { action: 'export.report' },
+          }),
+        );
+      },
+    );
+
+    await step(
+      'настройки: брендинг публичен, менять может только ADMIN',
+      async () => {
+        assert.equal((await api('GET', '/api/settings/public')).status, 200);
+        const denied = await api('PUT', '/api/settings', {
+          token: operatorToken,
+          body: { branding: { title: 'Hack' } },
+        });
+        assert.equal(denied.status, 403);
+        const upd = await api('PUT', '/api/settings', {
+          token: adminToken,
+          body: {
+            branding: { title: 'Учебный портал', primaryColor: '#0f766e' },
+            retention: { eventsDays: 180, auditDays: 400, credentialsDays: 14 },
+          },
+        });
+        assert.equal(upd.status, 200, JSON.stringify(upd.body));
+        const pub = await api('GET', '/api/settings/public');
+        assert.deepEqual(pub.body, {
+          title: 'Учебный портал',
+          primaryColor: '#0f766e',
+        });
+        const bad = await api('PUT', '/api/settings', {
+          token: adminToken,
+          body: { branding: { primaryColor: 'red' } },
+        });
+        assert.equal(bad.status, 400);
+      },
+    );
+
+    await step(
+      'вебхуки: доставка campaign.started с валидной HMAC-подписью',
+      async () => {
+        const secret = 'very-secret-webhook-key';
+        const hook = await api('POST', '/api/webhooks', {
+          token: operatorToken,
+          body: {
+            name: 'SIEM',
+            url: `http://127.0.0.1:${webhookPort}/hook`,
+            secret,
+          },
+        });
+        assert.equal(hook.status, 201, JSON.stringify(hook.body));
+        assert.equal(hook.body.secretEnc, undefined);
+        const created = await api('POST', '/api/campaigns', {
+          token: operatorToken,
+          body: {
+            name: 'Webhook-кампания',
+            templateId,
+            pageId,
+            smtpConfigId: smtpId,
+            employeeIds: [employeeIds[1]],
+            sendRateLimit: 600,
+          },
+        });
+        assert.equal(created.status, 201);
+        const started = await api(
+          'POST',
+          `/api/campaigns/${created.body.id}/start`,
+          { token: operatorToken },
+        );
+        assert.equal(started.status, 201, JSON.stringify(started.body));
+        const req = await waitFor(
+          () =>
+            webhookRequests.find(
+              (r) => r.headers['x-hmf-event'] === 'campaign.started',
+            ),
+          { timeout: 10000, label: 'webhook campaign.started' },
+        );
+        const ts = req.headers['x-hmf-timestamp'];
+        const expected = `sha256=${createHmac('sha256', secret).update(`${ts}.${req.body}`).digest('hex')}`;
+        assert.equal(req.headers['x-hmf-signature'], expected);
+        const parsed = JSON.parse(req.body);
+        assert.equal(parsed.event, 'campaign.started');
+        assert.equal(parsed.data.campaignId, created.body.id);
+      },
+    );
+
+    await step(
+      'internal/tls-ask вне /api; неизвестный домен не разрешён',
+      async () => {
+        const res = await api(
+          'GET',
+          '/internal/tls-ask?domain=unknown.example.org',
+        );
+        assert.ok([200, 403, 404].includes(res.status));
+        const viaApi = await api(
+          'GET',
+          '/api/internal/tls-ask?domain=unknown.example.org',
+        );
+        assert.equal(viaApi.status, 404);
+      },
+    );
 
     await step('CSV-импорт: доп. поля по типам и несколько групп', async () => {
       const cf = await api('POST', '/api/custom-fields', {
@@ -775,7 +1367,11 @@ async function main() {
         'csv.two@example.org,Мария,Импортова,Импорт-группа,Москва',
       ].join('\n');
       const form = new FormData();
-      form.append('file', new Blob([csv], { type: 'text/csv' }), 'employees.csv');
+      form.append(
+        'file',
+        new Blob([csv], { type: 'text/csv' }),
+        'employees.csv',
+      );
       const res = await fetch(`${BASE}/api/employees/import-csv`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${operatorToken}` },
@@ -786,426 +1382,706 @@ async function main() {
       assert.equal(body.created, 2);
       assert.equal(body.groupsCreated, 2);
       assert.equal(body.errors.length, 0);
-      const emp = await prisma.employee.findUniqueOrThrow({ where: { email: 'csv.one@example.org' } });
+      const emp = await prisma.employee.findUniqueOrThrow({
+        where: { email: 'csv.one@example.org' },
+      });
       assert.equal(emp.customFields.officeCity, 'Казань');
-      const groupsOfEmp = await prisma.employeeGroup.findMany({ where: { employeeId: emp.id } });
+      const groupsOfEmp = await prisma.employeeGroup.findMany({
+        where: { employeeId: emp.id },
+      });
       assert.equal(groupsOfEmp.length, 2);
     });
 
-    await step('расширенная аудитория: preview и материализация целей, окно рассылки сохраняется', async () => {
-      const preview = await api('POST', '/api/campaigns/audience/preview', {
-        token: operatorToken,
-        body: { mode: 'selected', includedGroupIds: [groupId], excludedGroupIds: [] },
-      });
-      assert.equal(preview.status, 201, JSON.stringify(preview.body));
-      assert.equal(preview.body.counts.final, 2);
-      assert.ok(preview.body.counts.base >= 5);
-      assert.equal(preview.body.rows.length, 2);
+    await step(
+      'расширенная аудитория: preview и материализация целей, окно рассылки сохраняется',
+      async () => {
+        const preview = await api('POST', '/api/campaigns/audience/preview', {
+          token: operatorToken,
+          body: {
+            mode: 'selected',
+            includedGroupIds: [groupId],
+            excludedGroupIds: [],
+          },
+        });
+        assert.equal(preview.status, 201, JSON.stringify(preview.body));
+        assert.equal(preview.body.counts.final, 2);
+        assert.ok(preview.body.counts.base >= 5);
+        assert.equal(preview.body.rows.length, 2);
 
-      const conflict = await api('POST', '/api/campaigns', {
-        token: operatorToken,
-        body: {
-          name: 'Конфликт', templateId, pageId, smtpConfigId: smtpId,
-          groupIds: [groupId], audience: { mode: 'all' },
-        },
-      });
-      assert.equal(conflict.status, 400);
+        const conflict = await api('POST', '/api/campaigns', {
+          token: operatorToken,
+          body: {
+            name: 'Конфликт',
+            templateId,
+            pageId,
+            smtpConfigId: smtpId,
+            groupIds: [groupId],
+            audience: { mode: 'all' },
+          },
+        });
+        assert.equal(conflict.status, 400);
 
-      const created = await api('POST', '/api/campaigns', {
-        token: operatorToken,
-        body: {
-          name: 'Аудитория и окно',
-          templateId,
-          pageId,
-          smtpConfigId: smtpId,
-          audience: { mode: 'selected', includedGroupIds: [groupId], excludedGroupIds: [] },
-          sendWindow: { days: [1, 2, 3, 4, 5], timeFrom: '09:00', timeTo: '18:00', timezone: 'Asia/Yekaterinburg' },
-        },
-      });
-      assert.equal(created.status, 201, JSON.stringify(created.body));
-      assert.equal(created.body.targets.length, 2);
-      assert.equal(created.body.sendWindow.timezone, 'Asia/Yekaterinburg');
-      assert.equal(created.body.sendWindow.timeFrom, '09:00');
+        const created = await api('POST', '/api/campaigns', {
+          token: operatorToken,
+          body: {
+            name: 'Аудитория и окно',
+            templateId,
+            pageId,
+            smtpConfigId: smtpId,
+            audience: {
+              mode: 'selected',
+              includedGroupIds: [groupId],
+              excludedGroupIds: [],
+            },
+            sendWindow: {
+              days: [1, 2, 3, 4, 5],
+              timeFrom: '09:00',
+              timeTo: '18:00',
+              timezone: 'Asia/Yekaterinburg',
+            },
+          },
+        });
+        assert.equal(created.status, 201, JSON.stringify(created.body));
+        assert.equal(created.body.targets.length, 2);
+        assert.equal(created.body.sendWindow.timezone, 'Asia/Yekaterinburg');
+        assert.equal(created.body.sendWindow.timeFrom, '09:00');
 
-      // PATCH audience с исключением пользователя пересобирает цели
-      const patched = await api('PATCH', `/api/campaigns/${created.body.id}`, {
-        token: operatorToken,
-        body: { audience: { mode: 'selected', includedGroupIds: [groupId], excludedUserIds: [employeeIds[1]] } },
-      });
-      assert.equal(patched.status, 200, JSON.stringify(patched.body));
-      assert.equal(patched.body.targets.length, 1);
-      assert.equal(patched.body.targets[0].employee.email, 'anna@example.org');
+        // PATCH audience с исключением пользователя пересобирает цели
+        const patched = await api(
+          'PATCH',
+          `/api/campaigns/${created.body.id}`,
+          {
+            token: operatorToken,
+            body: {
+              audience: {
+                mode: 'selected',
+                includedGroupIds: [groupId],
+                excludedUserIds: [employeeIds[1]],
+              },
+            },
+          },
+        );
+        assert.equal(patched.status, 200, JSON.stringify(patched.body));
+        assert.equal(patched.body.targets.length, 1);
+        assert.equal(
+          patched.body.targets[0].employee.email,
+          'anna@example.org',
+        );
 
-      const badWindow = await api('POST', '/api/campaigns', {
-        token: operatorToken,
-        body: {
-          name: 'Плохое окно', templateId, pageId, smtpConfigId: smtpId,
-          employeeIds: [employeeIds[1]],
-          sendWindow: { days: [1], timeFrom: '18:00', timeTo: '09:00', timezone: 'UTC' },
-        },
-      });
-      assert.equal(badWindow.status, 400);
-    });
+        const badWindow = await api('POST', '/api/campaigns', {
+          token: operatorToken,
+          body: {
+            name: 'Плохое окно',
+            templateId,
+            pageId,
+            smtpConfigId: smtpId,
+            employeeIds: [employeeIds[1]],
+            sendWindow: {
+              days: [1],
+              timeFrom: '18:00',
+              timeTo: '09:00',
+              timezone: 'UTC',
+            },
+          },
+        });
+        assert.equal(badWindow.status, 400);
+      },
+    );
 
-    await step('ZIP-архивы: импорт с вложенными файлами, раздача, экспорт, zip-slip отклоняется', async () => {
-      const AdmZip = require('adm-zip');
-      const zip = new AdmZip();
-      zip.addFile(
-        'index.html',
-        Buffer.from('<html><head><link rel="stylesheet" href="css/app.css"></head><body><form action="https://evil.example" method="get"><input name="login"></form></body></html>'),
-      );
-      zip.addFile('css/app.css', Buffer.from('body{color:red}'));
-      const form = new FormData();
-      form.append('file', new Blob([zip.toBuffer()], { type: 'application/zip' }), 'site.zip');
-      form.append('name', 'Архивная страница');
-      form.append('slug', 'e2e-archive');
-      form.append('formEnabled', 'true');
-      form.append('capturesCredentials', 'false');
-      const imp = await fetch(`${BASE}/api/pages/import-archive`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${operatorToken}` },
-        body: form,
-      });
-      const imported = await imp.json();
-      assert.equal(imp.status, 201, JSON.stringify(imported));
+    await step(
+      'ZIP-архивы: импорт с вложенными файлами, раздача, экспорт, zip-slip отклоняется',
+      async () => {
+        const AdmZip = require('adm-zip');
+        const zip = new AdmZip();
+        zip.addFile(
+          'index.html',
+          Buffer.from(
+            '<html><head><link rel="stylesheet" href="css/app.css"></head><body><form action="https://evil.example" method="get"><input name="login"></form></body></html>',
+          ),
+        );
+        zip.addFile('css/app.css', Buffer.from('body{color:red}'));
+        const form = new FormData();
+        form.append(
+          'file',
+          new Blob([zip.toBuffer()], { type: 'application/zip' }),
+          'site.zip',
+        );
+        form.append('name', 'Архивная страница');
+        form.append('slug', 'e2e-archive');
+        form.append('formEnabled', 'true');
+        form.append('capturesCredentials', 'false');
+        const imp = await fetch(`${BASE}/api/pages/import-archive`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${operatorToken}` },
+          body: form,
+        });
+        const imported = await imp.json();
+        assert.equal(imp.status, 201, JSON.stringify(imported));
 
-      const css = await fetch(`${BASE}/lp/e2e-archive/css/app.css`);
-      assert.equal(css.status, 200);
-      assert.match(css.headers.get('content-type') || '', /text\/css/);
-      assert.equal(await css.text(), 'body{color:red}');
+        const css = await fetch(`${BASE}/lp/e2e-archive/css/app.css`);
+        assert.equal(css.status, 200);
+        assert.match(css.headers.get('content-type') || '', /text\/css/);
+        assert.equal(await css.text(), 'body{color:red}');
 
-      const html = await api('GET', '/lp/e2e-archive');
-      assert.equal(html.status, 200);
-      assert.match(html.text, /<base href="\/lp\/e2e-archive\/">/);
-      assert.match(html.text, /<form action="" method="post">/);
-      assert.ok(!html.text.includes('https://evil.example'));
+        const html = await api('GET', '/lp/e2e-archive');
+        assert.equal(html.status, 200);
+        assert.match(html.text, /<base href="\/lp\/e2e-archive\/">/);
+        assert.match(html.text, /<form action="" method="post">/);
+        assert.ok(!html.text.includes('https://evil.example'));
 
-      const exp = await fetch(`${BASE}/api/pages/${imported.id}/export-archive`, {
-        headers: { Authorization: `Bearer ${operatorToken}` },
-      });
-      assert.equal(exp.status, 200);
-      const back = new AdmZip(Buffer.from(await exp.arrayBuffer()));
-      assert.deepEqual(back.getEntries().map((e) => e.entryName).sort(), ['css/app.css', 'index.html']);
+        const exp = await fetch(
+          `${BASE}/api/pages/${imported.id}/export-archive`,
+          {
+            headers: { Authorization: `Bearer ${operatorToken}` },
+          },
+        );
+        assert.equal(exp.status, 200);
+        const back = new AdmZip(Buffer.from(await exp.arrayBuffer()));
+        assert.deepEqual(
+          back
+            .getEntries()
+            .map((e) => e.entryName)
+            .sort(),
+          ['css/app.css', 'index.html'],
+        );
 
-      // zip-slip: подменяем имя файла в архиве на ../evil.txt
-      const bad = new AdmZip();
-      bad.addFile('index.html', Buffer.from('<html></html>'));
-      bad.addFile('evil.txt', Buffer.from('<html></html>'));
-      bad.getEntries().find((e) => e.entryName === 'evil.txt').entryName = '../evil.txt';
-      const badForm = new FormData();
-      badForm.append('file', new Blob([bad.toBuffer()], { type: 'application/zip' }), 'bad.zip');
-      badForm.append('name', 'Плохая');
-      badForm.append('slug', 'e2e-bad-archive');
-      const badRes = await fetch(`${BASE}/api/pages/import-archive`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${operatorToken}` },
-        body: badForm,
-      });
-      assert.equal(badRes.status, 400);
-    });
+        // zip-slip: подменяем имя файла в архиве на ../evil.txt
+        const bad = new AdmZip();
+        bad.addFile('index.html', Buffer.from('<html></html>'));
+        bad.addFile('evil.txt', Buffer.from('<html></html>'));
+        bad.getEntries().find((e) => e.entryName === 'evil.txt').entryName =
+          '../evil.txt';
+        const badForm = new FormData();
+        badForm.append(
+          'file',
+          new Blob([bad.toBuffer()], { type: 'application/zip' }),
+          'bad.zip',
+        );
+        badForm.append('name', 'Плохая');
+        badForm.append('slug', 'e2e-bad-archive');
+        const badRes = await fetch(`${BASE}/api/pages/import-archive`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${operatorToken}` },
+          body: badForm,
+        });
+        assert.equal(badRes.status, 400);
+      },
+    );
 
-    await step('syncTree: пользователи, иерархия групп, связи, стратегия replace', async () => {
-      const res = await api('POST', '/api/sync-sources/tree', {
-        token: operatorToken,
-        body: {
-          sourceId: 'e2e',
-          groups: [
-            { key: 'root', name: 'Sync Root' },
-            { key: 'it', name: 'Sync IT', parentKey: 'root' },
-          ],
-          users: [
-            { email: 'sync1@example.org', firstName: 'Синк', lastName: 'Один', groupKeys: ['it'] },
-            { email: 'sync2@example.org', firstName: 'Синк', lastName: 'Два' },
-          ],
-          relations: [{ userEmail: 'sync2@example.org', groupKey: 'root' }],
-          strategy: 'add',
-        },
-      });
-      assert.equal(res.status, 201, JSON.stringify(res.body));
-      assert.equal(res.body.status, 'SUCCESS');
-      assert.equal(res.body.stats.created, 2);
-      assert.equal(res.body.stats.groupsCreated, 2);
-      const root = await prisma.group.findUniqueOrThrow({ where: { name: 'Sync Root' } });
-      const it = await prisma.group.findUniqueOrThrow({ where: { name: 'Sync IT' } });
-      assert.equal(it.parentGroupId, root.id);
-      assert.equal(await prisma.employeeGroup.count({ where: { group: { name: { in: ['Sync Root', 'Sync IT'] } } } }), 2);
+    await step(
+      'syncTree: пользователи, иерархия групп, связи, стратегия replace',
+      async () => {
+        const res = await api('POST', '/api/sync-sources/tree', {
+          token: operatorToken,
+          body: {
+            sourceId: 'e2e',
+            groups: [
+              { key: 'root', name: 'Sync Root' },
+              { key: 'it', name: 'Sync IT', parentKey: 'root' },
+            ],
+            users: [
+              {
+                email: 'sync1@example.org',
+                firstName: 'Синк',
+                lastName: 'Один',
+                groupKeys: ['it'],
+              },
+              {
+                email: 'sync2@example.org',
+                firstName: 'Синк',
+                lastName: 'Два',
+              },
+            ],
+            relations: [{ userEmail: 'sync2@example.org', groupKey: 'root' }],
+            strategy: 'add',
+          },
+        });
+        assert.equal(res.status, 201, JSON.stringify(res.body));
+        assert.equal(res.body.status, 'SUCCESS');
+        assert.equal(res.body.stats.created, 2);
+        assert.equal(res.body.stats.groupsCreated, 2);
+        const root = await prisma.group.findUniqueOrThrow({
+          where: { name: 'Sync Root' },
+        });
+        const it = await prisma.group.findUniqueOrThrow({
+          where: { name: 'Sync IT' },
+        });
+        assert.equal(it.parentGroupId, root.id);
+        assert.equal(
+          await prisma.employeeGroup.count({
+            where: { group: { name: { in: ['Sync Root', 'Sync IT'] } } },
+          }),
+          2,
+        );
 
-      const rep = await api('POST', '/api/sync-sources/tree', {
-        token: operatorToken,
-        body: { sourceId: 'e2e', users: [{ email: 'sync1@example.org', firstName: 'Синк', lastName: 'Один' }], strategy: 'replace' },
-      });
-      assert.equal(rep.status, 201, JSON.stringify(rep.body));
-      assert.equal(rep.body.stats.deactivated, 1);
-      const deactivated = await prisma.employee.findUniqueOrThrow({ where: { email: 'sync2@example.org' } });
-      assert.equal(deactivated.isActive, false);
-    });
+        const rep = await api('POST', '/api/sync-sources/tree', {
+          token: operatorToken,
+          body: {
+            sourceId: 'e2e',
+            users: [
+              {
+                email: 'sync1@example.org',
+                firstName: 'Синк',
+                lastName: 'Один',
+              },
+            ],
+            strategy: 'replace',
+          },
+        });
+        assert.equal(rep.status, 201, JSON.stringify(rep.body));
+        assert.equal(rep.body.stats.deactivated, 1);
+        const deactivated = await prisma.employee.findUniqueOrThrow({
+          where: { email: 'sync2@example.org' },
+        });
+        assert.equal(deactivated.isActive, false);
+      },
+    );
 
-    await step('DB-backed throttle: после 5 неудачных попыток вход блокируется (429)', async () => {
-      for (let i = 0; i < 5; i++) {
-        const bad = await login('auditor@example.org', 'wrong-password');
-        assert.equal(bad.status, 401);
-      }
-      const locked = await login('auditor@example.org', password);
-      assert.equal(locked.status, 429, JSON.stringify(locked.body));
-    });
+    await step(
+      'DB-backed throttle: после 5 неудачных попыток вход блокируется (429)',
+      async () => {
+        for (let i = 0; i < 5; i++) {
+          const bad = await login('auditor@example.org', 'wrong-password');
+          assert.equal(bad.status, 401);
+        }
+        const locked = await login('auditor@example.org', password);
+        assert.equal(locked.status, 429, JSON.stringify(locked.body));
+      },
+    );
 
     let warnCampaignId = '';
     let warnTargetId = '';
     let warnToken = '';
 
-    await step('GeoIP/предупреждение: настройка курса, дефолтный редирект на /warning, шаблон, warning_viewed', async () => {
-      const denied = await api('PUT', '/api/settings', {
-        token: operatorToken,
-        body: { training: { courseUrl: 'https://lms.example.org/course/phishing-101' } },
-      });
-      assert.equal(denied.status, 403);
-      const badUrl = await api('PUT', '/api/settings', {
-        token: adminToken,
-        body: { training: { courseUrl: 'javascript:alert(1)' } },
-      });
-      assert.equal(badUrl.status, 400);
-      const upd = await api('PUT', '/api/settings', {
-        token: adminToken,
-        body: {
-          training: { courseUrl: 'https://lms.example.org/course/phishing-101' },
-          postCampaignNotification: {
-            subject: 'E2E: вы участвовали в «{{campaignName}}»',
-            bodyHtml: '<p>{{firstName}}, немедленно смените пароль.</p><p>{{courseButton}}</p>',
+    await step(
+      'GeoIP/предупреждение: настройка курса, дефолтный редирект на /warning, шаблон, warning_viewed',
+      async () => {
+        const denied = await api('PUT', '/api/settings', {
+          token: operatorToken,
+          body: {
+            training: {
+              courseUrl: 'https://lms.example.org/course/phishing-101',
+            },
           },
-        },
-      });
-      assert.equal(upd.status, 200, JSON.stringify(upd.body));
-      assert.equal(upd.body.training.courseUrl, 'https://lms.example.org/course/phishing-101');
+        });
+        assert.equal(denied.status, 403);
+        const badUrl = await api('PUT', '/api/settings', {
+          token: adminToken,
+          body: { training: { courseUrl: 'javascript:alert(1)' } },
+        });
+        assert.equal(badUrl.status, 400);
+        const upd = await api('PUT', '/api/settings', {
+          token: adminToken,
+          body: {
+            training: {
+              courseUrl: 'https://lms.example.org/course/phishing-101',
+            },
+            postCampaignNotification: {
+              subject: 'E2E: вы участвовали в «{{campaignName}}»',
+              bodyHtml:
+                '<p>{{firstName}}, немедленно смените пароль.</p><p>{{courseButton}}</p>',
+            },
+          },
+        });
+        assert.equal(upd.status, 200, JSON.stringify(upd.body));
+        assert.equal(
+          upd.body.training.courseUrl,
+          'https://lms.example.org/course/phishing-101',
+        );
 
-      const templates = await api('GET', '/api/warning-templates', { token: operatorToken });
-      assert.equal(templates.status, 200);
-      assert.ok(templates.body.some((t) => t.isDefault));
-      const createdTpl = await api('POST', '/api/warning-templates', {
-        token: adminToken,
-        body: {
-          name: 'E2E шаблон',
-          title: 'Стоп, фишинг!',
-          bodyHtml: '<p>{{employeeName}}, это учебная проверка.</p><p>{{courseButton}}</p>',
-        },
-      });
-      assert.equal(createdTpl.status, 201, JSON.stringify(createdTpl.body));
-      const patchedTpl = await api('PATCH', `/api/warning-templates/${createdTpl.body.id}`, {
-        token: adminToken,
-        body: { title: 'Стоп, фишинг (обновлено)!' },
-      });
-      assert.equal(patchedTpl.status, 200);
-      assert.equal(patchedTpl.body.title, 'Стоп, фишинг (обновлено)!');
+        const templates = await api('GET', '/api/warning-templates', {
+          token: operatorToken,
+        });
+        assert.equal(templates.status, 200);
+        assert.ok(templates.body.some((t) => t.isDefault));
+        const createdTpl = await api('POST', '/api/warning-templates', {
+          token: adminToken,
+          body: {
+            name: 'E2E шаблон',
+            title: 'Стоп, фишинг!',
+            bodyHtml:
+              '<p>{{employeeName}}, это учебная проверка.</p><p>{{courseButton}}</p>',
+          },
+        });
+        assert.equal(createdTpl.status, 201, JSON.stringify(createdTpl.body));
+        const patchedTpl = await api(
+          'PATCH',
+          `/api/warning-templates/${createdTpl.body.id}`,
+          {
+            token: adminToken,
+            body: { title: 'Стоп, фишинг (обновлено)!' },
+          },
+        );
+        assert.equal(patchedTpl.status, 200);
+        assert.equal(patchedTpl.body.title, 'Стоп, фишинг (обновлено)!');
 
-      await prisma.landingPage.update({ where: { id: pageId }, data: { capturesCredentials: true } });
-      const created = await api('POST', '/api/campaigns', {
-        token: operatorToken,
-        body: {
-          name: 'E2E-предупреждение',
-          templateId,
-          pageId,
-          smtpConfigId: smtpId,
-          employeeIds: [employeeIds[0]],
-          sendRateLimit: 600,
-          warningTemplateId: createdTpl.body.id,
-        },
-      });
-      assert.equal(created.status, 201, JSON.stringify(created.body));
-      warnCampaignId = created.body.id;
-      warnTargetId = created.body.targets[0].id;
-      const started = await api('POST', `/api/campaigns/${warnCampaignId}/start`, { token: operatorToken });
-      assert.equal(started.status, 201, JSON.stringify(started.body));
-      await waitFor(
-        async () => {
-          const d = await prisma.emailDispatch.findFirst({ where: { campaignId: warnCampaignId } });
-          return d && d.state === 'SENT';
-        },
-        { timeout: 20000, label: 'warning dispatch SENT' },
-      );
-      await waitFor(() => smtpMessages.length >= 2, { timeout: 5000, label: 'warning email' });
-      const raw = smtpMessages[smtpMessages.length - 1]
-        .replace(/=\r?\n/g, '')
-        .replace(/=([0-9A-Fa-f]{2})/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
-      const tokenMatch = /\/lp\/e2e-login\?token=(t1\.[^"&\s<]+)/.exec(raw);
-      assert.ok(tokenMatch, 'ссылка на лендинг в письме warning-кампании');
-      warnToken = decodeURIComponent(tokenMatch[1]);
-      const lp = await api('GET', `/lp/e2e-login?token=${encodeURIComponent(warnToken)}`);
-      assert.equal(lp.status, 200);
-      const pageTokenValue = /var TRACKING_TOKEN = "([^"]+)"/.exec(lp.text)?.[1];
-      const nonce = /var NONCE = "([^"]+)"/.exec(lp.text)?.[1];
-      assert.ok(pageTokenValue && nonce);
-      await fetch(`${BASE}/t/pixel.gif?token=${encodeURIComponent(warnToken)}`);
-      const clicked = await api('POST', '/t/event', {
-        body: { token: pageTokenValue, nonce, type: 'link_clicked' },
-      });
-      assert.equal(clicked.status, 201, JSON.stringify(clicked.body));
-      const submitted = await api('POST', '/t/credential', {
-        body: {
-          token: pageTokenValue,
-          nonce,
-          fields: [
-            { name: 'login', value: 'anna@example.org' },
-            { name: 'password', value: ['Secret','E2E','123'].join('-') },
-          ],
-        },
-      });
-      assert.equal(submitted.status, 201, JSON.stringify(submitted.body));
-      assert.equal(submitted.body.recorded, true);
-      assert.equal(submitted.body.captured, 2);
-      assert.match(submitted.body.redirectUrl, /\/warning\/t1\./);
+        await prisma.landingPage.update({
+          where: { id: pageId },
+          data: { capturesCredentials: true },
+        });
+        const created = await api('POST', '/api/campaigns', {
+          token: operatorToken,
+          body: {
+            name: 'E2E-предупреждение',
+            templateId,
+            pageId,
+            smtpConfigId: smtpId,
+            employeeIds: [employeeIds[0]],
+            sendRateLimit: 600,
+            warningTemplateId: createdTpl.body.id,
+          },
+        });
+        assert.equal(created.status, 201, JSON.stringify(created.body));
+        warnCampaignId = created.body.id;
+        warnTargetId = created.body.targets[0].id;
+        const started = await api(
+          'POST',
+          `/api/campaigns/${warnCampaignId}/start`,
+          { token: operatorToken },
+        );
+        assert.equal(started.status, 201, JSON.stringify(started.body));
+        await waitFor(
+          async () => {
+            const d = await prisma.emailDispatch.findFirst({
+              where: { campaignId: warnCampaignId },
+            });
+            return d && d.state === 'SENT';
+          },
+          { timeout: 20000, label: 'warning dispatch SENT' },
+        );
+        await waitFor(() => smtpMessages.length >= 2, {
+          timeout: 5000,
+          label: 'warning email',
+        });
+        const raw = smtpMessages[smtpMessages.length - 1]
+          .replace(/=\r?\n/g, '')
+          .replace(/=([0-9A-Fa-f]{2})/g, (_, hex) =>
+            String.fromCharCode(parseInt(hex, 16)),
+          );
+        const tokenMatch = /\/t\/redirect\?token=(t1\.[^"&\s<]+)/.exec(raw);
+        assert.ok(
+          tokenMatch,
+          'подписанная ссылка /t/redirect в письме warning-кампании',
+        );
+        warnToken = decodeURIComponent(tokenMatch[1]);
+        const lp = await api(
+          'GET',
+          `/lp/e2e-login?token=${encodeURIComponent(warnToken)}`,
+        );
+        assert.equal(lp.status, 200);
+        const pageTokenValue = /var TRACKING_TOKEN = "([^"]+)"/.exec(
+          lp.text,
+        )?.[1];
+        const nonce = /var NONCE = "([^"]+)"/.exec(lp.text)?.[1];
+        assert.ok(pageTokenValue && nonce);
+        await fetch(
+          `${BASE}/t/pixel.gif?token=${encodeURIComponent(warnToken)}`,
+        );
+        const clicked = await api('POST', '/t/event', {
+          body: { token: pageTokenValue, nonce, type: 'link_clicked' },
+        });
+        assert.equal(clicked.status, 201, JSON.stringify(clicked.body));
+        const submitted = await api('POST', '/t/credential', {
+          body: {
+            token: pageTokenValue,
+            nonce,
+            fields: [
+              { name: 'login', value: 'anna@example.org' },
+              { name: 'password', value: ['Secret', 'E2E', '123'].join('-') },
+            ],
+          },
+        });
+        assert.equal(submitted.status, 201, JSON.stringify(submitted.body));
+        assert.equal(submitted.body.recorded, true);
+        assert.equal(submitted.body.captured, 2);
+        assert.match(submitted.body.redirectUrl, /\/warning\/t1\./);
 
-      const warningUrl = new URL(submitted.body.redirectUrl);
-      const warningPage = await api('GET', warningUrl.pathname, { headers: { 'user-agent': 'E2E-browser' } });
-      assert.equal(warningPage.status, 200);
-      assert.match(warningPage.text, /Стоп, фишинг \(обновлено\)!/);
-      assert.match(warningPage.text, /https:\/\/lms\.example\.org\/course\/phishing-101/);
-      assert.match(warningPage.text, /Анна/);
-      // повторный просмотр не создаёт дубль warning_viewed
-      await api('GET', warningUrl.pathname, { headers: { 'user-agent': 'E2E-browser' } });
-      const wv = await prisma.campaignEvent.findMany({ where: { campaignId: warnCampaignId, type: 'WARNING_VIEWED' } });
-      assert.equal(wv.length, 1, 'warning_viewed дедуплицируется');
-      assert.equal(wv[0].geoInternal, true, '127.0.0.1 — внутренняя сеть');
-    });
+        const warningUrl = new URL(submitted.body.redirectUrl);
+        const warningPage = await api('GET', warningUrl.pathname, {
+          headers: { 'user-agent': 'E2E-browser' },
+        });
+        assert.equal(warningPage.status, 200);
+        assert.match(warningPage.text, /Стоп, фишинг \(обновлено\)!/);
+        assert.match(
+          warningPage.text,
+          /https:\/\/lms\.example\.org\/course\/phishing-101/,
+        );
+        assert.match(warningPage.text, /Анна/);
+        // повторный просмотр не создаёт дубль warning_viewed
+        await api('GET', warningUrl.pathname, {
+          headers: { 'user-agent': 'E2E-browser' },
+        });
+        const wv = await prisma.campaignEvent.findMany({
+          where: { campaignId: warnCampaignId, type: 'WARNING_VIEWED' },
+        });
+        assert.equal(wv.length, 1, 'warning_viewed дедуплицируется');
+        assert.equal(wv[0].geoInternal, true, '127.0.0.1 — внутренняя сеть');
+      },
+    );
 
-    await step('timeline: маскирование IP/координат, reveal по праву, ручной статус, экспорт, аналитика', async () => {
-      const tlOp = await api('GET', `/api/campaigns/${warnCampaignId}/participants/${warnTargetId}/timeline`, {
-        token: operatorToken,
-      });
-      assert.equal(tlOp.status, 200, JSON.stringify(tlOp.body));
-      assert.equal(tlOp.body.canReveal, false);
-      const types = tlOp.body.events.map((e) => e.type);
-      for (const t of ['EMAIL_SENT', 'EMAIL_OPENED', 'LINK_CLICKED', 'FORM_SUBMITTED', 'WARNING_VIEWED']) {
-        assert.ok(types.includes(t), `в timeline нет ${t}`);
-      }
-      const submittedOp = tlOp.body.events.find((e) => e.type === 'FORM_SUBMITTED');
-      assert.equal(submittedOp.credentials.length, 2);
-      assert.match(submittedOp.ip, /x$/);
-      assert.equal(submittedOp.geo.internal, true);
-      assert.equal(submittedOp.geo.lat, undefined);
+    await step(
+      'timeline: маскирование IP/координат, reveal по праву, ручной статус, экспорт, аналитика',
+      async () => {
+        const tlOp = await api(
+          'GET',
+          `/api/campaigns/${warnCampaignId}/participants/${warnTargetId}/timeline`,
+          {
+            token: operatorToken,
+          },
+        );
+        assert.equal(tlOp.status, 200, JSON.stringify(tlOp.body));
+        assert.equal(tlOp.body.canReveal, false);
+        const types = tlOp.body.events.map((e) => e.type);
+        for (const t of [
+          'EMAIL_SENT',
+          'EMAIL_OPENED',
+          'LINK_CLICKED',
+          'FORM_SUBMITTED',
+          'WARNING_VIEWED',
+        ]) {
+          assert.ok(types.includes(t), `в timeline нет ${t}`);
+        }
+        const submittedOp = tlOp.body.events.find(
+          (e) => e.type === 'FORM_SUBMITTED',
+        );
+        assert.equal(submittedOp.credentials.length, 2);
+        assert.match(submittedOp.ip, /x$/);
+        assert.equal(submittedOp.geo.internal, true);
+        assert.equal(submittedOp.geo.lat, undefined);
 
-      const tlAdmin = await api('GET', `/api/campaigns/${warnCampaignId}/participants/${warnTargetId}/timeline`, {
-        token: adminToken,
-      });
-      assert.equal(tlAdmin.body.canReveal, true);
-      const submittedAdmin = tlAdmin.body.events.find((e) => e.type === 'FORM_SUBMITTED');
-      const passwordCred = submittedAdmin.credentials.find((c) => c.fieldName === 'password');
-      assert.ok(passwordCred);
-      const revealDenied = await api('GET', `/api/campaigns/${warnCampaignId}/events/credentials/${passwordCred.id}`, {
-        token: operatorToken,
-      });
-      assert.equal(revealDenied.status, 403);
-      const reveal = await api('GET', `/api/campaigns/${warnCampaignId}/events/credentials/${passwordCred.id}`, {
-        token: adminToken,
-      });
-      assert.equal(reveal.status, 200, JSON.stringify(reveal.body));
-      assert.equal(reveal.body.value, ['Secret','E2E','123'].join('-'));
+        const tlAdmin = await api(
+          'GET',
+          `/api/campaigns/${warnCampaignId}/participants/${warnTargetId}/timeline`,
+          {
+            token: adminToken,
+          },
+        );
+        assert.equal(tlAdmin.body.canReveal, true);
+        const submittedAdmin = tlAdmin.body.events.find(
+          (e) => e.type === 'FORM_SUBMITTED',
+        );
+        const passwordCred = submittedAdmin.credentials.find(
+          (c) => c.fieldName === 'password',
+        );
+        assert.ok(passwordCred);
+        const revealDenied = await api(
+          'GET',
+          `/api/campaigns/${warnCampaignId}/events/credentials/${passwordCred.id}`,
+          {
+            token: operatorToken,
+          },
+        );
+        assert.equal(revealDenied.status, 403);
+        const reveal = await api(
+          'GET',
+          `/api/campaigns/${warnCampaignId}/events/credentials/${passwordCred.id}`,
+          {
+            token: adminToken,
+          },
+        );
+        assert.equal(reveal.status, 200, JSON.stringify(reveal.body));
+        assert.equal(reveal.body.value, ['Secret', 'E2E', '123'].join('-'));
 
-      const revDenied = await api('PATCH', `/api/campaigns/${warnCampaignId}/participants/${warnTargetId}/review`, {
-        token: viewerToken,
-        body: { reviewStatus: 'INACTIVE' },
-      });
-      assert.equal(revDenied.status, 403);
-      const rev = await api('PATCH', `/api/campaigns/${warnCampaignId}/participants/${warnTargetId}/review`, {
-        token: operatorToken,
-        body: { reviewStatus: 'INACTIVE' },
-      });
-      assert.equal(rev.status, 200, JSON.stringify(rev.body));
-      assert.equal(rev.body.reviewStatus, 'INACTIVE');
-      assert.ok(await prisma.auditLog.findFirst({ where: { action: 'credential.review_status' } }));
+        const revDenied = await api(
+          'PATCH',
+          `/api/campaigns/${warnCampaignId}/participants/${warnTargetId}/review`,
+          {
+            token: viewerToken,
+            body: { reviewStatus: 'INACTIVE' },
+          },
+        );
+        assert.equal(revDenied.status, 403);
+        const rev = await api(
+          'PATCH',
+          `/api/campaigns/${warnCampaignId}/participants/${warnTargetId}/review`,
+          {
+            token: operatorToken,
+            body: { reviewStatus: 'INACTIVE' },
+          },
+        );
+        assert.equal(rev.status, 200, JSON.stringify(rev.body));
+        assert.equal(rev.body.reviewStatus, 'INACTIVE');
+        assert.ok(
+          await prisma.auditLog.findFirst({
+            where: { action: 'credential.review_status' },
+          }),
+        );
 
-      const expAdmin = await api('GET', `/api/campaigns/${warnCampaignId}/participants/${warnTargetId}/timeline/export?format=json`, {
-        token: adminToken,
-      });
-      assert.equal(expAdmin.status, 200);
-      assert.ok(expAdmin.text.includes(['Secret','E2E','123'].join('-')), 'админ видит расшифрованное значение в экспорте');
-      const expOp = await api('GET', `/api/campaigns/${warnCampaignId}/participants/${warnTargetId}/timeline/export?format=json`, {
-        token: operatorToken,
-      });
-      assert.equal(expOp.status, 200);
-      assert.ok(!expOp.text.includes(['Secret','E2E','123'].join('-')));
-      assert.ok(expOp.text.includes('***'));
-      assert.ok(await prisma.auditLog.findFirst({ where: { action: 'export.timeline' } }));
+        const expAdmin = await api(
+          'GET',
+          `/api/campaigns/${warnCampaignId}/participants/${warnTargetId}/timeline/export?format=json`,
+          {
+            token: adminToken,
+          },
+        );
+        assert.equal(expAdmin.status, 200);
+        assert.ok(
+          expAdmin.text.includes(['Secret', 'E2E', '123'].join('-')),
+          'админ видит расшифрованное значение в экспорте',
+        );
+        const expOp = await api(
+          'GET',
+          `/api/campaigns/${warnCampaignId}/participants/${warnTargetId}/timeline/export?format=json`,
+          {
+            token: operatorToken,
+          },
+        );
+        assert.equal(expOp.status, 200);
+        assert.ok(!expOp.text.includes(['Secret', 'E2E', '123'].join('-')));
+        assert.ok(expOp.text.includes('***'));
+        assert.ok(
+          await prisma.auditLog.findFirst({
+            where: { action: 'export.timeline' },
+          }),
+        );
 
-      const anna = await prisma.employee.findFirstOrThrow({ where: { email: 'anna@example.org' } });
-      const empTimeline = await api('GET', `/api/employees/${anna.id}/timeline`, { token: operatorToken });
-      assert.equal(empTimeline.status, 200);
-      assert.ok(empTimeline.body.events.length >= 4);
-      assert.ok(empTimeline.body.campaigns.some((c) => c.targetId === warnTargetId));
+        const anna = await prisma.employee.findFirstOrThrow({
+          where: { email: 'anna@example.org' },
+        });
+        const empTimeline = await api(
+          'GET',
+          `/api/employees/${anna.id}/timeline`,
+          { token: operatorToken },
+        );
+        assert.equal(empTimeline.status, 200);
+        assert.ok(empTimeline.body.events.length >= 4);
+        assert.ok(
+          empTimeline.body.campaigns.some((c) => c.targetId === warnTargetId),
+        );
 
-      const analytics = await api('GET', `/api/analytics/campaigns/${warnCampaignId}`, { token: viewerToken });
-      assert.equal(analytics.status, 200, JSON.stringify(analytics.body));
-      assert.equal(analytics.body.totalTargets, 1);
-      assert.equal(analytics.body.actions.submitted, 1);
-      assert.equal(analytics.body.actions.warningViewed, 1);
-      assert.equal(analytics.body.stages.reduce((sum, s) => sum + s.value, 0), 1);
-      assert.equal(analytics.body.compromised.length, 1);
-      assert.equal(analytics.body.compromised[0].targetId, warnTargetId);
-      assert.match(analytics.body.compromised[0].ip, /x$/);
-      assert.ok(analytics.body.departments.some((d) => d.submitted === 1));
-      const overview = await api('GET', '/api/analytics/overview', { token: viewerToken });
-      assert.equal(overview.status, 200);
-      assert.ok(overview.body.totals.targets >= 1);
-      assert.ok(Array.isArray(overview.body.points));
+        const analytics = await api(
+          'GET',
+          `/api/analytics/campaigns/${warnCampaignId}`,
+          { token: viewerToken },
+        );
+        assert.equal(analytics.status, 200, JSON.stringify(analytics.body));
+        assert.equal(analytics.body.totalTargets, 1);
+        assert.equal(analytics.body.actions.submitted, 1);
+        assert.equal(analytics.body.actions.warningViewed, 1);
+        assert.equal(
+          analytics.body.stages.reduce((sum, s) => sum + s.value, 0),
+          1,
+        );
+        assert.equal(analytics.body.compromised.length, 1);
+        assert.equal(analytics.body.compromised[0].targetId, warnTargetId);
+        assert.match(analytics.body.compromised[0].ip, /x$/);
+        assert.ok(analytics.body.departments.some((d) => d.submitted === 1));
+        const overview = await api('GET', '/api/analytics/overview', {
+          token: viewerToken,
+        });
+        assert.equal(overview.status, 200);
+        assert.ok(overview.body.totals.targets >= 1);
+        assert.ok(Array.isArray(overview.body.points));
 
-      // PDF-отчёт analitics с векторными диаграммами (PDFKit) скачивается
-      const pdfJob = await api('POST', '/api/report-jobs', {
-        token: operatorToken,
-        body: { type: 'analytics', format: 'pdf', filters: {} },
-      });
-      assert.equal(pdfJob.status, 201, JSON.stringify(pdfJob.body));
-      const pdfDone = await waitFor(
-        async () => {
-          const check = await api('GET', `/api/report-jobs/${pdfJob.body.id}`, { token: operatorToken });
-          if (check.body.status === 'failed') throw new Error(check.body.errorMessage);
-          return check.body.status === 'done' ? check.body : null;
-        },
-        { timeout: 10000, label: 'PDF analytics done' },
-      );
-      const pdfFile = await fetch(`${BASE}/api/report-jobs/${pdfDone.id}/download`, {
-        headers: { Authorization: `Bearer ${operatorToken}` },
-      });
-      assert.equal(pdfFile.status, 200);
-      const pdfBuf = Buffer.from(await pdfFile.arrayBuffer());
-      assert.equal(pdfBuf.subarray(0, 5).toString(), '%PDF-');
-    });
+        // PDF-отчёт analitics с векторными диаграммами (PDFKit) скачивается
+        const pdfJob = await api('POST', '/api/report-jobs', {
+          token: operatorToken,
+          body: { type: 'analytics', format: 'pdf', filters: {} },
+        });
+        assert.equal(pdfJob.status, 201, JSON.stringify(pdfJob.body));
+        const pdfDone = await waitFor(
+          async () => {
+            const check = await api(
+              'GET',
+              `/api/report-jobs/${pdfJob.body.id}`,
+              { token: operatorToken },
+            );
+            if (check.body.status === 'failed')
+              throw new Error(check.body.errorMessage);
+            return check.body.status === 'done' ? check.body : null;
+          },
+          { timeout: 10000, label: 'PDF analytics done' },
+        );
+        const pdfFile = await fetch(
+          `${BASE}/api/report-jobs/${pdfDone.id}/download`,
+          {
+            headers: { Authorization: `Bearer ${operatorToken}` },
+          },
+        );
+        assert.equal(pdfFile.status, 200);
+        const pdfBuf = Buffer.from(await pdfFile.arrayBuffer());
+        assert.equal(pdfBuf.subarray(0, 5).toString(), '%PDF-');
+      },
+    );
 
-    await step('пост-кампанийное письмо: триггер на FINISHED, ссылка на курс, идемпотентность и ручной запуск', async () => {
-      const before = smtpMessages.length;
-      const finished = await api('POST', `/api/campaigns/${warnCampaignId}/finish`, { token: operatorToken });
-      assert.equal(finished.status, 201, JSON.stringify(finished.body));
-      await waitFor(
-        async () => {
-          const t = await prisma.campaignTarget.findUnique({ where: { id: warnTargetId } });
-          return !!t.notifiedAt;
-        },
-        { timeout: 15000, label: 'notifiedAt установлен' },
-      );
-      await waitFor(() => smtpMessages.length > before, { timeout: 5000, label: 'пост-кампанийное письмо' });
-      const qpDecoded = smtpMessages[smtpMessages.length - 1]
-        .replace(/=\r?\n/g, '')
-        .replace(/=([0-9A-Fa-f]{2})/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
-      const decoded = Buffer.from(qpDecoded, 'latin1').toString('utf8');
-      assert.match(decoded, /https:\/\/lms\.example\.org\/course\/phishing-101/);
-      assert.match(decoded, /немедленно смените пароль/i);
-      assert.equal(await prisma.campaignEvent.count({ where: { campaignId: warnCampaignId, type: 'NOTIFICATION_SENT' } }), 1);
-      assert.ok(await prisma.auditLog.findFirst({ where: { action: 'campaign.notification_sent' } }));
+    await step(
+      'пост-кампанийное письмо: триггер на FINISHED, ссылка на курс, идемпотентность и ручной запуск',
+      async () => {
+        const before = smtpMessages.length;
+        const finished = await api(
+          'POST',
+          `/api/campaigns/${warnCampaignId}/finish`,
+          { token: operatorToken },
+        );
+        assert.equal(finished.status, 201, JSON.stringify(finished.body));
+        await waitFor(
+          async () => {
+            const t = await prisma.campaignTarget.findUnique({
+              where: { id: warnTargetId },
+            });
+            return !!t.notifiedAt;
+          },
+          { timeout: 15000, label: 'notifiedAt установлен' },
+        );
+        await waitFor(() => smtpMessages.length > before, {
+          timeout: 5000,
+          label: 'пост-кампанийное письмо',
+        });
+        const qpDecoded = smtpMessages[smtpMessages.length - 1]
+          .replace(/=\r?\n/g, '')
+          .replace(/=([0-9A-Fa-f]{2})/g, (_, hex) =>
+            String.fromCharCode(parseInt(hex, 16)),
+          );
+        const decoded = Buffer.from(qpDecoded, 'latin1').toString('utf8');
+        assert.match(
+          decoded,
+          /https:\/\/lms\.example\.org\/course\/phishing-101/,
+        );
+        assert.match(decoded, /немедленно смените пароль/i);
+        assert.equal(
+          await prisma.campaignEvent.count({
+            where: { campaignId: warnCampaignId, type: 'NOTIFICATION_SENT' },
+          }),
+          1,
+        );
+        assert.ok(
+          await prisma.auditLog.findFirst({
+            where: { action: 'campaign.notification_sent' },
+          }),
+        );
 
-      const manual = await api('POST', `/api/campaigns/${warnCampaignId}/notifications`, { token: operatorToken });
-      assert.equal(manual.status, 201, JSON.stringify(manual.body));
-      assert.equal(manual.body.queued, 0, 'повторно уже уведомлённым не отправляем');
-      await new Promise((r) => setTimeout(r, 400));
-      assert.equal(smtpMessages.length, before + 1);
-    });
+        const manual = await api(
+          'POST',
+          `/api/campaigns/${warnCampaignId}/notifications`,
+          { token: operatorToken },
+        );
+        assert.equal(manual.status, 201, JSON.stringify(manual.body));
+        assert.equal(
+          manual.body.queued,
+          0,
+          'повторно уже уведомлённым не отправляем',
+        );
+        await new Promise((r) => setTimeout(r, 400));
+        assert.equal(smtpMessages.length, before + 1);
+      },
+    );
 
     await step('сессии: список и отзыв чужой (не текущей) сессии', async () => {
       const l1 = await login('operator@example.org');
       const l2 = await login('operator@example.org');
-      const sessions = await api('GET', '/api/auth/sessions', { token: l2.body.accessToken });
+      const sessions = await api('GET', '/api/auth/sessions', {
+        token: l2.body.accessToken,
+      });
       assert.equal(sessions.status, 200);
       const other = sessions.body.find((s) => !s.current);
       assert.ok(other);
-      const rev = await api('DELETE', `/api/auth/sessions/${other.id}`, { token: l2.body.accessToken });
+      const rev = await api('DELETE', `/api/auth/sessions/${other.id}`, {
+        token: l2.body.accessToken,
+      });
       assert.equal(rev.status, 200);
-      const after = await api('GET', '/api/auth/sessions', { token: l2.body.accessToken });
+      const after = await api('GET', '/api/auth/sessions', {
+        token: l2.body.accessToken,
+      });
       assert.ok(!after.body.some((s) => s.id === other.id));
       void l1;
     });

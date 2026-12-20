@@ -19,6 +19,8 @@ import {
   BulkTargetsDto,
   CreateCampaignDto,
   CreateFollowUpDto,
+  ReconcileDispatchDto,
+  RetryDispatchesDto,
   ScheduleCampaignDto,
   UpdateCampaignDto,
 } from './dto/campaign.dto';
@@ -60,12 +62,14 @@ export class CampaignsController {
     @Query('state') state?: string,
     @Query('page') page?: string,
     @Query('pageSize') pageSize?: string,
+    @Query('search') search?: string,
   ) {
     return this.campaigns.listDispatches(
       id,
       state,
       Number(page) || 1,
       Number(pageSize) || 50,
+      search,
     );
   }
 
@@ -115,6 +119,21 @@ export class CampaignsController {
   }
 
   @Permissions('campaigns:manage')
+  @Post(':id/draft')
+  draft(@Param('id') id: string, @Req() req: Request & { user: Principal }) {
+    return this.campaigns.draft(id, req.user.id, req.ip);
+  }
+
+  @Permissions('campaigns:manage')
+  @Post(':id/duplicate')
+  duplicate(
+    @Param('id') id: string,
+    @Req() req: Request & { user: Principal },
+  ) {
+    return this.campaigns.duplicate(id, req.user.id, req.ip);
+  }
+
+  @Permissions('campaigns:manage')
   @Post(':id/start')
   start(@Param('id') id: string, @Req() req: Request & { user: Principal }) {
     return this.campaigns.start(id, req.user.id, req.ip);
@@ -158,6 +177,16 @@ export class CampaignsController {
   }
 
   @Permissions('delivery:manage')
+  @Post(':id/dispatches/retry')
+  retryDispatchesBatch(
+    @Param('id') id: string,
+    @Body() dto: RetryDispatchesDto,
+    @Req() req: Request & { user: Principal },
+  ) {
+    return this.campaigns.retryDispatchesBatch(id, dto, req.user.id, req.ip);
+  }
+
+  @Permissions('delivery:manage')
   @Post(':id/dispatches/:dispatchId/retry')
   retryDispatch(
     @Param('id') id: string,
@@ -165,6 +194,23 @@ export class CampaignsController {
     @Req() req: Request & { user: Principal },
   ) {
     return this.campaigns.retryDispatch(id, dispatchId, req.user.id, req.ip);
+  }
+
+  @Permissions('delivery:manage')
+  @Post(':id/dispatches/:dispatchId/reconcile')
+  reconcileDispatch(
+    @Param('id') id: string,
+    @Param('dispatchId') dispatchId: string,
+    @Body() dto: ReconcileDispatchDto,
+    @Req() req: Request & { user: Principal },
+  ) {
+    return this.campaigns.reconcileDispatch(
+      id,
+      dispatchId,
+      dto,
+      req.user.id,
+      req.ip,
+    );
   }
 
   @Permissions('campaigns:manage')

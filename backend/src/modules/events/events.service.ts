@@ -312,6 +312,9 @@ export class EventsService {
       eventType,
     );
     if (existing) {
+      if (params.type === 'link_clicked' || params.type === 'form_submitted') {
+        await this.ensureImplicitOpen(campaign.id, target.id);
+      }
       const redirectUrl = await this.applyPostActions(
         campaign,
         target,
@@ -334,6 +337,9 @@ export class EventsService {
       },
     });
 
+    if (params.type === 'link_clicked' || params.type === 'form_submitted') {
+      await this.ensureImplicitOpen(campaign.id, target.id);
+    }
     const redirectUrl = await this.applyPostActions(
       campaign,
       target,
@@ -350,6 +356,22 @@ export class EventsService {
       occurredAt: new Date().toISOString(),
     });
     return { recorded: true, redirectUrl };
+  }
+
+  /**
+   * Implicit open (ADR-0017): клик/форма считаются открытием письма, даже если
+   * пиксель не загрузился (блокировщик изображений). Создаём EMAIL_OPENED один раз.
+   */
+  private async ensureImplicitOpen(campaignId: string, targetId: string) {
+    const existing = await this.prisma.campaignEvent.findFirst({
+      where: { targetId, type: 'EMAIL_OPENED' },
+      select: { id: true },
+    });
+    if (!existing) {
+      await this.prisma.campaignEvent.create({
+        data: { campaignId, targetId, type: 'EMAIL_OPENED' },
+      });
+    }
   }
 
   private async findDuplicate(
@@ -424,6 +446,7 @@ export class EventsService {
       'FORM_SUBMITTED',
     );
     if (duplicate) {
+      await this.ensureImplicitOpen(campaign.id, target.id);
       const redirectUrl = await this.applyPostActions(
         campaign,
         target,
@@ -472,6 +495,7 @@ export class EventsService {
       }
     }
 
+    await this.ensureImplicitOpen(campaign.id, target.id);
     const redirectUrl = await this.applyPostActions(
       campaign,
       target,
