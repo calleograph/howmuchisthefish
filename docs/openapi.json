@@ -5364,7 +5364,7 @@
   "info": {
     "title": "HowMuchIsTheFish API",
     "description": "REST API платформы учебных фишинговых кампаний",
-    "version": "1.2.0",
+    "version": "1.2.1",
     "contact": {}
   },
   "tags": [],

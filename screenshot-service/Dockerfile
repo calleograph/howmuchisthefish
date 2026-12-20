@@ -8,7 +8,7 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev
 
-COPY url-policy.js safe-proxy.js server.js ./
+COPY auth.js url-policy.js safe-proxy.js server.js ./
 
 # Sandbox Chromium включён по умолчанию; --no-sandbox — только явный opt-in
 # CHROMIUM_NO_SANDBOX=true для сред, где sandbox недоступен (ADR-0018).
