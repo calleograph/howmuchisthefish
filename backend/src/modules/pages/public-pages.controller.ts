@@ -75,6 +75,16 @@ export class PublicPagesController {
     const page = await this.pages.getBySlug(slug);
     this.assertHostAllowed(page.domain?.hostname, req);
 
+    // Доступ только по валидному подписанному токену цели, привязанной к этой
+    // странице кампании (ADR-0019): без/с чужим токеном не отдаём HTML.
+    const resolved = token
+      ? await this.events.resolveTarget(token).catch(() => null)
+      : null;
+    if (!token || !resolved || resolved.target.campaign?.pageId !== page.id) {
+      res.status(404).type('text/plain').send('Страница не найдена');
+      return;
+    }
+
     let html = page.htmlSource;
     if (page.sourceUrl) {
       const baseHref = `/lp/${slug}/`;
@@ -85,18 +95,13 @@ export class PublicPagesController {
           )
         : `<base href="${baseHref}">${html}`;
     }
-    if (token) {
-      const resolved = await this.events.resolveTarget(token).catch(() => null);
-      if (resolved) {
-        const nonce = await this.events.createNonceForSignedToken(token);
-        if (nonce) {
-          const publicBaseUrl = this.config.get<string>('PUBLIC_BASE_URL', '');
-          const script = page.capturesCredentials
-            ? buildCapturingFormScript(token, nonce, publicBaseUrl)
-            : buildSafeFormScript(token, nonce, publicBaseUrl);
-          html = injectBeforeBodyEnd(html, script);
-        }
-      }
+    const nonce = await this.events.createNonceForSignedToken(token);
+    if (nonce) {
+      const publicBaseUrl = this.config.get<string>('PUBLIC_BASE_URL', '');
+      const script = page.capturesCredentials
+        ? buildCapturingFormScript(token, nonce, publicBaseUrl)
+        : buildSafeFormScript(token, nonce, publicBaseUrl);
+      html = injectBeforeBodyEnd(html, script);
     }
     res.set('Content-Type', 'text/html; charset=utf-8');
     res.send(html);

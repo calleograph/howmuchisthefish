@@ -69,7 +69,7 @@ services:
       # backend сам определяет недоступность по ошибке соединения и просто
       # не создаёт превью, не падает (см. pages/screenshot.service.ts).
       SCREENSHOT_SERVICE_URL: ${SCREENSHOT_SERVICE_URL:-http://screenshot-service:4000}
-      SCREENSHOT_INTERNAL_TOKEN: ${SCREENSHOT_INTERNAL_TOKEN:-}
+      SCREENSHOT_INTERNAL_TOKEN: ${SCREENSHOT_INTERNAL_TOKEN:?Задайте SCREENSHOT_INTERNAL_TOKEN в .env (openssl rand -hex 32)}
       # Каталог обмена с root-helper (scripts/root-helper/) — backend пишет
       # request.json, root-служба на хосте читает и выполняет обновление/
       # бэкап (у контейнера нет доступа к Docker socket, см. docs/UPDATE.md).
@@ -79,6 +79,9 @@ services:
       GEOIP_DB_PATH: /data/geoip/dbip-city-lite.mmdb
       # Число доверенных reverse-proxy перед backend (X-Forwarded-For → req.ip).
       TRUST_PROXY: ${TRUST_PROXY:-1}
+    networks:
+      - default
+      - screenshots
     volumes:
       - app-storage:/data/storage
       - ./geoip:/data/geoip:ro
@@ -119,15 +122,36 @@ services:
       context: ../screenshot-service
     profiles: ["screenshots"]
     restart: unless-stopped
+    # Изоляция (ADR-0018): только сеть screenshots (backend + скрапер), без
+    # доступа к postgres/frontend и без публикации портов на хост.
+    networks:
+      - screenshots
     environment:
-      INTERNAL_TOKEN: ${SCREENSHOT_INTERNAL_TOKEN:-}
-      CHROMIUM_NO_SANDBOX: "true"
+      INTERNAL_TOKEN: ${SCREENSHOT_INTERNAL_TOKEN:?Задайте SCREENSHOT_INTERNAL_TOKEN в .env}
+      CHROMIUM_NO_SANDBOX: ${CHROMIUM_NO_SANDBOX:-false}
+    # Лимиты ресурсов: Chromium не должен выесть память/CPU хоста.
+    mem_limit: 1g
+    cpus: 1.0
+    pids_limit: 256
+    shm_size: 256m
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=512m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4000/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 15s
       timeout: 5s
       retries: 3
       start_period: 15s
+
+networks:
+  # Отдельная сеть backend↔screenshot-service: скрапер не видит postgres/frontend.
+  screenshots:
+    driver: bridge
 
 volumes:
   postgres-data:

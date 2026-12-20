@@ -84,6 +84,11 @@ else
   else
     note_ok "Все значения CHANGE_ME_* в .env заменены"
   fi
+  if ! grep -qE '^SCREENSHOT_INTERNAL_TOKEN=.+' "$ENV_FILE"; then
+    note_fail "SCREENSHOT_INTERNAL_TOKEN пуст — сгенерируйте токен (install.sh stage secrets или openssl rand -hex 32)"
+  else
+    note_ok "SCREENSHOT_INTERNAL_TOKEN задан"
+  fi
 fi
 
 echo

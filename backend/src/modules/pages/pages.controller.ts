@@ -26,6 +26,7 @@ import type { Principal } from '../auth/permissions';
 import { ScreenshotService } from './screenshot.service';
 import { CreatePageDto, UpdatePageDto, CloneUrlDto } from './dto/page.dto';
 import { EXT_CONTENT_TYPE } from './asset-content-type';
+import { AuthService } from '../auth/auth.service';
 
 @ApiTags('pages')
 @ApiBearerAuth()
@@ -35,6 +36,7 @@ export class PagesController {
     private readonly pages: PagesService,
     private readonly screenshots: ScreenshotService,
     private readonly pagesArchive: PagesArchiveService,
+    private readonly auth: AuthService,
   ) {}
 
   @Get()
@@ -160,8 +162,24 @@ export class PagesController {
   // "Граббер страниц" про ограничения (CSP/anti-cloning/authwalled сайты).
   @Permissions('content:manage')
   @Post('clone-preview')
-  clonePreview(@Body() dto: CloneUrlDto) {
-    return this.pages.clonePreview(dto.url);
+  async clonePreview(
+    @Body() dto: CloneUrlDto,
+    @Req() req: Request & { user: Principal },
+  ) {
+    const result = await this.pages.clonePreview(dto.url);
+    await this.auth.audit(
+      req.user.id,
+      'clone.preview',
+      'LandingPage',
+      null,
+      {
+        url: dto.url,
+        sourceUrl: result.sourceUrl,
+        assetCount: result.assetCount,
+      },
+      req.ip,
+    );
+    return result;
   }
 
   @Permissions('content:manage')

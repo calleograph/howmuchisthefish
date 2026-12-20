@@ -807,8 +807,10 @@ async function main() {
           'GET',
           '/lp/e2e-login?token=not-a-signed-token',
         );
-        assert.equal(unsigned.status, 200);
+        assert.equal(unsigned.status, 404);
         assert.doesNotMatch(unsigned.text, /var NONCE/);
+        const noToken = await api('GET', '/lp/e2e-login');
+        assert.equal(noToken.status, 404);
       },
     );
 
@@ -1523,11 +1525,14 @@ async function main() {
         assert.match(css.headers.get('content-type') || '', /text\/css/);
         assert.equal(await css.text(), 'body{color:red}');
 
-        const html = await api('GET', '/lp/e2e-archive');
-        assert.equal(html.status, 200);
-        assert.match(html.text, /<base href="\/lp\/e2e-archive\/">/);
-        assert.match(html.text, /<form action="" method="post">/);
-        assert.ok(!html.text.includes('https://evil.example'));
+        const noToken = await api('GET', '/lp/e2e-archive');
+        assert.equal(
+          noToken.status,
+          404,
+          'HTML страницы без токена недоступен',
+        );
+        const badToken = await api('GET', '/lp/e2e-archive?token=bad');
+        assert.equal(badToken.status, 404);
 
         const exp = await fetch(
           `${BASE}/api/pages/${imported.id}/export-archive`,

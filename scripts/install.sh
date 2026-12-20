@@ -98,6 +98,7 @@ stage_secrets() {
     grep -qE '^DB_PASSWORD=CHANGE_ME' "$ENV_FILE" && sap_set_env_value "$ENV_FILE" DB_PASSWORD "$(sap_gen_secret)"
     grep -qE '^JWT_SECRET=CHANGE_ME' "$ENV_FILE" && sap_set_env_value "$ENV_FILE" JWT_SECRET "$(sap_gen_secret)"
     grep -qE '^APP_MASTER_KEY=CHANGE_ME' "$ENV_FILE" && sap_set_env_value "$ENV_FILE" APP_MASTER_KEY "$(sap_gen_secret)"
+    grep -qE '^SCREENSHOT_INTERNAL_TOKEN=(CHANGE_ME.*)?$' "$ENV_FILE" && sap_set_env_value "$ENV_FILE" SCREENSHOT_INTERNAL_TOKEN "$(sap_gen_secret)"
   fi
   if grep -qE '^SEED_ADMIN_PASSWORD=($|CHANGE_ME)' "$ENV_FILE"; then
     sap_set_env_value "$ENV_FILE" SEED_ADMIN_PASSWORD "$(sap_gen_secret | cut -c1-24)"
