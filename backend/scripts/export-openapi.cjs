@@ -16,7 +16,15 @@ const { AppModule } = require('../dist/app.module.js');
 async function main() {
   const app = await NestFactory.create(AppModule, { logger: false });
   app.setGlobalPrefix('api', {
-    exclude: ['health', 'metrics', 'lp/*path', 't/*path', 'q/*path', 'internal/*path'],
+    exclude: [
+      'health',
+      'metrics',
+      'lp/*path',
+      't/*path',
+      'q/*path',
+      'warning/*path',
+      'internal/*path',
+    ],
   });
   const config = new DocumentBuilder()
     .setTitle('HowMuchIsTheFish API')

@@ -1,39 +1,48 @@
-> **Статус:** документ предыдущей версии (v0.3–0.4), частично устарел. Актуальные материалы v1.0 — в [00-README.md](00-README.md) (architecture.md, feature-matrix.md, current-state.md, SECURITY.md, INSTALL.md).
-
 # Конфигурация
 
-Все настройки развёртывания — в `deployment/.env` (копия
-`deployment/.env.example`). Backend читает те же значения как переменные
-окружения контейнера — отдельного файла конфигурации для приложения нет.
+Актуально для v1.2 (20.12.2026). Все настройки развёртывания — в `deployment/.env` (шаблон `deployment/.env.example`). Backend читает те же значения как переменные окружения контейнера — отдельного файла конфигурации для приложения нет. Секреты, которые вводятся через UI (SMTP-пароли, вебхуки, TOTP и т.п.), хранятся в БД зашифрованными `APP_MASTER_KEY`.
 
 ## Обязательные переменные
 
 | Переменная | Назначение |
 |---|---|
 | `COMPOSE_PROJECT_NAME` | Имя проекта Docker Compose (например `sap`) — изолирует тома/сети при нескольких инсталляциях на одном сервере |
-| `DOMAIN` | Домен для встроенного HTTPS (Caddy/Let's Encrypt) |
-| `PUBLIC_BASE_URL` | Публичный адрес приложения (`https://домен`) — используется в ссылках писем и трекинг-пикселе |
+| `TLS_MODE` | `caddy` (встроенный HTTPS Caddy + Let's Encrypt on-demand) или `external` (за внешним reverse-proxy) |
+| `DOMAIN` | Домен для встроенного HTTPS (Caddy) |
+| `PUBLIC_BASE_URL` | Публичный адрес приложения (`https://домен`) — используется в ссылках писем, трекинг-пикселе, `/lp`/`/warning` |
 | `DB_PASSWORD` | Пароль PostgreSQL — генерируется установщиком |
-| `JWT_SECRET` | Ключ подписи JWT-токенов — генерируется установщиком |
-| `APP_MASTER_KEY` | Ключ шифрования секретов в БД (SMTP-пароли) — генерируется установщиком. **Храните отдельно от резервных копий**: без него зашифрованные значения не восстановить |
+| `JWT_SECRET` | Ключ подписи JWT-токенов и (если не задан `TRACKING_SECRET`) вывода ключа трекинга — генерируется установщиком |
+| `APP_MASTER_KEY` | Ключ шифрования секретов в БД (SMTP-пароли, TOTP, вебхуки) — генерируется установщиком. **Храните отдельно от резервных копий**: без него зашифрованные значения не восстановить. Смена ключа без перешифровки делает их нечитаемыми (см. ниже) |
+| `SCREENSHOT_INTERNAL_TOKEN` | Обязателен при включённом профиле `screenshots` (в `deployment/compose.yml` — `:?`): внутренний токен backend↔screenshot-service. Генерируется `install.sh`, проверяется `preflight.sh`; сервис fail-closed не стартует с пустым токеном |
 
 ## Опциональные переменные
 
 | Переменная | По умолчанию | Назначение |
 |---|---|---|
-| `CORS_ALLOWED_ORIGINS` | — (открыто для всех) | Список разрешённых адресов через запятую — см. раздел ниже |
-| `CREDENTIAL_ENCRYPTION_KEY` | — (захват выключен) | Отдельный от `APP_MASTER_KEY` ключ для значений учебных форм — см. "Захват учётных данных" ниже |
-| `LOG_LEVEL` | `info` | Уровень логирования backend (`debug`/`info`/`warn`/`error`) |
-| `BACKEND_PORT` | `3000` | Порт backend на loopback (только режим `external-proxy`) |
-| `FRONTEND_PORT` | `8080` | Порт frontend на loopback (только режим `external-proxy`) |
-| `OIDC_ENABLED` | `false` | Включить вход через OIDC |
-| `OIDC_ISSUER_URL` | — | URL OIDC-провайдера |
+| `CORS_ALLOWED_ORIGINS` | пусто (same-origin) | Список разрешённых origins через запятую. При пустом значении CORS **не включается** — API доступен только same-origin (фронтенд проксирует `/api`); см. раздел CORS ниже |
+| `CREDENTIAL_ENCRYPTION_KEY` | пусто (захват выключен) | Отдельный от `APP_MASTER_KEY` ключ AES-256-GCM для значений учебных форм (опционален; `compose.yml` допускает пустое значение). Без него захват значений недоступен, остальная система работает |
+| `TRACKING_SECRET` | выводится из `JWT_SECRET` | Отдельный ключ подписи трекинг-токенов/редиректов/nonce |
+| `OIDC_ENABLED` | `false` | Включить вход через OIDC (SAML не поддерживается — D-03/ADR-0009) |
+| `OIDC_ISSUER_URL` | — | URL OIDC-провайдера (HTTPS в production) |
 | `OIDC_CLIENT_ID` / `OIDC_CLIENT_SECRET` | — | Данные OIDC-клиента |
-| `OIDC_REDIRECT_URI` | — | Redirect URI, зарегистрированный у провайдера |
-| `SAML_ENABLED` | `false` | Включить вход через SAML (legacy-путь) |
-| `SAML_IDP_METADATA_URL` | — | URL метаданных SAML IdP |
-| `SAML_ENTITY_ID` | — | Entity ID приложения у SAML IdP |
-| `BACKEND_IMAGE` / `FRONTEND_IMAGE` | — | Явный тег образа из GHCR (для установки готового релиза вместо сборки из исходников) |
+| `OIDC_REDIRECT_URI` | — | Redirect URI, зарегистрированный у провайдера (`https://<DOMAIN>/api/auth/oidc/callback`) |
+| `OIDC_DEFAULT_ROLE` | `VIEWER` | Роль, назначаемая JIT-пользователю при первом входе через OIDC (`VIEWER`/`OPERATOR`/`AUDITOR`) |
+| `OIDC_ALLOW_INSECURE` | `false` | Разрешить http-issuer только для локального стенда/Dex |
+| `REQUIRE_MFA_FOR_ADMINS` | `true` | Обязательный TOTP для роли `ADMIN` (в production рекомендуется `true`) |
+| `COOKIE_SECURE` | `true` | Флаг `Secure` для refresh-cookie; `false` допустим только на HTTP-стенде в LAN |
+| `LOG_LEVEL` | `info` | Уровень логирования backend (`debug`/`info`/`warn`/`error`) |
+| `BACKEND_PORT` / `FRONTEND_PORT` | `3000`/`8080` | Порты на loopback (только режим `external-proxy`) |
+| `TRUST_PROXY` | `1` | Число доверенных reverse-proxy для `X-Forwarded-For` (`false`/`0` — не доверять, `true` — всем) |
+| `INTEGRATIONS_ALLOWED_HOSTS` | пусто | Точный allowlist hostname через запятую для OData-синхронизации и вебхуков (V12-09); по умолчанию запрещены private/loopback/link-local/CGNAT/metadata/localhost, остальные публичные хосты разрешены после DNS-проверки |
+| `GEOIP_DB_PATH` | `/data/geoip/dbip-city-lite.mmdb` | Путь к offline-базе GeoIP внутри контейнера (монтируется read-only; без файла геообогащение отключено) |
+| `METRICS_TOKEN` | пусто (метрики публичны) | Bearer-токен для `GET /metrics` |
+| `SEED_ADMIN_EMAIL` / `SEED_ADMIN_PASSWORD` | `admin@example.local` / — | Первый администратор (только seed/`install.sh`); пароль задаётся установщиком |
+| `BACKEND_IMAGE` / `FRONTEND_IMAGE` / `SCREENSHOT_SERVICE_IMAGE` | пусто (локальная сборка) | Явный тег образа из GHCR (установка готового релиза) |
+| `CHROMIUM_NO_SANDBOX` | `false` | Opt-in `--no-sandbox` для Chromium в screenshot-service (только если sandbox недоступен в конкретном окружении; по умолчанию sandbox включён, ADR-0018) |
+| `SMTP_ALLOW_INSECURE` | `false` | Разрешить `secure=false`/непроверяемый TLS только в dev (Mailpit); в production TLS обязателен |
+| `TLS_MODE`/`DOMAIN`/`PUBLIC_BASE_URL` | см. выше | Переменной `ACME_EMAIL` нет: Caddy on-demand TLS использует `ask`-эндпоинт `/internal/tls-ask`, отдельный ACME-аккаунт/email в compose не настраивается |
+
+SAML-переменных (`SAML_ENABLED`, `SAML_IDP_METADATA_URL`, `SAML_ENTITY_ID`) нет — SAML не реализован (DROP, D-03/ADR-0009); осиротевший ключ `saml.idpMetadataUrl` удалён из `config-registry.ts`. Вход SSO — OIDC.
 
 ## Резервное копирование (переменные скриптов на хосте)
 
@@ -41,22 +50,16 @@
 
 | Переменная | По умолчанию | Назначение |
 |---|---|---|
-| `BACKUP_PASSWORD_FILE` | — | Путь к файлу пароля/ключа по умолчанию (аналог `--password-file`); канонический ключ — `/var/lib/howmuchisthefish/backup.key` (root, `600`) |
+| `BACKUP_PASSWORD_FILE` | — (`verify-backup.sh` сам берёт `/var/lib/howmuchisthefish/backup.key`, если файл читается) | Путь к файлу пароля/ключа (аналог `--password-file`) для `backup.sh`, `restore.sh`, `verify-backup.sh`; без него `backup.sh` генерирует пароль и печатает один раз, `restore.sh` спрашивает интерактивно |
 | `BACKUP_OFFSITE_CMD` | — (выгрузка выключена) | Команда offsite-выгрузки архива; выполняется через `sh -c`, путь к архиву — в `$BACKUP_FILE` и `$1` (см. `OPERATIONS.md §3`) |
 
-Ключ `/var/lib/howmuchisthefish/backup.key` создаётся `scripts/install.sh` и используется автобэкапом, root-helper и автооткатом; храните его отдельно от бэкапов.
+Ключ `/var/lib/howmuchisthefish/backup.key` (root, `600`) создаётся `scripts/install.sh` идемпотентно (существующий не перезаписывается) и используется systemd-таймером автобэкапа (`howmuchisthefish-backup.timer`, ежедневно 03:15, `--keep 14`, `Persistent=true`), `restore.sh`, `verify-backup.sh`, root-helper и `apply_update.sh`/автооткатом. Храните его отдельно от бэкапов.
 
-## CORS: ограничение адресов доступа (сделать после первичной настройки)
+## CORS: ограничение адресов доступа
 
-По умолчанию `CORS_ALLOWED_ORIGINS` пуст, и backend принимает запросы
-браузера с любого адреса — так систему можно сразу открыть и по домену,
-и по IP в локальной сети, и через несколько reverse-proxy одновременно, не
-разбираясь заранее со списком адресов. Это осознанный компромисс ради
-простого первого входа, не постоянная рекомендация.
+По умолчанию `CORS_ALLOWED_ORIGINS` пуст, и backend **не включает CORS** — браузерные запросы к `/api` разрешены только same-origin (SPA и проксирование `/api` на том же origin). Это безопасный дефолт; для `/t/*` отдельно разрешён `Access-Control-Allow-Origin: *` без cookies (нужно sandbox-страницам `/lp/*`).
 
-Когда адреса доступа к системе станут известны и стабильны, ограничьте их
-явным списком — это не даёт браузеру отправлять авторизованные запросы
-с посторонних сайтов от имени залогиненного администратора:
+Если интерфейс открывается с другого origin (например, отдельный домен админки), задайте явный список:
 
 ```bash
 cd deployment
@@ -65,73 +68,35 @@ nano .env
 docker compose up -d backend
 ```
 
-## Превью-скриншоты учебных страниц (опционально)
+## Здоровье, остановка и retention
 
-Список учебных страниц может показывать превью-скриншот каждой страницы.
-Это отдельный опциональный сервис `screenshot-service` на базе headless
-Chromium (~300+МБ) — сознательно НЕ входит в основную установку, чтобы не
-увеличивать размер и время сборки для всех, кому эта функция не нужна.
+- `GET /health` проверяет БД и готовность очереди pg-boss; при `degraded` возвращает **HTTP 503** с безопасным JSON `{status:"degraded",checks:{app,database,queue}}` (без версии). Docker healthcheck backend (`fetch('/health').then(r => r.ok)`) считает 503 unhealthy; `install.sh` ждёт 200.
+- Backend включает `app.enableShutdownHooks()`; в `deployment/compose.yml` задан `stop_grace_period: 30s` — по SIGTERM backend перестаёт брать новые задачи, дожидается `pg-boss stop({graceful:true})` и выходит в пределах grace-периода.
+- Retention (`maintenance.service.ts`, раз в час по настройкам «Настройки → Система») удаляет старые `CampaignEvent`/`CapturedCredential`/`AuditLog` по срокам, а также `EmailDispatch`, файлы `ReportJob` (в `STORAGE_ROOT/reports` с проверкой пути), `LoginAttempt` (30 дн.), `EmployeeHistory`, `SyncRun` (V12-10).
 
-Включить:
+## Превью-скриншоты и граббер учебных страниц (опционально)
 
-```bash
-cd deployment
-docker compose --profile screenshots up -d
-```
+Профиль `screenshots` поднимает `screenshot-service` (headless Chromium, ~300+ МБ) — превью страниц и клонирование URL в редакторе. Без профиля backend сам определяет недоступность сервиса и работает без превью/клонирования.
 
-Без включённого профиля всё работает как обычно, просто без превью в
-списке страниц — backend сам определяет недоступность сервиса и не
-показывает ошибку.
-
-## Граббер страниц (опционально)
-
-Тот же `screenshot-service` (см. выше — тот же профиль `docker compose
---profile screenshots up -d`, отдельный образ не нужен) предоставляет
-клонирование произвольного URL в HTML учебной страницы — headless-рендер
-через Chromium, работает и для SPA/JS-форм, не только статичного HTML.
-Используется в редакторе учебной страницы ("Учебные страницы" → "Новая
-страница" или открыть существующую) → кнопка "Клонировать по адресу".
-Ресурсы страницы (CSS/JS/картинки/шрифты) сохраняются локально — см.
-подробности ограничений в SECURITY.md.
-
-Ограничения и правовые аспекты — см.
-[SECURITY.md](SECURITY.md#граббер-страниц-клонирование-форм-для-учебных-страниц).
+- В `deployment/compose.yml` профиль требует непустой `SCREENSHOT_INTERNAL_TOKEN` (`${SCREENSHOT_INTERNAL_TOKEN:?}`); `screenshot-service/server.js` fail-closed не стартует с пустым `INTERNAL_TOKEN`, а HTTP-запросы без/с неверным `X-Internal-Token` получают 401.
+- Контейнер изолирован: отдельная сеть `screenshots` (только backend↔скрапер), лимиты `mem_limit`/`cpus`/`pids_limit`/`shm_size`, `read_only` + tmpfs, `cap_drop: ALL`, `no-new-privileges`.
+- По умолчанию Chromium работает в sandbox; `CHROMIUM_NO_SANDBOX=true` — только явный opt-in для окружений без userns/seccomp (ADR-0018). SSRF-пиннинг/проверка TLS — в `safe-proxy.js`; аудит `clone.preview` пишет URL/актора.
+- Ограничения и правовые аспекты — [SECURITY.md](SECURITY.md) (раздел 5); для клонирования используйте только страницы с согласованными правами (см. `open-questions.md` Q-10).
 
 ## Захват учётных данных (опционально, по умолчанию выключено)
 
-По умолчанию система регистрирует только факт отправки формы, без значений
-полей — см. [SECURITY.md](SECURITY.md#механизм-безопасной-формы-по-умолчанию).
-Если нужно установить факт реальной компрометации (сотрудник ввёл рабочий
-пароль, а не нажал кнопку из любопытства), эту защиту можно явно отключить
-для конкретной учебной страницы.
+По умолчанию регистрируется только факт отправки формы без значений. Для проверки реальной компрометации захват включается явно на конкретной странице, если задан отдельный ключ:
 
-1. Сгенерируйте отдельный ключ (не используйте `APP_MASTER_KEY` повторно):
-   ```bash
-   openssl rand -hex 32
-   ```
-2. Задайте его в `deployment/.env` как `CREDENTIAL_ENCRYPTION_KEY` и
-   перезапустите backend: `docker compose up -d backend`.
-3. Храните этот ключ ОТДЕЛЬНО от обычных резервных копий и основного
-   `.env` — без него захваченные значения на новом сервере не
-   восстановить (политика `reset`, не `secret`, в реестре бэкапа).
-4. На странице конкретной учебной страницы включите переключатель
-   "Сохранять введённые значения (зашифрованно)".
+```bash
+openssl rand -hex 32
+# deployment/.env:
+# CREDENTIAL_ENCRYPTION_KEY=<ключ>
+docker compose up -d backend
+```
 
-Без заданного `CREDENTIAL_ENCRYPTION_KEY` переключатель захвата в
-интерфейсе не имеет эффекта — функция требует явной настройки ключа
-отдельно от включения на странице. Подробности модели угроз, честные
-ограничения защиты и обязательный аудит-лог при просмотре — см.
-[SECURITY.md](SECURITY.md#история-решения-о-значениях-форм-пересмотрено-в-v030).
+`CREDENTIAL_ENCRYPTION_KEY` опционален: пустое значение — переключатель захвата на странице не имеет эффекта, система работает; при заданном ключе значения шифруются AES-256-GCM, `valueHash` — HMAC-SHA256, экспорт значений исключён, раскрытие только с правом `secrets:reveal` + аудит, retention 30 дней. Храните ключ отдельно от `APP_MASTER_KEY` и резервных копий (политика `reset` в `BACKUP_RESTORE.md`).
 
-## Секреты в базе данных
-
-Отдельные от `.env` секреты (SMTP-пароли, OIDC client secret, сохранённые
-через веб-интерфейс) хранятся в БД зашифрованными `APP_MASTER_KEY`
-(AES-256-GCM) — в открытом виде не возвращаются ни через API, ни в
-резервных копиях. Подробности политики переноса каждого поля — в
-[BACKUP_RESTORE.md](BACKUP_RESTORE.md).
-
-## Изменение конфигурации после установки
+## Изменение конфигурации и ключей после установки
 
 ```bash
 cd deployment
@@ -139,8 +104,12 @@ nano .env
 docker compose up -d   # пересоздаёт изменившиеся контейнеры
 ```
 
-Изменение `JWT_SECRET` разлогинит всех пользователей (токены станут
-невалидны) — это безопасно, но предупредите сотрудников. Изменение
-`APP_MASTER_KEY` **сделает невосстановимыми уже сохранённые зашифрованные
-секреты** (SMTP-пароли нужно будет ввести заново) — меняйте только при
-понимании последствий.
+- Изменение `JWT_SECRET`/`TRACKING_SECRET` инвалидирует сессии и старые трекинг-ссылки.
+- Изменение `APP_MASTER_KEY` **делает нечитаемыми сохранённые зашифрованные секреты** (SMTP-пароли, вебхуки, TOTP — нужно ввести заново).
+- Изменение `CREDENTIAL_ENCRYPTION_KEY` делает старые захваченные значения нерасшифровываемыми (по умолчанию они и так удаляются через 30 дней).
+- Смена `SCREENSHOT_INTERNAL_TOKEN` — в `.env` и перезапуск backend + screenshot-service.
+- Версионирования/KMS и автоматической перешифровки ключей нет (D-22); ротация — отдельный этап v1.3. Подробнее — `OPERATIONS.md §6`.
+
+## Секреты в базе данных
+
+Отдельные от `.env` секреты (SMTP-пароли, секреты вебхуков/LDAP/OData, TOTP-секреты) хранятся в БД зашифрованными `APP_MASTER_KEY` (AES-256-GCM через HKDF) и не возвращаются в открытом виде ни через API, ни в резервных копиях. Политика переноса полей — `BACKUP_RESTORE.md` и `config-registry.ts`.

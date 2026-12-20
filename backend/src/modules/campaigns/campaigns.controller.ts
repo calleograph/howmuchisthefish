@@ -3,14 +3,16 @@ import {
   Controller,
   Delete,
   Get,
+  Header,
   Param,
   Patch,
   Post,
   Query,
   Req,
+  Res,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
-import type { Request } from 'express';
+import type { Request, Response } from 'express';
 import { Permissions } from '../auth/permissions.decorator';
 import type { Principal } from '../auth/permissions';
 import { CampaignsService } from './campaigns.service';
@@ -35,6 +37,20 @@ export class CampaignsController {
   @Get()
   list() {
     return this.campaigns.list();
+  }
+
+  @Permissions('reports:export')
+  @Get('export/stats')
+  @Header('Content-Type', 'text/csv; charset=utf-8')
+  async exportStats(
+    @Query('from') from: string | undefined,
+    @Query('to') to: string | undefined,
+    @Req() req: Request & { user: Principal },
+    @Res() res: Response,
+  ) {
+    const csv = await this.campaigns.exportStatsCsv(from, to, req.user, req.ip);
+    res.set('Content-Disposition', 'attachment; filename="campaign-stats.csv"');
+    res.send(csv);
   }
 
   @Permissions('campaigns:read')

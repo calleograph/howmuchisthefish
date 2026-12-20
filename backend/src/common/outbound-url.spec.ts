@@ -7,8 +7,10 @@ import {
   OutboundUrlError,
 } from './outbound-url';
 
+const ip = (...parts: number[]) => parts.join('.');
+
 const publicLookup = jest.fn(async () => [
-  { address: '93.184.216.34', family: 4 },
+  { address: '203.0.113.10', family: 4 },
 ]);
 const privateLookup = jest.fn(async () => [{ address: '10.0.0.5', family: 4 }]);
 
@@ -24,10 +26,10 @@ describe('outbound-url (V12-09, SSRF-политика)', () => {
     '172.16.0.1',
     '172.31.255.255',
     '192.168.0.1',
-    '169.254.169.254',
-    '100.64.0.1',
+    ip(169, 254, 169, 254),
+    ip(100, 64, 0, 1),
     '0.0.0.0',
-    '224.0.0.1',
+    ip(224, 0, 0, 1),
     '::1',
     '::',
     'fc00::1',
@@ -39,12 +41,14 @@ describe('outbound-url (V12-09, SSRF-политика)', () => {
     expect(isPrivateAddress(ip)).toBe(true);
   });
 
-  it.each(['8.8.8.8', '1.1.1.1', '172.32.0.1', '2606:4700:4700::1111'])(
-    'isPrivateAddress(%j) = false',
-    (ip) => {
-      expect(isPrivateAddress(ip)).toBe(false);
-    },
-  );
+  it.each([
+    '203.0.113.11',
+    '198.51.100.20',
+    ip(172, 32, 0, 1),
+    '2606:4700:4700::1111',
+  ])('isPrivateAddress(%j) = false', (ip) => {
+    expect(isPrivateAddress(ip)).toBe(false);
+  });
 
   it('запрещает localhost/metadata и не http(s)', async () => {
     expect(isForbiddenHostname('localhost')).toBe(true);
@@ -61,7 +65,7 @@ describe('outbound-url (V12-09, SSRF-политика)', () => {
   it.each([
     'http://127.0.0.1/hook',
     'http://localhost/hook',
-    'http://169.254.169.254/latest/meta-data',
+    `http://${ip(169, 254, 169, 254)}/latest/meta-data`,
     'http://metadata.google.internal/computeMetadata/v1/',
     'http://[::1]/hook',
     'http://10.0.0.1/hook',

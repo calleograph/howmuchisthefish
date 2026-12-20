@@ -2064,6 +2064,32 @@
         "tags": [
           "pages"
         ]
+      },
+      "delete": {
+        "operationId": "PagesController_delete",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "tags": [
+          "pages"
+        ]
       }
     },
     "/api/pages/{id}/screenshot": {
@@ -2201,6 +2227,34 @@
     "/api/pages/{id}/archive": {
       "post": {
         "operationId": "PagesController_archive",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "tags": [
+          "pages"
+        ]
+      }
+    },
+    "/api/pages/{id}/replace-archive": {
+      "post": {
+        "operationId": "PagesController_replaceArchive",
         "parameters": [
           {
             "name": "id",
@@ -3118,6 +3172,42 @@
         ]
       }
     },
+    "/api/campaigns/export/stats": {
+      "get": {
+        "operationId": "CampaignsController_exportStats",
+        "parameters": [
+          {
+            "name": "from",
+            "required": true,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "to",
+            "required": true,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "tags": [
+          "campaigns"
+        ]
+      }
+    },
     "/api/campaigns/{id}": {
       "get": {
         "operationId": "CampaignsController_get",
@@ -3299,6 +3389,14 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "search",
+            "required": true,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -3406,6 +3504,62 @@
             }
           }
         },
+        "responses": {
+          "201": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "tags": [
+          "campaigns"
+        ]
+      }
+    },
+    "/api/campaigns/{id}/draft": {
+      "post": {
+        "operationId": "CampaignsController_draft",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "tags": [
+          "campaigns"
+        ]
+      }
+    },
+    "/api/campaigns/{id}/duplicate": {
+      "post": {
+        "operationId": "CampaignsController_duplicate",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "201": {
             "description": ""
@@ -3589,6 +3743,44 @@
         ]
       }
     },
+    "/api/campaigns/{id}/dispatches/retry": {
+      "post": {
+        "operationId": "CampaignsController_retryDispatchesBatch",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RetryDispatchesDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "tags": [
+          "campaigns"
+        ]
+      }
+    },
     "/api/campaigns/{id}/dispatches/{dispatchId}/retry": {
       "post": {
         "operationId": "CampaignsController_retryDispatch",
@@ -3610,6 +3802,52 @@
             }
           }
         ],
+        "responses": {
+          "201": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "tags": [
+          "campaigns"
+        ]
+      }
+    },
+    "/api/campaigns/{id}/dispatches/{dispatchId}/reconcile": {
+      "post": {
+        "operationId": "CampaignsController_reconcileDispatch",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "dispatchId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReconcileDispatchDto"
+              }
+            }
+          }
+        },
         "responses": {
           "201": {
             "description": ""
@@ -4042,7 +4280,24 @@
     "/api/reports/overview": {
       "get": {
         "operationId": "ReportsController_overview",
-        "parameters": [],
+        "parameters": [
+          {
+            "name": "from",
+            "required": true,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "to",
+            "required": true,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": ""
@@ -4061,7 +4316,24 @@
     "/api/reports/by-employee": {
       "get": {
         "operationId": "ReportsController_byEmployee",
-        "parameters": [],
+        "parameters": [
+          {
+            "name": "from",
+            "required": true,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "to",
+            "required": true,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": ""
@@ -4108,7 +4380,184 @@
     "/api/reports/by-group": {
       "get": {
         "operationId": "ReportsController_byGroup",
-        "parameters": [],
+        "parameters": [
+          {
+            "name": "from",
+            "required": true,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "to",
+            "required": true,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "tags": [
+          "reports"
+        ]
+      }
+    },
+    "/api/reports/group-stats": {
+      "get": {
+        "operationId": "ReportsController_groupStats",
+        "parameters": [
+          {
+            "name": "from",
+            "required": true,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "to",
+            "required": true,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "search",
+            "required": true,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "sortBy",
+            "required": true,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "sortDir",
+            "required": true,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "page",
+            "required": true,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "pageSize",
+            "required": true,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "tags": [
+          "reports"
+        ]
+      }
+    },
+    "/api/reports/user-stats": {
+      "get": {
+        "operationId": "ReportsController_userStats",
+        "parameters": [
+          {
+            "name": "from",
+            "required": true,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "to",
+            "required": true,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "search",
+            "required": true,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "sortBy",
+            "required": true,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "sortDir",
+            "required": true,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "page",
+            "required": true,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "pageSize",
+            "required": true,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "filter",
+            "required": true,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": ""
@@ -4135,6 +4584,22 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "from",
+            "required": true,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "to",
+            "required": true,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -4155,7 +4620,24 @@
     "/api/reports/compare-campaigns": {
       "get": {
         "operationId": "ReportsController_compareCampaigns",
-        "parameters": [],
+        "parameters": [
+          {
+            "name": "from",
+            "required": true,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "to",
+            "required": true,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": ""
@@ -4791,7 +5273,7 @@
         ]
       }
     },
-    "/api/warning/{token}": {
+    "/warning/{token}": {
       "get": {
         "operationId": "PublicWarningController_serve",
         "parameters": [
@@ -4817,7 +5299,24 @@
     "/api/analytics/overview": {
       "get": {
         "operationId": "AnalyticsController_overview",
-        "parameters": [],
+        "parameters": [
+          {
+            "name": "from",
+            "required": true,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "to",
+            "required": true,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": ""
@@ -4865,7 +5364,7 @@
   "info": {
     "title": "HowMuchIsTheFish API",
     "description": "REST API платформы учебных фишинговых кампаний",
-    "version": "1.1.0",
+    "version": "1.1.1",
     "contact": {}
   },
   "tags": [],
@@ -5166,6 +5665,13 @@
           "position": {
             "type": "string"
           },
+          "groupIds": {
+            "description": "ID групп (полная замена состава групп сотрудника)",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
           "customFields": {
             "type": "object",
             "description": "Значения доп. полей, ключи — из CustomFieldDef.key",
@@ -5195,6 +5701,13 @@
           },
           "position": {
             "type": "string"
+          },
+          "groupIds": {
+            "description": "ID групп (полная замена состава групп сотрудника)",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           },
           "customFields": {
             "type": "object",
@@ -5464,6 +5977,10 @@
           "domainId": {
             "type": "string",
             "description": "ID верифицированного домена для публикации вместо PUBLIC_BASE_URL, null — вернуться на общий домен"
+          },
+          "isArchived": {
+            "type": "boolean",
+            "description": "true — в архив, false — восстановить из архива"
           }
         }
       },
@@ -5649,6 +6166,10 @@
       "TestSendDto": {
         "type": "object",
         "properties": {
+          "campaignId": {
+            "type": "string",
+            "description": "Кампания: берёт её шаблон, SMTP, цель и ссылки (приоритетнее templateId/smtpConfigId)"
+          },
           "templateId": {
             "type": "string"
           },
@@ -5660,9 +6181,7 @@
           }
         },
         "required": [
-          "templateId",
-          "toAddress",
-          "smtpConfigId"
+          "toAddress"
         ]
       },
       "AudienceDto": {
@@ -6053,6 +6572,49 @@
         },
         "required": [
           "scheduledAt"
+        ]
+      },
+      "RetryDispatchesDto": {
+        "type": "object",
+        "properties": {
+          "requestId": {
+            "type": "string",
+            "description": "UUID запроса для идемпотентности пакетного повтора"
+          },
+          "dispatchIds": {
+            "description": "Конкретные dispatchId; если не указано — все FAILED/UNCERTAIN кампании",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "evidence": {
+            "type": "string",
+            "description": "Комментарий/основание повтора"
+          }
+        },
+        "required": [
+          "requestId"
+        ]
+      },
+      "ReconcileDispatchDto": {
+        "type": "object",
+        "properties": {
+          "outcome": {
+            "type": "string",
+            "enum": [
+              "sent",
+              "retry"
+            ]
+          },
+          "evidence": {
+            "type": "string",
+            "description": "Подтверждение/основание ручной сверки (≥3 символов)"
+          }
+        },
+        "required": [
+          "outcome",
+          "evidence"
         ]
       },
       "CreateFollowUpDto": {

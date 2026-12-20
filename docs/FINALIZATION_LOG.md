@@ -1,5 +1,7 @@
 # Журнал финализации v1.0
 
+> **Исторический журнал v1.0** (проверки 19.12.2026). Актуальные изменения и прогоны v1.2 — в `V1.2_LOG.md`; в V12-08 (20.12.2026) путь ключа бэкапа выровнен на `/var/lib/howmuchisthefish/backup.key`, добавлены systemd-таймер, `verify-backup.sh`, offsite-хук и runbook restore-drill (`OPERATIONS.md §3`). Записи §3.5 о живом backup/restore остаются в силе и снимают устаревшее «восстановление не тестировалось» из исторического `TESTING_REPORT.md`.
+
 Дата: 19.12.2026. Ветка: `feat/recon-application` (база `f5b6eaa`, коммиты `70bd974`, `b4d8ba3` и финальный docs-коммит). План — `finalization-plan.md`; решения — ADR-0009…0011; риски — `risk-register.md`.
 
 ## 1. Окружение проверок

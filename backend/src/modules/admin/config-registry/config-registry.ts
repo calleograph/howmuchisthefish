@@ -94,7 +94,7 @@ export const SETTINGS_POLICY: Record<string, ConfigFieldPolicy> = {
   'oidc.issuerUrl': 'data',
   'oidc.clientId': 'data',
   'oidc.clientSecret': 'secret',
-  'saml.idpMetadataUrl': 'data',
+  // SAML не реализован (D-03/ADR-0009); осиротевший ключ saml.idpMetadataUrl удалён.
   'retention.eventsDays': 'data',
   'retention.auditLogDays': 'data',
   branding: 'data',

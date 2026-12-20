@@ -551,6 +551,73 @@ describe('CampaignsService — планировщик, follow-up, аудитор
       ).rejects.toThrow('расширенную аудиторию');
     });
   });
+
+  describe('exportStatsCsv (V12-11)', () => {
+    it('экспортирует только FINISHED за период, экранирует CSV и пишет аудит', async () => {
+      prisma.campaign.findMany.mockResolvedValue([
+        {
+          id: 'c1',
+          name: '=Кампания, тест',
+          status: 'FINISHED',
+          finishedAt: new Date('2026-12-10T12:00:00.000Z'),
+          _count: { targets: 4 },
+          events: [
+            { type: 'EMAIL_SENT' },
+            { type: 'EMAIL_SENT' },
+            { type: 'EMAIL_OPENED' },
+            { type: 'LINK_CLICKED' },
+            { type: 'FORM_SUBMITTED' },
+          ],
+        },
+      ]);
+      const csv = await service.exportStatsCsv(
+        '2026-12-01',
+        '2026-12-31',
+        { id: 'u1', email: 'op@example.org' } as any,
+        '10.0.0.5',
+      );
+      expect(prisma.campaign.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            status: 'FINISHED',
+            finishedAt: {
+              not: null,
+              gte: new Date('2026-12-01T00:00:00.000Z'),
+              lte: new Date('2026-12-31T23:59:59.999Z'),
+            },
+          },
+        }),
+      );
+      const lines = csv.split('\n');
+      expect(lines[0]).toBe(
+        'id,name,status,finishedAt,targets,events,sent,opened,clicked,submitted,reportedPhishing,submissionRate',
+      );
+      expect(lines[1]).toBe(
+        `c1,"'=Кампания, тест",FINISHED,2026-12-10T12:00:00.000Z,4,5,2,1,1,1,0,25`,
+      );
+      expect(auth.audit).toHaveBeenCalledWith(
+        'u1',
+        'export.campaign_stats',
+        'Campaign',
+        null,
+        {
+          format: 'csv',
+          from: '2026-12-01T00:00:00.000Z',
+          to: '2026-12-31T23:59:59.999Z',
+          count: 1,
+          actor: 'op@example.org',
+        },
+        '10.0.0.5',
+      );
+    });
+
+    it('без периода не ограничивает finishedAt', async () => {
+      prisma.campaign.findMany.mockResolvedValue([]);
+      await service.exportStatsCsv();
+      const arg = prisma.campaign.findMany.mock.calls.at(-1)[0];
+      expect(arg.where.finishedAt).toEqual({ not: null });
+    });
+  });
 });
 
 function normalizeSendWindowForTest() {

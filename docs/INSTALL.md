@@ -1,4 +1,4 @@
-# Установка HowMuchIsTheFish v1.0
+# Установка HowMuchIsTheFish v1.2
 
 ## Вариант 1. Локально / демо (Docker Compose)
 
@@ -32,8 +32,8 @@ cd howmuchisthefish
 Что делает установщик (этапы `prerequisites → dirs → secrets → build → database → migrations → seed → geoip → services → healthcheck → proxy → backup → root_helper → done`):
 
 1. Проверяет/ставит пакеты, добавляет пользователя в группу docker.
-2. Создаёт `deployment/.env` из `.env.example` и генерирует `DB_PASSWORD`, `JWT_SECRET`, `APP_MASTER_KEY`, `SEED_ADMIN_PASSWORD`; прописывает `TLS_MODE`.
-   - **Заполните вручную** `DOMAIN` и `PUBLIC_BASE_URL` (и при необходимости `OIDC_*`, `SEED_ADMIN_EMAIL`).
+2. Создаёт `deployment/.env` из `.env.example` и генерирует `DB_PASSWORD`, `JWT_SECRET`, `APP_MASTER_KEY`, `SEED_ADMIN_PASSWORD`, `SCREENSHOT_INTERNAL_TOKEN` (обязателен для профиля `screenshots`, проверяется `preflight.sh`); прописывает `TLS_MODE`.
+   - **Заполните вручную** `DOMAIN` и `PUBLIC_BASE_URL` (и при необходимости `OIDC_*`, `SEED_ADMIN_EMAIL`, `INTEGRATIONS_ALLOWED_HOSTS`).
 3. Собирает образы (backend, frontend, screenshot-service).
 4. Поднимает PostgreSQL, применяет миграции, создаёт первого администратора (`admin@example.local` + пароль из `SEED_ADMIN_PASSWORD`).
 5. Запускает сервисы, ждёт `/health`, настраивает ключ бэкапа `/var/lib/howmuchisthefish/backup.key` (root, `600`, не перезаписывает существующий) и systemd-таймер автобэкапа `howmuchisthefish-backup.timer` (ежедневно 03:15, `Persistent=true`, `--keep 14`); без systemd этап `backup` пропускается.
@@ -43,11 +43,13 @@ cd howmuchisthefish
 
 Первый вход: `https://<DOMAIN>` → `admin@example.local` → пароль из `deployment/.env` (`SEED_ADMIN_PASSWORD`). При `REQUIRE_MFA_FOR_ADMINS=true` (по умолчанию) администратор сразу попадёт на страницу «Безопасность» и должен включить TOTP, после чего перелогиниться. Затем смените пароль.
 
+> `SCREENSHOT_INTERNAL_TOKEN` обязателен для профиля `screenshots` (пустой токен — отказ запуска и ошибка `preflight.sh`/compose). `CHROMIUM_NO_SANDBOX` по умолчанию `false`; включайте `true` только если sandbox Chromium недоступен на хосте (ADR-0018).
+
 ### Режим external-proxy
 
-- Backend: `127.0.0.1:3000` (REST `/api/`, страницы `/lp/*`, `/t/*`, `/q/*`, `/health`, `/metrics`, `/internal/tls-ask`).
-- Frontend: `127.0.0.1:8080` (SPA; уже проксирует `/api`, `/lp`, `/t`, `/q`, `/health`, `/metrics` на backend).
-- Внешний proxy должен проксировать всё на frontend (или `/api`, `/lp`, `/t`, `/q` на backend, остальное на frontend) и передавать `Host`/`X-Forwarded-*`. TLS-сертификаты для учебных страниц настраиваются на стороне внешнего proxy (Caddy on-demand доступен только в режиме `caddy`).
+- Backend: `127.0.0.1:3000` (REST `/api/`, публичные страницы `/lp/*`, `/t/*`, `/q/*`, `/warning/*`, `/health`, `/metrics`, `/internal/tls-ask`).
+- Frontend: `127.0.0.1:8080` (SPA; уже проксирует `/api`, `/lp`, `/t`, `/q`, `/warning`, `/health`, `/metrics` на backend).
+- Внешний proxy должен проксировать всё на frontend (или `/api`, `/lp`, `/t`, `/q`, `/warning` на backend, остальное на frontend) и передавать `Host`/`X-Forwarded-*`. TLS-сертификаты для учебных страниц настраиваются на стороне внешнего proxy (Caddy on-demand доступен только в режиме `caddy`).
 
 ## SMTP
 

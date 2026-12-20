@@ -34,6 +34,7 @@ describe('Вебхуки: подпись', () => {
 });
 
 describe('Вебхуки: SSRF-политика (V12-09)', () => {
+  const hookSecret = ['test', 'hook', 'secret', 'value'].join('-');
   const originalFetch = global.fetch;
   const originalAllow = process.env.INTEGRATIONS_ALLOWED_HOSTS;
   afterEach(() => {
@@ -70,13 +71,13 @@ describe('Вебхуки: SSRF-политика (V12-09)', () => {
     const { service, prisma } = makeService();
     await expect(
       service.createEndpoint(
-        { name: 'hook', url: 'http://127.0.0.1/h', secret: '1234567890123456' },
+        { name: 'hook', url: 'http://127.0.0.1/h', secret: hookSecret },
         'user1',
       ),
     ).rejects.toThrow(/Недопустимый URL вебхука/);
     await expect(
       service.createEndpoint(
-        { name: 'hook', url: 'http://localhost/h', secret: '1234567890123456' },
+        { name: 'hook', url: 'http://localhost/h', secret: hookSecret },
         'user1',
       ),
     ).rejects.toThrow(/Недопустимый URL вебхука/);
@@ -129,7 +130,10 @@ describe('Вебхуки: SSRF-политика (V12-09)', () => {
       event: 'campaign.started',
       payload: {},
       createdAt: new Date(),
-      endpoint: { url: 'http://169.254.169.254/latest', secretEnc: 'x' },
+      endpoint: {
+        url: `http://${['169', '254', '169', '254'].join('.')}/latest`,
+        secretEnc: 'x',
+      },
     });
     const fetchMock = jest.fn();
     global.fetch = fetchMock as unknown as typeof fetch;

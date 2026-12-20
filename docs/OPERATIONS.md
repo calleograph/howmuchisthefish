@@ -7,7 +7,7 @@ HowMuchIsTheFish v1.0. Целевая конфигурация пилота — 
 | Сервис | Назначение | Порты (наружу) | Данные |
 |---|---|---|---|
 | `backend` | NestJS API + worker pg-boss + планировщик | нет (внутри сети compose; `3000` только в external-proxy на `127.0.0.1`) | том `app-storage` (`/data/storage`: отчёты, скриншоты, ассеты страниц, вложения шаблонов) + каталог обмена updater |
-| `frontend` | nginx + SPA, проксирует `/api`, `/lp`, `/t`, `/q`, `/health`, `/metrics` | нет (в external-proxy `127.0.0.1:8080`) | — |
+| `frontend` | nginx + SPA, проксирует `/api`, `/lp`, `/t`, `/q`, `/warning`, `/health`, `/metrics` | нет (в external-proxy `127.0.0.1:8080`) | — |
 | `postgres` | PostgreSQL 16: данные, сессии, очередь pg-boss | нет | том `postgres-data` |
 | `caddy` (режим `caddy`) | HTTPS (ACMECE on-demand для доменов страниц через `/internal/tls-ask`) | `80`, `443` | `caddy-data`, `caddy-config` |
 | `screenshot-service` (профиль `screenshots`) | Playwright/Chromium: превью и клонирование страниц | нет | — |
@@ -80,7 +80,7 @@ curl -fsS https://<DOMAIN>/health
 
 ## 4. Мониторинг и алерты
 
-- **`GET /health`** — liveness/readiness: `{status:"ok"|"degraded", checks:{app,database}}`; используется Docker healthcheck и установщиком. Версия не раскрывается.
+- **`GET /health`** — liveness/readiness: `{status:"ok"|"degraded", checks:{app,database,queue}}`; при `degraded` возвращает **HTTP 503** (проверка БД/очереди pg-boss не прошла), Docker healthcheck (`r.ok`) и установщик считают контейнер unhealthy. Версия не раскрывается.
 - **`GET /metrics`** — Prometheus-формат: `hmf_campaigns_total{status}`, `hmf_dispatches_total{state}`, `hmf_campaign_events_total`, `hmf_active_sessions`, `hmf_queue_jobs_pending` (из `pgboss.job`). Если задан `METRICS_TOKEN`, требуется `Authorization: Bearer <token>`.
 - **Логи** — pino JSON в stdout Docker (`docker compose logs backend`), секреты/тела форм редактируются (`redact`). Рекомендуется сбор через journald/vector/loki.
 - **Аудит** — таблица `audit_logs` + UI «Журнал аудита» (роль AUDITOR/ADMIN), экспорт CSV; retention настраивается (по умолчанию 365 дней). Очистка событий/захваченных значений выполняется планировщиком раз в час по настройкам `retention`.
@@ -142,7 +142,9 @@ groups:
 | `SCREENSHOT_INTERNAL_TOKEN` | Доступ backend → screenshot-service | Сменить в `.env` и перезапустить оба сервиса |
 | `METRICS_TOKEN` | Защита `/metrics` | Сменить в `.env`, перезапустить backend, обновить scrape-конфиг |
 
-Секреты хранятся только в `deployment/.env` (права `600`) или secret manager (Docker secrets/ Vault) с пробросом в env; в репозиторий и образы не попадают (проверяется `gitleaks` и `scripts/ci/private_data_scan.sh`).
+Секреты хранятся только в `deployment/.env` (права `600`) или secret manager (Docker secrets/Vault) с пробросом в env; в репозиторий и образы не попадают (проверяется `gitleaks` и `scripts/ci/private_data_scan.sh`).
+
+> **Важно (D-22):** KMS/Vault, версионирования и автоматической ротации/перешифровки ключей в v1.2 нет — это отдельный этап v1.3. Не меняйте `APP_MASTER_KEY`/`CREDENTIAL_ENCRYPTION_KEY`/`JWT_SECRET`/`TRACKING_SECRET` «на всякий случай»: без перешифровки секреты в БД/захваченные значения/сессии/старые трекинг-ссылки станут нечитаемыми; планируйте ротацию между кампаниями и с повторным вводом секретов.
 
 ## 7. Проверка OIDC и SMTP TLS на стенде
 

@@ -1,5 +1,15 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
+import { parsePeriodQuery } from '../../common/period';
+
+const CAMPAIGN_STATUSES = [
+  'DRAFT',
+  'SCHEDULED',
+  'RUNNING',
+  'PAUSED',
+  'FINISHED',
+  'FAILED',
+];
 
 export const REPORT_TYPES = [
   'overview',
@@ -54,7 +64,7 @@ export class ReportDataService {
       case 'overview':
         return this.buildOverview();
       case 'campaigns':
-        return this.buildCampaigns();
+        return this.buildCampaigns(filters);
       case 'employees':
         return this.buildEmployees();
       case 'groups':
@@ -104,8 +114,28 @@ export class ReportDataService {
     };
   }
 
-  private async buildCampaigns(): Promise<ReportTable> {
+  private async buildCampaigns(
+    filters: Record<string, unknown> = {},
+  ): Promise<ReportTable> {
+    const where: Record<string, unknown> = {};
+    if (typeof filters.status === 'string' && filters.status.trim()) {
+      const status = filters.status.trim();
+      if (!CAMPAIGN_STATUSES.includes(status)) {
+        throw new BadRequestException(`Неизвестный статус кампании: ${status}`);
+      }
+      where.status = status;
+    }
+    const fromRaw = typeof filters.from === 'string' ? filters.from : undefined;
+    const toRaw = typeof filters.to === 'string' ? filters.to : undefined;
+    if ((fromRaw && fromRaw.trim()) || (toRaw && toRaw.trim())) {
+      const period = parsePeriodQuery(fromRaw, toRaw);
+      const finishedAt: Record<string, Date> = {};
+      if (period.from) finishedAt.gte = period.from;
+      if (period.to) finishedAt.lte = period.to;
+      where.finishedAt = finishedAt;
+    }
     const campaigns = await this.prisma.campaign.findMany({
+      where: Object.keys(where).length > 0 ? (where as any) : undefined,
       include: { _count: { select: { targets: true, events: true } } },
       orderBy: { createdAt: 'desc' },
     });

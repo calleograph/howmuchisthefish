@@ -1418,12 +1418,45 @@ async function main() {
         assert.ok(
           list.body.rows.some((r) => r.action === 'http:POST /api/campaigns'),
         );
+        // IP в аудите: AUDITOR (без secrets:reveal) видит маску, ADMIN — полный.
+        const auditorRows = list.body.rows;
+        assert.ok(
+          auditorRows.some((r) => (r.ipAddress || '').endsWith('.x')),
+          'AUDITOR должен видеть маскированные IP',
+        );
+        assert.ok(
+          auditorRows.every(
+            (r) =>
+              !r.ipAddress ||
+              r.ipAddress.endsWith('.x') ||
+              r.ipAddress.endsWith(':x'),
+          ),
+          'AUDITOR не должен видеть полный IP в аудите',
+        );
+        const adminList = await api('GET', '/api/audit-logs?pageSize=100', {
+          token: adminToken,
+        });
+        assert.equal(adminList.status, 200);
+        assert.ok(
+          adminList.body.rows.some(
+            (r) => typeof r.ipAddress === 'string' && r.ipAddress.endsWith('127.0.0.1'),
+          ),
+          'ADMIN видит полный IP в аудите',
+        );
         const csv = await api('GET', '/api/audit-logs/export', {
           token: auditorToken,
         });
         assert.equal(csv.status, 200);
         assert.match(csv.headers.get('content-type') || '', /text\/csv/);
         assert.match(csv.text, /createdAt,action/);
+        assert.ok(
+          !csv.text.includes('::ffff:127.0.0.1'),
+          'CSV аудита для AUDITOR без полного IP',
+        );
+        assert.ok(
+          csv.text.includes('::ffff:127.0.0.x'),
+          'CSV аудита для AUDITOR содержит маску IP',
+        );
         assert.ok(
           await prisma.auditLog.findFirst({
             where: { action: 'audit.viewed' },
@@ -2617,6 +2650,208 @@ async function main() {
           token: operatorToken,
         });
         assert.equal(deleteUsed.status, 409);
+      },
+    );
+
+    await step(
+      'V12-11: период аналитики, срезы групп/сотрудников, метрики и экспорт FINISHED-кампаний',
+      async () => {
+        const wide = 'from=2000-01-01&to=2099-12-31';
+        const empty = 'from=2000-01-01&to=2000-01-02';
+
+        const badDate = await api(
+          'GET',
+          '/api/analytics/overview?from=not-a-date',
+          { token: operatorToken },
+        );
+        assert.equal(badDate.status, 400);
+        const badRange = await api(
+          'GET',
+          '/api/analytics/overview?from=2026-01-02&to=2026-01-01',
+          { token: operatorToken },
+        );
+        assert.equal(badRange.status, 400);
+
+        const overview = await api('GET', `/api/analytics/overview?${wide}`, {
+          token: operatorToken,
+        });
+        assert.equal(overview.status, 200, JSON.stringify(overview.body));
+        assert.ok(overview.body.period);
+        assert.ok(Array.isArray(overview.body.sentSeries.points));
+        assert.ok(
+          ['week', 'month'].includes(overview.body.sentSeries.granularity),
+        );
+        assert.equal(overview.body.sentSeries.granularity, 'month');
+        assert.ok(overview.body.sentSeries.points.length >= 1);
+        assert.equal(typeof overview.body.responseTime, 'object');
+        assert.ok('clickMedianMinutes' in overview.body.responseTime);
+        assert.ok(Array.isArray(overview.body.repeatOffenders));
+        assert.ok(overview.body.coverage.activeEmployees >= 1);
+        assert.ok(overview.body.coverage.sentTargets >= 1);
+
+        const emptyOverview = await api(
+          'GET',
+          `/api/analytics/overview?${empty}`,
+          { token: operatorToken },
+        );
+        assert.equal(
+          emptyOverview.status,
+          200,
+          JSON.stringify(emptyOverview.body),
+        );
+        assert.equal(emptyOverview.body.actions.sent, 0);
+        assert.equal(emptyOverview.body.actions.clicked, 0);
+        assert.equal(emptyOverview.body.sentSeries.points.length, 0);
+        assert.equal(emptyOverview.body.responseTime.clickMedianMinutes, null);
+        assert.equal(emptyOverview.body.coverage.sentTargets, 0);
+
+        const reportsOverview = await api(
+          'GET',
+          `/api/reports/overview?${empty}`,
+          { token: operatorToken },
+        );
+        assert.equal(reportsOverview.status, 200);
+        assert.equal(reportsOverview.body.events.sent, 0);
+        const timelineEmpty = await api(
+          'GET',
+          `/api/reports/timeline?${empty}`,
+          { token: operatorToken },
+        );
+        assert.equal(timelineEmpty.status, 200);
+        assert.deepEqual(timelineEmpty.body, []);
+
+        // Группы (транзитивно: Бухгалтерия → Расчётный отдел).
+        const gs = await api(
+          'GET',
+          `/api/reports/group-stats?${wide}&sortBy=rate&sortDir=desc&page=1&pageSize=2`,
+          { token: operatorToken },
+        );
+        assert.equal(gs.status, 200, JSON.stringify(gs.body));
+        assert.equal(gs.body.page, 1);
+        assert.equal(gs.body.pageSize, 2);
+        assert.ok(gs.body.items.length <= 2);
+        assert.ok(gs.body.total >= 1);
+        assert.ok(gs.body.totalIncidents >= 1);
+        assert.ok(gs.body.items[0].groupId);
+        for (const k of [
+          'activeMembers',
+          'incidentTargets',
+          'incidents',
+          'rate',
+          'prevRate',
+          'delta',
+          'share',
+        ]) {
+          assert.equal(
+            typeof gs.body.items[0][k],
+            'number',
+            `group-stats.${k}`,
+          );
+        }
+
+        const gsSearch = await api(
+          'GET',
+          `/api/reports/group-stats?${wide}&search=${encodeURIComponent('Бухгалтерия')}`,
+          { token: operatorToken },
+        );
+        assert.equal(gsSearch.status, 200);
+        assert.equal(gsSearch.body.items.length, 1);
+        const buh = gsSearch.body.items[0];
+        assert.equal(buh.groupName, 'Бухгалтерия');
+        assert.ok(buh.activeMembers >= 2, 'вложенная группа учитывается');
+        assert.ok(buh.incidents >= 1, 'инциденты участников вложенной группы');
+        assert.ok(buh.rate > 0);
+        assert.ok(buh.share > 0);
+
+        const gsEmpty = await api(
+          'GET',
+          `/api/reports/group-stats?${wide}&search=no-such-group-xyz`,
+          { token: operatorToken },
+        );
+        assert.equal(gsEmpty.status, 200);
+        assert.equal(gsEmpty.body.total, 0);
+        assert.deepEqual(gsEmpty.body.items, []);
+
+        const gsDefault = await api('GET', '/api/reports/group-stats', {
+          token: operatorToken,
+        });
+        assert.equal(gsDefault.status, 200);
+        assert.ok(gsDefault.body.period.from && gsDefault.body.period.to);
+
+        // Сотрудники: инциденты/доля/rate, поиск, сортировка, фильтр.
+        const us = await api(
+          'GET',
+          `/api/reports/user-stats?${wide}&search=anna&sortBy=incidents&sortDir=desc`,
+          { token: operatorToken },
+        );
+        assert.equal(us.status, 200, JSON.stringify(us.body));
+        const anna = us.body.items.find((u) => u.email === 'anna@example.org');
+        assert.ok(anna, 'anna должна быть в user-stats');
+        for (const k of [
+          'sent',
+          'opened',
+          'clicked',
+          'submitted',
+          'reportedPhishing',
+          'incidents',
+          'prevIncidents',
+          'delta',
+          'share',
+          'rate',
+          'campaignsReceived',
+        ]) {
+          assert.equal(typeof anna[k], 'number', `user-stats.${k}`);
+        }
+        assert.ok(anna.incidents >= 1);
+        assert.ok(anna.share > 0);
+        assert.ok(anna.campaignsReceived >= 1);
+        assert.ok(anna.rate > 0);
+
+        const usFiltered = await api(
+          'GET',
+          `/api/reports/user-stats?${wide}&filter=submitted&pageSize=100`,
+          { token: operatorToken },
+        );
+        assert.equal(usFiltered.status, 200, JSON.stringify(usFiltered.body));
+        assert.ok(usFiltered.body.items.length >= 1);
+        assert.ok(usFiltered.body.items.every((u) => u.submitted > 0));
+        assert.ok(
+          usFiltered.body.items.some((u) => u.email === 'anna@example.org'),
+        );
+
+        // exportStats: только FINISHED-кампании за период + аудит.
+        const statsCsv = await api(
+          'GET',
+          `/api/campaigns/export/stats?${wide}`,
+          { token: operatorToken },
+        );
+        assert.equal(statsCsv.status, 200, statsCsv.text);
+        assert.match(statsCsv.headers.get('content-type') || '', /text\/csv/);
+        assert.match(statsCsv.text, /^id,name,status,/);
+        assert.ok(
+          statsCsv.text.includes(warnCampaignId),
+          'FINISHED-кампания в CSV',
+        );
+        assert.ok(statsCsv.text.includes('FINISHED'));
+        assert.ok(
+          statsCsv.text
+            .split('\n')
+            .slice(1)
+            .every((line) => !line || line.includes(',FINISHED,')),
+        );
+        assert.ok(
+          await prisma.auditLog.findFirst({
+            where: { action: 'export.campaign_stats' },
+          }),
+          'доменный аудит export.campaign_stats',
+        );
+        const statsEmpty = await api(
+          'GET',
+          `/api/campaigns/export/stats?${empty}`,
+          { token: operatorToken },
+        );
+        assert.equal(statsEmpty.status, 200);
+        assert.ok(!statsEmpty.text.includes(warnCampaignId));
       },
     );
 

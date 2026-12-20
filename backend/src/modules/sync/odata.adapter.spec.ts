@@ -1,7 +1,7 @@
 import { fetchODataUsers } from './odata.adapter';
 
 const publicLookup = jest.fn(async () => [
-  { address: '93.184.216.34', family: 4 },
+  { address: '203.0.113.10', family: 4 },
 ]);
 const opts = { lookup: publicLookup };
 

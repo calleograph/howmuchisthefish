@@ -1,69 +1,66 @@
-import { useSearchParams } from 'react-router-dom'
+import { useState } from 'react'
+import { Link, useSearchParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
-import { api } from '@/lib/api'
+import { api, downloadFile, errorMessage } from '@/lib/api'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Badge } from '@/components/ui/badge'
-import { ShieldCheck, X, Download } from 'lucide-react'
+import { X, Download } from 'lucide-react'
+import { toast } from 'sonner'
 import { ReportButton } from '@/components/ReportButton'
 import { PageHeader } from '@/components/PageHeader'
-import { downloadFile } from '@/lib/api'
+import { MethodologyDialog } from '@/components/analytics/MethodologyDialog'
+import { PeriodSelector } from '@/components/analytics/PeriodSelector'
+import { buildPeriodQuery, usePeriodParams } from '@/components/analytics/period'
+import { GroupStatsTable } from '@/components/analytics/GroupStatsTable'
+import { UserStatsTable } from '@/components/analytics/UserStatsTable'
+import type { UserStatsFilter } from '@/lib/analytics-types'
 
-interface EmployeeRow {
-  employeeId: string
-  email: string
-  fullName: string
-  campaignsReceived: number
-  opened: number
-  clicked: number
-  submitted: number
-  reportedPhishing: number
-}
-
-// Ключи — то, что DashboardPage.tsx передаёт в ссылке ?filter=; показывают
-// только сотрудников, у кого соответствующий счётчик > 0. "sent" — прямого
-// поля нет в EmployeeRow, используем campaignsReceived (получил хотя бы
-// одно письмо кампании) как наиболее близкий эквивалент.
-const FILTER_CONFIG: Record<string, { label: string; field: keyof EmployeeRow }> = {
-  sent: { label: 'Отправлено (получили письмо)', field: 'campaignsReceived' },
-  opened: { label: 'Открыли письмо', field: 'opened' },
-  clicked: { label: 'Перешли по ссылке', field: 'clicked' },
-  submitted: { label: 'Отправили форму', field: 'submitted' },
-  reportedPhishing: { label: 'Сообщили о фишинге', field: 'reportedPhishing' },
-}
-
-interface GroupRow {
-  groupId: string
-  groupName: string
-  memberCount: number
-  totalTargets: number
-  submitted: number
-  submissionRate: number
+// Ключи — то, что DashboardPage.tsx передаёт в ссылке ?filter=; серверный
+// /reports/user-stats оставляет сотрудников с соответствующим счётчиком > 0.
+const FILTER_CONFIG: Record<UserStatsFilter, { label: string }> = {
+  sent: { label: 'Отправлено (получили письмо)' },
+  opened: { label: 'Открыли письмо' },
+  clicked: { label: 'Перешли по ссылке' },
+  submitted: { label: 'Отправили форму' },
+  reportedPhishing: { label: 'Сообщили о фишинге' },
 }
 
 export default function ReportsPage() {
   const [searchParams, setSearchParams] = useSearchParams()
-  const filterKey = searchParams.get('filter')
+  const { from, to, setPeriod } = usePeriodParams({ defaultDays: 30 })
+  const rawFilter = searchParams.get('filter')
+  const filterKey =
+    rawFilter && Object.prototype.hasOwnProperty.call(FILTER_CONFIG, rawFilter)
+      ? (rawFilter as UserStatsFilter)
+      : undefined
   const filter = filterKey ? FILTER_CONFIG[filterKey] : undefined
+  const [exporting, setExporting] = useState(false)
 
-  const { data: byEmployee } = useQuery({
-    queryKey: ['reports', 'by-employee'],
-    queryFn: () => api.get<EmployeeRow[]>('/reports/by-employee').then((r) => r.data),
-  })
-  const { data: byGroup } = useQuery({
-    queryKey: ['reports', 'by-group'],
-    queryFn: () => api.get<GroupRow[]>('/reports/by-group').then((r) => r.data),
-  })
+  const resetFilter = () => {
+    setSearchParams(
+      (prev) => {
+        const next = new URLSearchParams(prev)
+        next.delete('filter')
+        return next
+      },
+      { replace: true },
+    )
+  }
 
-  // Клиентский фильтр поверх уже загруженного byEmployee() — переход с
-  // карточек дашборда (DashboardPage.tsx StatCard) по конкретной метрике.
-  // Не масштабируется на очень большие объёмы данных (фильтрация после
-  // полной загрузки, не на backend) — приемлемо для типичного объёма
-  // сотрудников в одной организации, апгрейд на серверный фильтр по
-  // необходимости.
-  const visibleEmployees = filter ? byEmployee?.filter((row) => (row[filter.field] as number) > 0) : byEmployee
+  async function handleExport() {
+    setExporting(true)
+    try {
+      await downloadFile(`/campaigns/export/stats${buildPeriodQuery(from, to)}`, 'campaign-stats.csv')
+      toast.success('Сводка по кампаниям скачана')
+    } catch (err) {
+      toast.error(errorMessage(err, 'Не удалось скачать сводку'))
+    } finally {
+      setExporting(false)
+    }
+  }
 
   return (
     <div className="flex flex-col gap-6">
@@ -76,15 +73,47 @@ export default function ReportsPage() {
               <div className="flex min-h-11 items-center gap-2 rounded-lg border bg-muted/30 pr-1 pl-3 text-sm">
                 <span className="text-muted-foreground">Фильтр:</span>
                 <span className="font-medium">{filter.label}</span>
-                <Button variant="ghost" size="icon" onClick={() => setSearchParams({})} aria-label="Сбросить фильтр">
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className="min-h-11 min-w-11"
+                  onClick={resetFilter}
+                  aria-label="Сбросить фильтр"
+                >
                   <X className="size-4" />
                 </Button>
               </div>
             )}
+            <MethodologyDialog />
             <ReportButton type="analytics" label="Отчёт по аналитике" />
           </>
         }
       />
+
+      <PeriodSelector value={{ from, to }} onChange={setPeriod} />
+
+      <div className="flex flex-wrap items-center gap-2">
+        <Button
+          variant="outline"
+          className="min-h-11"
+          nativeButton={false}
+          render={<Link to={`/dashboard/groups${buildPeriodQuery(from, to)}`} />}
+        >
+          Инциденты по группам
+        </Button>
+        <Button
+          variant="outline"
+          className="min-h-11"
+          nativeButton={false}
+          render={<Link to={`/dashboard/users${buildPeriodQuery(from, to)}`} />}
+        >
+          Инциденты по сотрудникам
+        </Button>
+        <Button variant="outline" className="min-h-11" disabled={exporting} onClick={() => void handleExport()}>
+          <Download className="size-4" />
+          {exporting ? 'Экспорт…' : 'Экспорт сводки по кампаниям (CSV)'}
+        </Button>
+      </div>
 
       <Tabs defaultValue="employees">
         <TabsList>
@@ -93,87 +122,10 @@ export default function ReportsPage() {
           <TabsTrigger value="history">История отчётов</TabsTrigger>
         </TabsList>
         <TabsContent value="employees">
-          <Card className="overflow-visible">
-            <Table className="min-w-[560px]">
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Сотрудник</TableHead>
-                  <TableHead>Кампаний</TableHead>
-                  <TableHead>Открыто</TableHead>
-                  <TableHead>Переходов</TableHead>
-                  <TableHead>Отправлено форм</TableHead>
-                  <TableHead>Сообщил о фишинге</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {filter && visibleEmployees?.length === 0 && (
-                  <TableRow>
-                    <TableCell colSpan={6} className="text-center text-muted-foreground">
-                      Никто не попадает под фильтр «{filter.label}»
-                    </TableCell>
-                  </TableRow>
-                )}
-                {visibleEmployees?.map((row) => (
-                  <TableRow key={row.employeeId}>
-                    <TableCell>
-                      <div className="font-medium">{row.fullName}</div>
-                      <div className="text-sm text-muted-foreground">{row.email}</div>
-                    </TableCell>
-                    <TableCell>{row.campaignsReceived}</TableCell>
-                    <TableCell>{row.opened}</TableCell>
-                    <TableCell>{row.clicked}</TableCell>
-                    <TableCell>
-                      {row.submitted > 0 ? (
-                        <Badge variant="destructive">{row.submitted}</Badge>
-                      ) : (
-                        <span className="text-muted-foreground">0</span>
-                      )}
-                    </TableCell>
-                    <TableCell>
-                      {row.reportedPhishing > 0 ? (
-                        <Badge className="gap-1 bg-success text-success-foreground">
-                          <ShieldCheck className="size-3" />
-                          {row.reportedPhishing}
-                        </Badge>
-                      ) : (
-                        <span className="text-muted-foreground">0</span>
-                      )}
-                    </TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          </Card>
+          <UserStatsTable key={`${from}|${to}|${filterKey ?? ''}`} from={from} to={to} filter={filterKey} />
         </TabsContent>
         <TabsContent value="groups">
-          <Card className="overflow-visible">
-            <Table className="min-w-[560px]">
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Группа</TableHead>
-                  <TableHead>Участников</TableHead>
-                  <TableHead>Получили писем</TableHead>
-                  <TableHead>Отправили форму</TableHead>
-                  <TableHead>Доля</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {byGroup?.map((row) => (
-                  <TableRow key={row.groupId}>
-                    <TableCell className="font-medium">{row.groupName}</TableCell>
-                    <TableCell>{row.memberCount}</TableCell>
-                    <TableCell>{row.totalTargets}</TableCell>
-                    <TableCell>{row.submitted}</TableCell>
-                    <TableCell>
-                      <Badge variant={row.submissionRate > 30 ? 'destructive' : 'secondary'}>
-                        {row.submissionRate}%
-                      </Badge>
-                    </TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          </Card>
+          <GroupStatsTable key={`${from}|${to}`} from={from} to={to} />
         </TabsContent>
         <TabsContent value="history">
           <ReportHistory />

@@ -22,6 +22,8 @@ const CampaignWizardPage = lazy(() => import('@/pages/CampaignWizardPage'))
 const CampaignDetailPage = lazy(() => import('@/pages/CampaignDetailPage'))
 const ParticipantTimelinePage = lazy(() => import('@/pages/ParticipantTimelinePage'))
 const ReportsPage = lazy(() => import('@/pages/ReportsPage'))
+const DashboardGroupsPage = lazy(() => import('@/pages/DashboardGroupsPage'))
+const DashboardUsersPage = lazy(() => import('@/pages/DashboardUsersPage'))
 const SettingsPage = lazy(() => import('@/pages/SettingsPage'))
 const SecurityPage = lazy(() => import('@/pages/SecurityPage'))
 const UsersPage = lazy(() => import('@/pages/UsersPage'))
@@ -68,6 +70,8 @@ export default function App() {
                 <Route path="campaigns/:id" element={<ProtectedRoute permission="campaigns:read"><CampaignDetailPage /></ProtectedRoute>} />
                 <Route path="campaigns/:campaignId/participants/:targetId" element={<ProtectedRoute permission="campaigns:read"><ParticipantTimelinePage /></ProtectedRoute>} />
                 <Route path="reports" element={<ProtectedRoute permission="analytics:read"><ReportsPage /></ProtectedRoute>} />
+                <Route path="dashboard/groups" element={<ProtectedRoute permission="analytics:read"><DashboardGroupsPage /></ProtectedRoute>} />
+                <Route path="dashboard/users" element={<ProtectedRoute permission="analytics:read"><DashboardUsersPage /></ProtectedRoute>} />
                 <Route path="users" element={<ProtectedRoute permission="users:read"><UsersPage /></ProtectedRoute>} />
                 <Route path="audit-logs" element={<ProtectedRoute permission="audit:read"><AuditLogPage /></ProtectedRoute>} />
                 <Route path="settings" element={<ProtectedRoute permission="settings:read"><SettingsPage /></ProtectedRoute>} />

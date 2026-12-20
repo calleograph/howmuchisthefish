@@ -1,7 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { unlink } from 'fs/promises';
-import { join, resolve, sep } from 'path';
+import { resolve, sep } from 'path';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { SettingsService } from '../../integrations/settings.service';
 import { PurgeTarget } from './dto/purge-old-records.dto';

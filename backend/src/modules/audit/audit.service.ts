@@ -11,11 +11,27 @@ export interface AuditFilters {
   to?: string;
 }
 
+// Маска IP для ролей без secrets:reveal (AUDITOR): полный IP в аудите видит
+// только ADMIN (V12: ответ владельца Q3 — IP маскируется для AUDITOR).
+function maskAuditIp(ip: string | null | undefined): string | null {
+  if (!ip) return null;
+  const clean = ip.trim();
+  if (clean.includes('.')) {
+    const parts = clean.split('.');
+    if (parts.length === 4) return `${parts[0]}.${parts[1]}.${parts[2]}.x`;
+  }
+  if (clean.includes(':')) {
+    const groups = clean.split(':').filter(Boolean);
+    return `${groups.slice(0, 3).join(':')}:x`;
+  }
+  return 'x.x.x.x';
+}
+
 @Injectable()
 export class AuditService {
   constructor(private readonly prisma: PrismaService) {}
 
-  async list(filters: AuditFilters) {
+  async list(filters: AuditFilters, opts: { maskIp?: boolean } = {}) {
     const page = Math.max(1, Number(filters.page) || 1);
     const pageSize = Math.min(200, Math.max(1, Number(filters.pageSize) || 50));
     const where = this.buildWhere(filters);
@@ -33,10 +49,20 @@ export class AuditService {
         take: pageSize,
       }),
     ]);
-    return { rows, total, page, pageSize };
+    return {
+      rows: opts.maskIp
+        ? rows.map((r) => ({ ...r, ipAddress: maskAuditIp(r.ipAddress) }))
+        : rows,
+      total,
+      page,
+      pageSize,
+    };
   }
 
-  async exportCsv(filters: AuditFilters): Promise<string> {
+  async exportCsv(
+    filters: AuditFilters,
+    opts: { maskIp?: boolean } = {},
+  ): Promise<string> {
     const all = await this.prisma.auditLog.findMany({
       where: this.buildWhere(filters),
       include: { user: { select: { email: true } } },
@@ -59,7 +85,9 @@ export class AuditService {
         row.user?.email ?? '',
         row.entityType,
         row.entityId ?? '',
-        row.ipAddress ?? '',
+        opts.maskIp
+          ? (maskAuditIp(row.ipAddress) ?? '')
+          : (row.ipAddress ?? ''),
         row.metadata === null ? '' : JSON.stringify(row.metadata),
       ]
         .map(csvCell)

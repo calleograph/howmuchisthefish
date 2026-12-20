@@ -1,4 +1,4 @@
-> **Статус:** документ предыдущей версии (v0.3–0.4), частично устарел. Актуальные материалы v1.0 — в [00-README.md](00-README.md) (architecture.md, feature-matrix.md, current-state.md, SECURITY.md, INSTALL.md).
+> **Архив (перенесено 20.12.2026, V12-12).** Исторический документ v0.3–0.4; не является актуальной документацией. Актуальные материалы v1.2 — в [00-README.md](../00-README.md): `architecture.md`, `feature-matrix.md`, `requirements.md`, `SECURITY.md`, `INSTALL.md`.
 
 # Архитектура
 

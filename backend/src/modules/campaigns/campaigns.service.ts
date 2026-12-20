@@ -25,7 +25,10 @@ import { AudienceRule, normalizeAudience } from './audience';
 import { normalizeSendWindow } from '../mailer/send-window';
 import { MailerQueueService } from '../mailer/mailer-queue.service';
 import { AuthService } from '../auth/auth.service';
+import type { Principal } from '../auth/permissions';
 import { WebhooksService } from '../integrations/webhooks.service';
+import { csvCell } from '../../common/csv';
+import { parsePeriodQuery } from '../../common/period';
 
 const COMPROMISED_EVENTS = ['LINK_CLICKED', 'FORM_SUBMITTED'] as const;
 
@@ -719,6 +722,88 @@ export class CampaignsService {
         ip,
       );
     return { ok: true };
+  }
+
+  /** CSV-сводка только по завершённым кампаниям (FINISHED) за период. */
+  async exportStatsCsv(
+    fromRaw?: string,
+    toRaw?: string,
+    actor?: Pick<Principal, 'id' | 'email'>,
+    ip?: string,
+  ): Promise<string> {
+    const period = parsePeriodQuery(fromRaw, toRaw);
+    const finishedAt: Record<string, unknown> = { not: null };
+    if (period.from) finishedAt.gte = period.from;
+    if (period.to) finishedAt.lte = period.to;
+    const campaigns = await this.prisma.campaign.findMany({
+      where: { status: 'FINISHED', finishedAt: finishedAt as any },
+      select: {
+        id: true,
+        name: true,
+        status: true,
+        finishedAt: true,
+        _count: { select: { targets: true } },
+        events: { select: { type: true } },
+      },
+      orderBy: { finishedAt: 'desc' },
+    });
+    const header =
+      'id,name,status,finishedAt,targets,events,sent,opened,clicked,submitted,reportedPhishing,submissionRate\n';
+    const rows = campaigns
+      .map((c) => {
+        const counts = {
+          sent: 0,
+          opened: 0,
+          clicked: 0,
+          submitted: 0,
+          reportedPhishing: 0,
+        };
+        const events = c.events ?? [];
+        for (const ev of events) {
+          if (ev.type === 'EMAIL_SENT') counts.sent++;
+          if (ev.type === 'EMAIL_OPENED') counts.opened++;
+          if (ev.type === 'LINK_CLICKED') counts.clicked++;
+          if (ev.type === 'FORM_SUBMITTED') counts.submitted++;
+          if (ev.type === 'REPORTED_PHISHING') counts.reportedPhishing++;
+        }
+        const targets = c._count?.targets ?? 0;
+        const submissionRate =
+          targets > 0
+            ? Math.round((counts.submitted / targets) * 1000) / 10
+            : 0;
+        return [
+          csvCell(c.id),
+          csvCell(c.name),
+          c.status,
+          c.finishedAt ? c.finishedAt.toISOString() : '',
+          targets,
+          events.length,
+          counts.sent,
+          counts.opened,
+          counts.clicked,
+          counts.submitted,
+          counts.reportedPhishing,
+          submissionRate,
+        ].join(',');
+      })
+      .join('\n');
+    if (actor) {
+      await this.auth.audit(
+        actor.id,
+        'export.campaign_stats',
+        'Campaign',
+        null,
+        {
+          format: 'csv',
+          from: period.fromIso,
+          to: period.toIso,
+          count: campaigns.length,
+          actor: actor.email,
+        },
+        ip,
+      );
+    }
+    return header + rows;
   }
 
   async stats(id: string) {

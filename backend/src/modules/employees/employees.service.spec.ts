@@ -229,7 +229,10 @@ describe('EmployeesService — ручной CRUD, группы и история
       }),
     });
 
-    prisma.employee.findUnique.mockResolvedValue({ ...existing, isActive: true });
+    prisma.employee.findUnique.mockResolvedValue({
+      ...existing,
+      isActive: true,
+    });
     await service.update('e1', { isActive: false }, 'admin-1');
     expect(prisma.employeeHistory.create).toHaveBeenLastCalledWith({
       data: expect.objectContaining({ changeType: 'deactivated' }),
