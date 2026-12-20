@@ -64,6 +64,7 @@ export default function App() {
                 <Route path="domains" element={<ProtectedRoute permission="domains:read"><DomainsPage /></ProtectedRoute>} />
                 <Route path="campaigns" element={<ProtectedRoute permission="campaigns:read"><CampaignsPage /></ProtectedRoute>} />
                 <Route path="campaigns/new" element={<ProtectedRoute permission="campaigns:read"><CampaignWizardPage /></ProtectedRoute>} />
+                <Route path="campaigns/:id/edit" element={<ProtectedRoute permission="campaigns:read"><CampaignWizardPage /></ProtectedRoute>} />
                 <Route path="campaigns/:id" element={<ProtectedRoute permission="campaigns:read"><CampaignDetailPage /></ProtectedRoute>} />
                 <Route path="campaigns/:campaignId/participants/:targetId" element={<ProtectedRoute permission="campaigns:read"><ParticipantTimelinePage /></ProtectedRoute>} />
                 <Route path="reports" element={<ProtectedRoute permission="analytics:read"><ReportsPage /></ProtectedRoute>} />

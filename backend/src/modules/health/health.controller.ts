@@ -3,21 +3,29 @@ import {
   Get,
   Header,
   Headers,
+  Res,
   UnauthorizedException,
 } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
+import type { Response } from 'express';
 import { PrismaService } from '../../prisma/prisma.service';
 import { Public } from '../auth/public.decorator';
+import { QueueService } from '../queue/queue.service';
 
 @ApiTags('health')
 @Controller('health')
 export class HealthController {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly queue: QueueService,
+  ) {}
 
-  // Публичный healthcheck для Docker/установщика; версия и детали наружу не отдаются.
+  // Публичный healthcheck для Docker/установщика; версия и детали наружу не
+  // отдаются. При недоступной БД или незапущенной очереди — HTTP 503, чтобы
+  // healthcheck и оркестратор считали контейнер unhealthy (V12-10).
   @Public()
   @Get()
-  async check() {
+  async check(@Res({ passthrough: true }) res: Response) {
     const checks: Record<string, 'ok' | 'error'> = { app: 'ok' };
     try {
       await this.prisma.$queryRaw`SELECT 1`;
@@ -25,7 +33,9 @@ export class HealthController {
     } catch {
       checks.database = 'error';
     }
+    checks.queue = this.queue.isReady() ? 'ok' : 'error';
     const healthy = Object.values(checks).every((v) => v === 'ok');
+    res.status(healthy ? 200 : 503);
     return { status: healthy ? 'ok' : 'degraded', checks };
   }
 }

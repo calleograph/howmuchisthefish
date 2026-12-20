@@ -8,7 +8,7 @@
 #   ./install.sh --proxy external     за внешним reverse proxy (по умолчанию: caddy)
 #
 # Этапы: prerequisites → dirs → secrets → build → database → migrations →
-#         seed → services → healthcheck → proxy → root_helper → done
+#         seed → services → healthcheck → proxy → backup → root_helper → done
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -21,10 +21,11 @@ source "$SCRIPT_DIR/lib/prereqlib.sh"
 # shellcheck source=lib/envlib.sh
 source "$SCRIPT_DIR/lib/envlib.sh"
 
-STAGES=(prerequisites dirs secrets build database migrations seed geoip services healthcheck proxy root_helper done)
+STAGES=(prerequisites dirs secrets build database migrations seed geoip services healthcheck proxy backup root_helper done)
 FROM_STAGE="prerequisites"
 DRY_RUN=0
 PROXY_MODE="caddy"
+BACKUP_TIMER_CONFIGURED=0
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -190,6 +191,40 @@ stage_proxy() {
   fi
 }
 
+stage_backup() {
+  # Ключ шифрования бэкапов и systemd-таймер автобэкапа (ежедневно 03:15,
+  # хранение 14 копий). Без systemd (контейнер/нестандартное окружение) —
+  # не фатально: ручной запуск scripts/backup.sh работает всегда.
+  if ! command -v systemctl >/dev/null 2>&1; then
+    log "systemctl не найден — пропускаю ключ и таймер автобэкапа (ручной запуск: scripts/backup.sh)"
+    return 0
+  fi
+
+  local key_file="/var/lib/howmuchisthefish/backup.key"
+  log "Настраиваю ключ и таймер автобэкапа..."
+  sudo mkdir -p "$(dirname "$key_file")"
+  if sudo test -s "$key_file"; then
+    log "Ключ резервных копий уже существует: $key_file (не перезаписываю)"
+  else
+    # Формат — одна base64-строка (backup.sh/restore.sh читают tr -d '\r\n').
+    sudo sh -c 'umask 077; openssl rand -base64 24 > "$1"' _ "$key_file"
+    log "Создан ключ резервных копий: $key_file"
+  fi
+  sudo chown root:root "$key_file"
+  sudo chmod 600 "$key_file"
+
+  sudo sed "s|^ExecStart=.*|ExecStart=$SCRIPT_DIR/backup.sh --keep 14 --password-file $key_file|" \
+    "$SCRIPT_DIR/systemd/howmuchisthefish-backup.service" \
+    | sudo tee /etc/systemd/system/howmuchisthefish-backup.service >/dev/null
+  sudo cp "$SCRIPT_DIR/systemd/howmuchisthefish-backup.timer" /etc/systemd/system/
+  sudo chmod +x "$SCRIPT_DIR/backup.sh"
+
+  sudo systemctl daemon-reload
+  sudo systemctl enable --now howmuchisthefish-backup.timer
+  BACKUP_TIMER_CONFIGURED=1
+  log "Автобэкап настроен: ежедневно в 03:15 (Persistent=true), хранение 14 копий, ключ $key_file"
+}
+
 stage_root_helper() {
   # Root-helper: systemd-служба на ХОСТЕ (не в контейнере), выполняющая
   # обновление/бэкап от имени root, т.к. сам контейнер backend не имеет
@@ -232,6 +267,12 @@ stage_done() {
   echo " Адрес: ${PUBLIC_BASE_URL:-см. .env}"
   echo " Первый администратор: ${SEED_ADMIN_EMAIL:-admin@example.local}"
   echo " Пароль администратора: SEED_ADMIN_PASSWORD в $ENV_FILE (смените после первого входа)"
+  if [ "$BACKUP_TIMER_CONFIGURED" -eq 1 ]; then
+    echo " Автобэкап: howmuchisthefish-backup.timer (ежедневно 03:15, 14 копий)"
+    echo " Ключ бэкапа: /var/lib/howmuchisthefish/backup.key (root, 600 — храните копию отдельно)"
+  else
+    echo " Автобэкап по systemd-таймеру не настроен (systemd недоступен; ручной запуск: scripts/backup.sh)"
+  fi
   echo "=========================================="
 }
 

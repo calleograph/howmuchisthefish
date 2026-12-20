@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, downloadFile, errorMessage } from "@/lib/api";
 import { useAuth } from "@/hooks/use-auth";
@@ -54,6 +54,10 @@ import {
   Plus,
   Send,
   Activity,
+  Pencil,
+  Copy,
+  CalendarClock,
+  Mail,
 } from "lucide-react";
 import { toast } from "sonner";
 
@@ -109,6 +113,7 @@ const POST_ACTION_LABEL: Record<string, string> = {
 
 export default function CampaignDetailPage() {
   const { id } = useParams<{ id: string }>();
+  const navigate = useNavigate();
   const { hasPermission } = useAuth();
   const canManage = hasPermission("campaigns:manage");
   const canRetry = hasPermission("delivery:manage");
@@ -136,6 +141,10 @@ export default function CampaignDetailPage() {
     null,
   );
   const [reconcileEvidence, setReconcileEvidence] = useState("");
+  const [scheduleOpen, setScheduleOpen] = useState(false);
+  const [scheduleAt, setScheduleAt] = useState("");
+  const [testOpen, setTestOpen] = useState(false);
+  const [testEmail, setTestEmail] = useState("");
 
   const { data: campaign } = useQuery({
     queryKey: ["campaigns", id],
@@ -217,6 +226,50 @@ export default function CampaignDetailPage() {
     onError: (err) =>
       toast.error(errorMessage(err, "Не удалось выполнить действие")),
   });
+
+  const scheduleCampaign = useMutation({
+    mutationFn: async () => {
+      const iso = new Date(scheduleAt).toISOString()
+      if (status === 'SCHEDULED') {
+        await api.post(`/campaigns/${id}/draft`)
+      }
+      return api.post(`/campaigns/${id}/schedule`, { scheduledAt: iso }).then((r) => r.data)
+    },
+    onSuccess: () => {
+      setScheduleOpen(false)
+      setScheduleAt('')
+      invalidate()
+      toast.success(status === 'SCHEDULED' ? 'Расписание перенесено' : 'Кампания запланирована')
+    },
+    onError: (err) => toast.error(errorMessage(err, 'Не удалось запланировать кампанию')),
+  })
+
+  const duplicateCampaign = useMutation({
+    mutationFn: () => api.post<{ id: string }>(`/campaigns/${id}/duplicate`).then((r) => r.data),
+    onSuccess: (copy) => {
+      invalidate()
+      toast.success('Создана копия кампании (черновик)')
+      navigate(`/campaigns/${copy.id}`)
+    },
+    onError: (err) => toast.error(errorMessage(err, 'Не удалось дублировать кампанию')),
+  })
+
+  const testSend = useMutation({
+    mutationFn: () =>
+      api
+        .post<{ ok: boolean; attachments: number }>('/campaigns/test/send', {
+          campaignId: id,
+          toAddress: testEmail.trim(),
+        })
+        .then((r) => r.data),
+    onSuccess: (res) => {
+      setTestOpen(false)
+      toast.success(
+        `Тестовое письмо отправлено${res.attachments ? ` (вложений: ${res.attachments})` : ''} — проверьте почту и ссылки`,
+      )
+    },
+    onError: (err) => toast.error(errorMessage(err, 'Не удалось отправить тестовое письмо')),
+  })
 
   const removeCampaign = useMutation({
     mutationFn: () => api.delete(`/campaigns/${id}`),
@@ -428,12 +481,70 @@ export default function CampaignDetailPage() {
         actions={
           <>
             {canManage && status === "DRAFT" && (
-              <Button
-                onClick={() => action.mutate("start")}
-                disabled={action.isPending}
-              >
-                <Play className="size-4" /> Запустить
-              </Button>
+              <>
+                <Button
+                  variant="outline"
+                  nativeButton={false}
+                  render={<Link to={`/campaigns/${id}/edit`} />}
+                >
+                  <Pencil className="size-4" /> Редактировать
+                </Button>
+                <Button
+                  variant="outline"
+                  onClick={() => {
+                    setScheduleAt("");
+                    setScheduleOpen(true);
+                  }}
+                >
+                  <CalendarClock className="size-4" /> Запланировать
+                </Button>
+                <Button
+                  onClick={() => action.mutate("start")}
+                  disabled={action.isPending}
+                >
+                  <Play className="size-4" /> Запустить
+                </Button>
+              </>
+            )}
+            {canManage && status === "SCHEDULED" && (
+              <>
+                <Button
+                  variant="outline"
+                  onClick={() => action.mutate("draft")}
+                  disabled={action.isPending}
+                >
+                  Отменить расписание
+                </Button>
+                <Button
+                  variant="outline"
+                  onClick={() => {
+                    setScheduleAt("");
+                    setScheduleOpen(true);
+                  }}
+                >
+                  <CalendarClock className="size-4" /> Перенести
+                </Button>
+              </>
+            )}
+            {canManage && campaign && (
+              <>
+                <Button
+                  variant="outline"
+                  onClick={() => duplicateCampaign.mutate()}
+                  disabled={duplicateCampaign.isPending}
+                >
+                  <Copy className="size-4" /> Дублировать
+                </Button>
+                <Button
+                  variant="outline"
+                  onClick={() => {
+                    setTestEmail("");
+                    setTestOpen(true);
+                  }}
+                >
+                  <Mail className="size-4" /> Тестовая отправка
+                </Button>
+              </>
             )}
             {canManage && status === "RUNNING" && (
               <Button
@@ -1320,6 +1431,84 @@ export default function CampaignDetailPage() {
           </Table>
         </CardContent>
       </Card>
+
+      <Dialog open={scheduleOpen} onOpenChange={setScheduleOpen}>
+        <DialogContent className="sm:max-w-[480px]">
+          <DialogHeader>
+            <DialogTitle>
+              {status === "SCHEDULED"
+                ? "Перенести запуск кампании"
+                : "Запланировать запуск кампании"}
+            </DialogTitle>
+          </DialogHeader>
+          <div className="flex flex-col gap-3">
+            <p className="text-sm text-muted-foreground">
+              Укажите дату и время запуска в вашем локальном часовом поясе.
+              Запланированную кампанию можно отменить или перенести.
+            </p>
+            <div className="flex flex-col gap-2">
+              <Label htmlFor="detail-schedule-at">Дата и время запуска</Label>
+              <Input
+                id="detail-schedule-at"
+                type="datetime-local"
+                value={scheduleAt}
+                onChange={(e) => setScheduleAt(e.target.value)}
+              />
+            </div>
+            <div className="flex justify-end gap-2">
+              <Button variant="outline" onClick={() => setScheduleOpen(false)}>
+                Отмена
+              </Button>
+              <Button
+                onClick={() => scheduleCampaign.mutate()}
+                disabled={!scheduleAt || scheduleCampaign.isPending}
+              >
+                {scheduleCampaign.isPending
+                  ? "Сохранение…"
+                  : status === "SCHEDULED"
+                    ? "Перенести"
+                    : "Запланировать"}
+              </Button>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={testOpen} onOpenChange={setTestOpen}>
+        <DialogContent className="sm:max-w-[480px]">
+          <DialogHeader>
+            <DialogTitle>Тестовая отправка письма</DialogTitle>
+          </DialogHeader>
+          <div className="flex flex-col gap-3">
+            <p className="text-sm text-muted-foreground">
+              Письмо уйдёт через SMTP-профиль кампании с её шаблоном,
+              вложениями, персональными данными и подписанными ссылками
+              (лендинг/жалоба).
+            </p>
+            <div className="flex flex-col gap-2">
+              <Label htmlFor="detail-test-email">Email получателя теста</Label>
+              <Input
+                id="detail-test-email"
+                type="email"
+                value={testEmail}
+                onChange={(e) => setTestEmail(e.target.value)}
+                placeholder="security@example.org"
+              />
+            </div>
+            <div className="flex justify-end gap-2">
+              <Button variant="outline" onClick={() => setTestOpen(false)}>
+                Отмена
+              </Button>
+              <Button
+                onClick={() => testSend.mutate()}
+                disabled={!testEmail.trim() || testSend.isPending}
+              >
+                {testSend.isPending ? "Отправка…" : "Отправить тест"}
+              </Button>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

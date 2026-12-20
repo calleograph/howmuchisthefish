@@ -2,6 +2,7 @@ import {
   BadRequestException,
   Body,
   Controller,
+  Delete,
   Get,
   NotFoundException,
   Param,
@@ -198,5 +199,34 @@ export class PagesController {
   @Post(':id/archive')
   archive(@Param('id') id: string) {
     return this.pages.archive(id);
+  }
+
+  @Permissions('content:manage')
+  @ApiConsumes('multipart/form-data')
+  @UseInterceptors(
+    FileInterceptor('file', {
+      limits: { fileSize: 10 * 1024 * 1024 },
+    }),
+  )
+  @Post(':id/replace-archive')
+  replaceArchive(
+    @Param('id') id: string,
+    @UploadedFile() file: Express.Multer.File,
+    @Req() req: Request & { user: Principal },
+  ) {
+    if (!file?.buffer?.length)
+      throw new BadRequestException('ZIP-файл не передан');
+    return this.pagesArchive.replaceArchive(
+      id,
+      file.buffer,
+      req.user.id,
+      req.ip,
+    );
+  }
+
+  @Permissions('content:manage')
+  @Delete(':id')
+  delete(@Param('id') id: string, @Req() req: Request & { user: Principal }) {
+    return this.pages.delete(id, req.user.id, req.ip);
   }
 }

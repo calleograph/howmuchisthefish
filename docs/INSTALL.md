@@ -29,14 +29,15 @@ cd howmuchisthefish
 ./scripts/install.sh --proxy external      # backend/frontend на 127.0.0.1:3000/8080
 ```
 
-Что делает установщик (этапы `prerequisites → dirs → secrets → build → database → migrations → seed → services → healthcheck → proxy → root_helper → done`):
+Что делает установщик (этапы `prerequisites → dirs → secrets → build → database → migrations → seed → geoip → services → healthcheck → proxy → backup → root_helper → done`):
 
 1. Проверяет/ставит пакеты, добавляет пользователя в группу docker.
 2. Создаёт `deployment/.env` из `.env.example` и генерирует `DB_PASSWORD`, `JWT_SECRET`, `APP_MASTER_KEY`, `SEED_ADMIN_PASSWORD`; прописывает `TLS_MODE`.
    - **Заполните вручную** `DOMAIN` и `PUBLIC_BASE_URL` (и при необходимости `OIDC_*`, `SEED_ADMIN_EMAIL`).
 3. Собирает образы (backend, frontend, screenshot-service).
 4. Поднимает PostgreSQL, применяет миграции, создаёт первого администратора (`admin@example.local` + пароль из `SEED_ADMIN_PASSWORD`).
-5. Запускает сервисы, ждёт `/health`, настраивает root-helper (systemd, каталог обмена `/var/lib/howmuchisthefish/updater` с правами 700).
+5. Запускает сервисы, ждёт `/health`, настраивает ключ бэкапа `/var/lib/howmuchisthefish/backup.key` (root, `600`, не перезаписывает существующий) и systemd-таймер автобэкапа `howmuchisthefish-backup.timer` (ежедневно 03:15, `Persistent=true`, `--keep 14`); без systemd этап `backup` пропускается.
+6. Настраивает root-helper (systemd, каталог обмена `/var/lib/howmuchisthefish/updater` с правами 700).
 
 Продолжить после сбоя: `./scripts/install.sh --from <этап>`. Проверить план: `--dry-run`.
 
@@ -90,8 +91,10 @@ docker compose -f deployment/compose.yml -f deployment/compose.caddy.yml logs --
 
 ## Резервные копии и обновление
 
-- Бэкап: `./scripts/backup.sh` (шифрованный архив БД + storage + `.env` в `backups/`, пароль печатается один раз; для cron/root-helper — `--password-file`).
-- Восстановление: `./scripts/restore.sh backups/<файл>.tar.gz.enc` (интерактивно) или `--force --password-file FILE` (автоматически).
+- Автобэкап: systemd-таймер `howmuchisthefish-backup.timer` (ежедневно 03:15, 14 копий, ключ `/var/lib/howmuchisthefish/backup.key`, root `600`) ставится `install.sh` при наличии systemd; журнал — `journalctl -u howmuchisthefish-backup.service`.
+- Бэкап вручную: `./scripts/backup.sh` (шифрованный архив БД + storage + `.env` в `backups/`, пароль печатается один раз) или `--password-file /var/lib/howmuchisthefish/backup.key` (или env `BACKUP_PASSWORD_FILE`). Опциональный offsite-хук — `BACKUP_OFFSITE_CMD`.
+- Проверка архива: `./scripts/verify-backup.sh backups/<файл>.tar.gz.enc --password-file /var/lib/howmuchisthefish/backup.key`.
+- Восстановление: `./scripts/restore.sh backups/<файл>.tar.gz.enc` (интерактивно) или `--force --password-file /var/lib/howmuchisthefish/backup.key` (автоматически). Runbook restore-drill на отдельном стенде — в `OPERATIONS.md §3`.
 - Обновление: «Настройки → Обновление» (root-helper) или вручную `git checkout vX && docker compose ... build && migrate deploy && up -d`.
 
 ## Удаление

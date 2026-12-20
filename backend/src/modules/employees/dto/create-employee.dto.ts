@@ -1,9 +1,11 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import {
+  IsArray,
   IsEmail,
   IsObject,
   IsOptional,
   IsString,
+  IsUUID,
   MaxLength,
 } from 'class-validator';
 
@@ -33,6 +35,15 @@ export class CreateEmployeeDto {
   @IsString()
   @MaxLength(200)
   position?: string;
+
+  @ApiPropertyOptional({
+    type: [String],
+    description: 'ID групп (полная замена состава групп сотрудника)',
+  })
+  @IsOptional()
+  @IsArray()
+  @IsUUID('4', { each: true })
+  groupIds?: string[];
 
   @ApiPropertyOptional({
     description: 'Значения доп. полей, ключи — из CustomFieldDef.key',

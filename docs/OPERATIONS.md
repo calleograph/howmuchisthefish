@@ -42,27 +42,41 @@ curl -fsS https://<DOMAIN>/health
 
 ## 3. Резервное копирование и восстановление
 
-- **RPO** при ежедневном cron — до 24 ч; при cron каждые 4 часа — до 4 ч. **RTO** (восстановление на том же хосте) — до 1–2 ч, целевой ≤ 4 ч. Реальные цифры зависят от размера БД/тома и скорости диска.
-- Что входит в бэкап: `pg_dump -Fc` (включая очередь pg-boss и сессии), tar тома `app-storage`, `deployment/.env`. Архив шифруется AES-256-CBC/PBKDF2 (openssl), пароль — только через stdin/`--password-file`, не в argv.
-- Ручной запуск: `./scripts/backup.sh --label manual-YYYYMMDD` (пароль печатается один раз) или `--password-file /root/hmf-backup.key` (режим cron/root-helper; файл `chmod 600`).
-- Хранение: `backups/` (права `700`); ротация `--keep N` (по умолчанию 10). Копии рекомендуется вывозить за пределы хоста (rsync/S3-совместимое хранилище) — скрипт этого не делает.
+- **RPO** при ежедневном автобэкапе (03:15) — до 24 ч; при запуске каждые 4 часа — до 4 ч; offsite-копия отстаёт на время выгрузки/расписания владельца. **RTO** (восстановление на том же хосте) — до 1–2 ч, целевой ≤ 4 ч. Реальные цифры зависят от размера БД/тома и скорости диска.
+- Что входит в бэкап: `pg_dump -Fc` (включая очередь pg-boss и сессии), tar тома `app-storage`, `deployment/.env`, `manifest.json` (`label`, `createdAt`, `version`). Архив шифруется AES-256-CBC/PBKDF2 (openssl), пароль — только через stdin/`--password-file`, не в argv.
+- **Ключ шифрования:** `/var/lib/howmuchisthefish/backup.key` (владелец root, `chmod 600`, одна base64-строка). Создаётся идемпотентно установщиком (`scripts/install.sh`, этап `backup`; существующий не перезаписывается) и используется таймером, root-helper (кнопка «Бэкап» в UI), `apply_update.sh` и автооткатом. Храните копию ключа отдельно от бэкапов — без неё архивы не расшифровать.
+- Ручной запуск: `./scripts/backup.sh --label manual-YYYYMMDD` (без ключа пароль генерируется и печатается один раз — обратная совместимость) или `./scripts/backup.sh --password-file /var/lib/howmuchisthefish/backup.key`; путь по умолчанию можно задать env `BACKUP_PASSWORD_FILE` (поддерживают `backup.sh`, `restore.sh`, `verify-backup.sh`).
+- Хранение: `backups/` (права `700`); ротация `--keep N` (по умолчанию 10; таймер — 14). Локальные копии лежат на том же хосте — для защиты от потери ВМ настройте offsite-хук (ниже).
+- **Автобэкап (systemd):** установщик ставит и включает `howmuchisthefish-backup.timer` (`OnCalendar=*-*-* 03:15:00`, `Persistent=true` — пропущенный запуск выполняется после включения хоста) и oneshot `howmuchisthefish-backup.service`: `backup.sh --keep 14 --password-file /var/lib/howmuchisthefish/backup.key`, метка `scheduled-*`, `TimeoutStartSec=0`. Проверка: `systemctl list-timers howmuchisthefish-backup.timer`, `systemctl status howmuchisthefish-backup.service`, `journalctl -u howmuchisthefish-backup.service`. Время 03:15 — локальное время хоста. В non-systemd окружении (контейнер/демо) этап `backup` пропускается, ручной запуск работает как раньше.
+- **Offsite-хук `BACKUP_OFFSITE_CMD`:** необязательная команда; `backup.sh` выполняет её через `sh -c` после создания и проверки архива. Путь к свежему архиву передаётся в env `BACKUP_FILE` и как позиционный `$1` (примеры: `BACKUP_OFFSITE_CMD='rclone copy "$BACKUP_FILE" remote:hmf-backups/'`, `BACKUP_OFFSITE_CMD='rsync -a "$BACKUP_FILE" backup@host:/srv/hmf-backups/'`). Пусто/не задано — шаг пропускается. Ошибка хука не удаляет локальный архив, но печатает предупреждение и `backup.sh` завершается с ненулевым кодом (systemd покажет failed). Для таймера команду задают в `/etc/default/howmuchisthefish-backup` (`BACKUP_OFFSITE_CMD=...`; файл читается при каждом запуске сервиса; при секретах в команде — `chmod 600`). Пароли и ключи в лог не выводятся.
+- **Проверка архива без восстановления:** `./scripts/verify-backup.sh backups/<имя>.tar.gz.enc --password-file /var/lib/howmuchisthefish/backup.key` (или env `BACKUP_PASSWORD_FILE`; без флага используется канонический ключ, если он читается). Скрипт расшифровывает архив во временный каталог (удаляется по `trap`), проверяет `tar -tzf`, `manifest.json` (`label`/`createdAt`/`version`), `storage.tar.gz` (если есть), наличие `database.dump` и его читаемость через `pg_restore --list` (host `pg_restore`, иначе `docker compose exec postgres pg_restore --list` — как в `restore.sh`). Печатает manifest/версию, имя БД, версию PostgreSQL и список таблиц; `exit 0` при успехе, ненулевой — при ошибке.
 - Восстановление:
 
 ```bash
 ./scripts/restore.sh backups/<имя>.tar.gz.enc                    # интерактивно, подтверждение именем проекта
-./scripts/restore.sh backups/<имя>.tar.gz.enc --force --password-file /root/hmf-backup.key
+./scripts/restore.sh backups/<имя>.tar.gz.enc --force --password-file /var/lib/howmuchisthefish/backup.key
 ```
-Восстанавливаются БД, `app-storage`, `deployment/.env`; перед заменой создаётся страховочная копия `pre-restore-*` (пароль в `backups/.pre-restore.pass`, `600`); после — `prisma migrate deploy` и подъём сервисов с override-файлом согласно `TLS_MODE`.
+Восстанавливаются БД, `app-storage`, `deployment/.env`; перед заменой создаётся страховочная копия `pre-restore-*` тем же ключом, что передан в `--password-file` (или каноническим ключом, если он читается; иначе разовый пароль в `backups/.pre-restore.pass`, `600`); после — `prisma migrate deploy` и подъём сервисов с override-файлом согласно `TLS_MODE`.
 
-- Проверка restore: выполняется в рамках финализации на живом стенде (см. `docs/FINALIZATION_LOG.md`); для production рекомендуется ежемесячный тест восстановления на отдельном стенде.
-
-### Cron-пример (ежедневный бэкап в 03:15)
+### Автобэкап: альтернатива cron (если не используется systemd)
 
 ```cron
-15 3 * * * cd /opt/howmuchisthefish && ./scripts/backup.sh --label "scheduled-$(date +\%Y\%m\%d)" --keep 14 --password-file /root/hmf-backup.key >> /var/log/hmf-backup.log 2>&1
+15 3 * * * cd /opt/howmuchisthefish && BACKUP_PASSWORD_FILE=/var/lib/howmuchisthefish/backup.key ./scripts/backup.sh --label "scheduled-$(date +\%Y\%m\%d)" --keep 14 >> /var/log/hmf-backup.log 2>&1
 ```
 
-Ключ создать один раз: `(umask 077; openssl rand -base64 24 > /root/hmf-backup.key)`. Тот же ключ можно использовать для ручного restore.
+Ключ можно создать вручную (тот же формат и путь, что у `install.sh`): `sudo sh -c 'umask 077; openssl rand -base64 24 > /var/lib/howmuchisthefish/backup.key' && sudo chmod 600 /var/lib/howmuchisthefish/backup.key`. Тот же ключ используется для ручного restore/verify.
+
+### Runbook: restore-drill на отдельном стенде
+
+Восстановление проверяется регулярно (рекомендуется ежемесячно и после изменений схемы/обновлений) **не на production-хосте**, а на отдельной ВМ/стенде или изолированной копии проекта с другим `COMPOSE_PROJECT_NAME`, свободными портами и отдельными томами.
+
+1. **Проверить архив на исходном хосте (без восстановления):** `./scripts/verify-backup.sh backups/<архив>.tar.gz.enc --password-file /var/lib/howmuchisthefish/backup.key` — `exit 0`, зафиксировать `manifest` (label/createdAt/version), БД и список таблиц. Если проверка не прошла — разбираться до drill.
+2. **Подготовить отдельный стенд:** скопировать на него архив и ключ защищённым каналом (не в репозиторий), развернуть/скопировать проект в отдельный каталог (например `/opt/hmf-restore-drill`), в `deployment/.env` задать уникальный `COMPOSE_PROJECT_NAME=hmf-drill`, свободные `BACKEND_PORT`/`FRONTEND_PORT`, `TLS_MODE=external` (без 80/443), при необходимости `COOKIE_SECURE=false` для HTTP. Собрать/подтянуть образы backend и поднять только БД: `docker compose -f deployment/compose.yml -f deployment/compose.external-proxy.yml up -d postgres` (из каталога проекта; при `TLS_MODE=external` compose-файлы выбираются автоматически).
+3. **Восстановить:** `./scripts/restore.sh <архив>.tar.gz.enc --force --password-file <путь-к-ключу>`; замерить время выполнения (RTO).
+4. **Проверить результат:** `curl -fsS http://127.0.0.1:8080/health` → `{"status":"ok",...}`; войти администратором; сверить количество кампаний/сотрудников/событий и последние записи с ожидаемыми на момент бэкапа (`docker compose ... exec -T postgres psql -U sap -d sap -c "SELECT count(*) FROM campaigns;"` и т.п.); проверить файлы в томе `app-storage` (`docker run --rm -v hmf-drill_app-storage:/data alpine ls -la /data`) и версию из manifest.
+5. **Зафиксировать и убрать:** записать в журнал дату, имя архива, `createdAt` (RPO = время от `createdAt` до инцидента/восстановления), фактический RTO, результат проверок и замечания. Удалить стенд: `docker compose -p hmf-drill -f deployment/compose.yml -f deployment/compose.external-proxy.yml down -v`; удалить временные копии архива/ключа и распакованные данные со стенда.
+
+- Проверка restore на стенде разработки выполнялась в рамках финализации (см. `docs/FINALIZATION_LOG.md`); production-стенд для drill не используется.
 
 ## 4. Мониторинг и алерты
 

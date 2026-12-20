@@ -2,6 +2,7 @@ import { Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { Principal, hasPermission } from '../auth/permissions';
 import { maskIp } from '../events/events.service';
+import { csvCell } from '../../common/csv';
 
 @Injectable()
 export class ReportsService {
@@ -231,10 +232,20 @@ export class ReportsService {
     return {
       employeeId: employee.id,
       email: employee.email,
+      firstName: employee.firstName,
+      lastName: employee.lastName,
       fullName: `${employee.firstName} ${employee.lastName}`,
       department: employee.department,
       position: employee.position,
+      isActive: employee.isActive,
+      source: employee.source,
+      sourceId: employee.sourceId,
+      customFields: employee.customFields,
+      tags: employee.tags,
+      importedAt: employee.importedAt,
+      updatedAt: employee.updatedAt,
       groups: employee.groups.map((g) => g.group.name),
+      groupIds: employee.groups.map((g) => g.groupId),
       campaigns,
     };
   }
@@ -397,14 +408,14 @@ export class ReportsService {
           ? (e.ipAddress ?? '')
           : (maskIp(e.ipAddress) ?? '');
         return [
-          csvEscape(email),
+          csvCell(email),
           e.type,
           e.isSuspiciousAutomated,
           e.createdAt.toISOString(),
-          csvEscape(ip),
-          csvEscape(e.geoCountry ?? ''),
-          csvEscape(e.geoRegion ?? ''),
-          csvEscape(e.geoCity ?? ''),
+          csvCell(ip),
+          csvCell(e.geoCountry ?? ''),
+          csvCell(e.geoRegion ?? ''),
+          csvCell(e.geoCity ?? ''),
           e.geoLat ?? '',
           e.geoLon ?? '',
           e.geoInternal,
@@ -429,7 +440,7 @@ export class ReportsService {
       .map((t) => {
         const types = new Set(t.events.map((e) => e.type));
         return [
-          csvEscape(t.employee?.email ?? ''),
+          csvCell(t.employee?.email ?? ''),
           types.has('EMAIL_SENT'),
           types.has('EMAIL_OPENED'),
           types.has('LINK_CLICKED'),
@@ -440,11 +451,4 @@ export class ReportsService {
       .join('\n');
     return header + rows;
   }
-}
-
-function csvEscape(value: string): string {
-  if (value.includes(',') || value.includes('"') || value.includes('\n')) {
-    return `"${value.replace(/"/g, '""')}"`;
-  }
-  return value;
 }

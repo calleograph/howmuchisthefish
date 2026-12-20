@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Injectable,
   Logger,
   NotFoundException,
@@ -10,6 +11,10 @@ import { CryptoService } from '../crypto/crypto.service';
 import { AuthService } from '../auth/auth.service';
 import { QueueService } from '../queue/queue.service';
 import { CreateWebhookDto, UpdateWebhookDto } from './dto/integrations.dto';
+import {
+  assertOutboundHttpUrl,
+  OutboundUrlError,
+} from '../../common/outbound-url';
 
 export const WEBHOOK_EVENTS = [
   'campaign.started',
@@ -69,6 +74,13 @@ export class WebhooksService implements OnModuleInit {
   async createEndpoint(dto: CreateWebhookDto, actorId: string, ip?: string) {
     if (dto.secret.length < 16)
       throw new NotFoundException('Секрет вебхука: минимум 16 символов');
+    try {
+      await assertOutboundHttpUrl(dto.url);
+    } catch (err) {
+      throw new BadRequestException(
+        `Недопустимый URL вебхука: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
     const events = dto.events?.length ? dto.events : ['*'];
     const endpoint = await this.prisma.webhookEndpoint.create({
       data: {
@@ -101,6 +113,15 @@ export class WebhooksService implements OnModuleInit {
     if (!existing) throw new NotFoundException('Вебхук не найден');
     if (dto.secret !== undefined && dto.secret.length < 16) {
       throw new NotFoundException('Секрет вебхука: минимум 16 символов');
+    }
+    if (dto.url !== undefined) {
+      try {
+        await assertOutboundHttpUrl(dto.url);
+      } catch (err) {
+        throw new BadRequestException(
+          `Недопустимый URL вебхука: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
     }
     const updated = await this.prisma.webhookEndpoint.update({
       where: { id },
@@ -197,7 +218,21 @@ export class WebhooksService implements OnModuleInit {
     const secret = this.crypto.decrypt(delivery.endpoint.secretEnc);
     const attempts = delivery.attempts + 1;
     try {
-      const response = await fetch(delivery.endpoint.url, {
+      await assertOutboundHttpUrl(delivery.endpoint.url);
+    } catch (err) {
+      await this.prisma.webhookDelivery.update({
+        where: { id: delivery.id },
+        data: {
+          status: 'failed',
+          attempts,
+          lastStatusCode: null,
+          lastError: `URL отклонён: ${err instanceof Error ? err.message : String(err)}`,
+        },
+      });
+      return;
+    }
+    try {
+      const response = await this.fetchWebhook(delivery.endpoint.url, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -238,6 +273,18 @@ export class WebhooksService implements OnModuleInit {
       throw new Error(error);
     } catch (err) {
       const message = (err as Error).message;
+      if (err instanceof OutboundUrlError) {
+        await this.prisma.webhookDelivery.update({
+          where: { id: delivery.id },
+          data: {
+            status: 'failed',
+            attempts,
+            lastStatusCode: null,
+            lastError: `Редирект отклонён: ${message}`,
+          },
+        });
+        return;
+      }
       const finalAttempt = retryCount + 1 >= RETRY_LIMIT;
       await this.prisma.webhookDelivery.update({
         where: { id: delivery.id },
@@ -250,5 +297,49 @@ export class WebhooksService implements OnModuleInit {
       });
       if (!finalAttempt) throw err;
     }
+  }
+
+  /**
+   * POST вебхука с redirect:'manual' и проверкой каждого Location через
+   * SSRF-политику (V12-09): редирект на private/metadata/localhost/чужой
+   * непубличный хост блокируется, максимум 4 хопа.
+   */
+  private async fetchWebhook(
+    initialUrl: string,
+    init: RequestInit,
+  ): Promise<Response> {
+    let url = initialUrl;
+    let method = init.method ?? 'POST';
+    let body = init.body;
+    for (let hop = 0; hop <= 3; hop++) {
+      const response = await fetch(url, {
+        ...init,
+        method,
+        body,
+        redirect: 'manual',
+      });
+      if (response.status < 300 || response.status >= 400) return response;
+      const location = response.headers?.get?.('location');
+      if (!location) {
+        throw new OutboundUrlError('Редирект без Location');
+      }
+      let nextUrl: URL;
+      try {
+        nextUrl = new URL(location, url);
+      } catch {
+        throw new OutboundUrlError('Некорректный Location редиректа');
+      }
+      await assertOutboundHttpUrl(nextUrl.toString());
+      if (
+        response.status === 303 ||
+        ((response.status === 301 || response.status === 302) &&
+          method.toUpperCase() === 'POST')
+      ) {
+        method = 'GET';
+        body = undefined;
+      }
+      url = nextUrl.toString();
+    }
+    throw new OutboundUrlError('Слишком много редиректов');
   }
 }

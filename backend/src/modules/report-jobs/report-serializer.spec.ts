@@ -31,6 +31,17 @@ describe('report-serializer', () => {
       });
       expect(csv).toBe('count,active\n42,true');
     });
+
+    it('защищает от формульных инъекций: = + - @, таб, CR/LF, ведущие пробелы', () => {
+      const csv = serializeCsv({
+        headers: ['value'],
+        rows: [['=1+1'], ['+cmd'], ['-2'], ['@SUM'], ['\t=1'], ['  leading']],
+      });
+      const lines = csv.split('\n');
+      for (const line of lines.slice(1)) {
+        expect(line.startsWith(`"'`)).toBe(true);
+      }
+    });
   });
 
   describe('serializeXlsx()', () => {
@@ -48,6 +59,22 @@ describe('report-serializer', () => {
       expect(sheet!.getRow(1).getCell(1).font?.bold).toBe(true);
       expect(sheet!.getRow(2).getCell(1).value).toBe('a@example.com');
       expect(sheet!.getRow(2).getCell(2).value).toBe(5);
+    });
+
+    it('формулоподобные значения остаются строковыми ячейками, а не формулами', async () => {
+      const buffer = await serializeXlsx({
+        headers: ['value'],
+        rows: [['=1+1'], ['+cmd'], ['@SUM(A1:A2)']],
+      });
+      const workbook = new ExcelJS.Workbook();
+      await workbook.xlsx.load(buffer as any);
+      const sheet = workbook.getWorksheet('Отчёт')!;
+      for (let i = 0; i < 3; i++) {
+        const cell = sheet.getRow(i + 2).getCell(1);
+        expect(typeof cell.value).toBe('string');
+        expect(cell.formula).toBeUndefined();
+      }
+      expect(sheet.getRow(2).getCell(1).value).toBe('=1+1');
     });
   });
 });

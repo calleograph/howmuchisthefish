@@ -9,6 +9,7 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { CustomFieldsService } from '../custom-fields/custom-fields.service';
 import { CreateEmployeeDto } from './dto/create-employee.dto';
 import { UpdateEmployeeDto } from './dto/update-employee.dto';
+import { csvCell } from '../../common/csv';
 
 @Injectable()
 export class EmployeesService {
@@ -102,6 +103,23 @@ export class EmployeesService {
     return employee;
   }
 
+  // Группы при создании/редактировании сотрудника передаются как groupIds:
+  // Prisma не знает такого поля, поэтому его нельзя пробрасывать в data —
+  // сначала проверяем существование, связь пишем через groups.create/deleteMany.
+  private async assertGroupsExist(groupIds: string[]) {
+    const unique = [...new Set(groupIds)];
+    if (unique.length === 0) return;
+    const found = await this.prisma.group.findMany({
+      where: { id: { in: unique } },
+      select: { id: true },
+    });
+    const foundIds = new Set(found.map((g) => g.id));
+    const missing = unique.filter((id) => !foundIds.has(id));
+    if (missing.length > 0) {
+      throw new BadRequestException(`Группы не найдены: ${missing.join(', ')}`);
+    }
+  }
+
   async create(dto: CreateEmployeeDto, actorUserId: string | null) {
     const existing = await this.prisma.employee.findUnique({
       where: { email: dto.email },
@@ -109,11 +127,20 @@ export class EmployeesService {
     if (existing)
       throw new ConflictException('Сотрудник с таким email уже существует');
     if (dto.customFields) await this.validateCustomFields(dto.customFields);
+    const { groupIds, ...data } = dto;
+    if (groupIds?.length) await this.assertGroupsExist(groupIds);
 
     const employee = await this.prisma.employee.create({
       data: {
-        ...dto,
-        customFields: dto.customFields as Prisma.InputJsonValue | undefined,
+        ...data,
+        customFields: data.customFields as Prisma.InputJsonValue | undefined,
+        ...(groupIds?.length
+          ? {
+              groups: {
+                create: [...new Set(groupIds)].map((groupId) => ({ groupId })),
+              },
+            }
+          : {}),
       },
     });
     await this.prisma.employeeHistory.create({
@@ -128,20 +155,59 @@ export class EmployeesService {
   }
 
   async update(id: string, dto: UpdateEmployeeDto, actorUserId: string | null) {
-    await this.get(id);
+    const existing = await this.get(id);
+    if (dto.email && dto.email !== existing.email) {
+      const duplicate = await this.prisma.employee.findUnique({
+        where: { email: dto.email },
+      });
+      if (duplicate && duplicate.id !== id)
+        throw new ConflictException('Сотрудник с таким email уже существует');
+    }
     if (dto.customFields) await this.validateCustomFields(dto.customFields);
-    const employee = await this.prisma.employee.update({
-      where: { id },
-      data: {
-        ...dto,
-        customFields: dto.customFields as Prisma.InputJsonValue | undefined,
-      },
-    });
+    const { groupIds, ...data } = dto;
+    if (groupIds !== undefined) await this.assertGroupsExist(groupIds);
+
+    const changeType =
+      dto.isActive !== undefined && dto.isActive !== existing.isActive
+        ? dto.isActive
+          ? 'reactivated'
+          : 'deactivated'
+        : 'updated';
+
+    let employee;
+    try {
+      employee = await this.prisma.employee.update({
+        where: { id },
+        data: {
+          ...data,
+          customFields: data.customFields as Prisma.InputJsonValue | undefined,
+          ...(groupIds !== undefined
+            ? {
+                groups: {
+                  deleteMany: {},
+                  ...(groupIds.length
+                    ? {
+                        create: [...new Set(groupIds)].map((groupId) => ({
+                          groupId,
+                        })),
+                      }
+                    : {}),
+                },
+              }
+            : {}),
+        },
+      });
+    } catch (err) {
+      if ((err as { code?: string })?.code === 'P2002') {
+        throw new ConflictException('Сотрудник с таким email уже существует');
+      }
+      throw err;
+    }
     await this.prisma.employeeHistory.create({
       data: {
         employeeId: id,
         changedBy: actorUserId,
-        changeType: 'updated',
+        changeType,
         diff: { ...dto } as Prisma.InputJsonValue,
       },
     });
@@ -253,11 +319,11 @@ export class EmployeesService {
     const rows = employees
       .map((e) =>
         [
-          csvEscape(e.email),
-          csvEscape(e.firstName),
-          csvEscape(e.lastName),
-          csvEscape(e.department ?? ''),
-          csvEscape(e.position ?? ''),
+          csvCell(e.email),
+          csvCell(e.firstName),
+          csvCell(e.lastName),
+          csvCell(e.department ?? ''),
+          csvCell(e.position ?? ''),
           e.isActive,
         ].join(','),
       )
@@ -271,11 +337,4 @@ export class EmployeesService {
       orderBy: { createdAt: 'desc' },
     });
   }
-}
-
-function csvEscape(value: string): string {
-  if (value.includes(',') || value.includes('"') || value.includes('\n')) {
-    return `"${value.replace(/"/g, '""')}"`;
-  }
-  return value;
 }

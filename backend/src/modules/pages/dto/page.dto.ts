@@ -96,6 +96,13 @@ export class UpdatePageDto {
   @IsOptional()
   @IsString()
   domainId?: string | null;
+
+  @ApiPropertyOptional({
+    description: 'true — в архив, false — восстановить из архива',
+  })
+  @IsOptional()
+  @IsBoolean()
+  isArchived?: boolean;
 }
 
 export class CloneUrlDto {

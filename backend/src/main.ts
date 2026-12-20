@@ -11,6 +11,9 @@ async function bootstrap() {
   const app = await NestFactory.create<NestExpressApplication>(AppModule, {
     bufferLogs: true,
   });
+  // Graceful shutdown по SIGTERM/SIGINT (V12-10): Nest вызывает onModuleDestroy
+  // (pg-boss stop({graceful:true}), остановка планировщика) до выхода процесса.
+  app.enableShutdownHooks();
   app.useLogger(app.get(Logger));
   // За reverse-proxy (Caddy/nginx) доверяем первому хопу для req.ip.
   // Число доверенных прокси настраивается TRUST_PROXY (по умолчанию 1;

@@ -1,0 +1,16 @@
+[Unit]
+Description=HowMuchIsTheFish — автобэкап (БД + storage + .env)
+After=docker.service network-online.target
+Requires=docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+# Путь подставляется установщиком при копировании unit-файла в /etc/systemd/system/.
+ExecStart=/opt/howmuchisthefish/scripts/backup.sh --keep 14 --password-file /var/lib/howmuchisthefish/backup.key
+Environment=BACKUP_LABEL_PREFIX=scheduled
+# Опционально: BACKUP_OFFSITE_CMD=... (команда offsite-выгрузки, см. docs/OPERATIONS.md).
+EnvironmentFile=-/etc/default/howmuchisthefish-backup
+# Бэкап большого тома может идти дольше стандартных 90 с.
+TimeoutStartSec=0

@@ -1,5 +1,10 @@
 import { fetchODataUsers } from './odata.adapter';
 
+const publicLookup = jest.fn(async () => [
+  { address: '93.184.216.34', family: 4 },
+]);
+const opts = { lookup: publicLookup };
+
 const jsonResponse = (body: unknown, status = 200) =>
   ({
     ok: status >= 200 && status < 300,
@@ -42,6 +47,7 @@ describe('fetchODataUsers', () => {
       },
       'secret-token',
       fetchImpl,
+      opts,
     );
 
     expect(result.pages).toBe(2);
@@ -86,6 +92,7 @@ describe('fetchODataUsers', () => {
       },
       undefined,
       fetchImpl,
+      opts,
     );
 
     expect(result.users).toEqual([
@@ -104,6 +111,7 @@ describe('fetchODataUsers', () => {
       { url: 'https://example.com/users' },
       undefined,
       fetchImpl,
+      opts,
     );
     expect(result.users).toEqual([]);
     expect(result.pages).toBe(0);
@@ -123,6 +131,7 @@ describe('fetchODataUsers', () => {
         { url: 'https://example.com/users' },
         undefined,
         fetchImpl,
+        opts,
       ),
     ).rejects.toThrow(/ECONNREFUSED/);
   });
@@ -142,6 +151,7 @@ describe('fetchODataUsers', () => {
       { url: 'https://example.com/users' },
       undefined,
       fetchImpl,
+      opts,
     );
     expect(result.users).toHaveLength(1);
     expect(result.pages).toBe(1);
@@ -164,9 +174,78 @@ describe('fetchODataUsers', () => {
       { url: 'https://example.com/users' },
       undefined,
       fetchImpl,
+      opts,
     );
     expect(result.pages).toBe(50);
     expect(result.users).toHaveLength(50);
     expect(result.errors[0]).toContain('50');
+  });
+
+  it('отклоняет приватный/loopback URL и хост с приватным DNS', async () => {
+    const fetchImpl = jest.fn() as unknown as typeof fetch;
+    await expect(
+      fetchODataUsers({ url: 'http://127.0.0.1/odata' }, undefined, fetchImpl, {
+        lookup: publicLookup,
+      }),
+    ).rejects.toThrow(/не является публичным/);
+    await expect(
+      fetchODataUsers(
+        { url: 'https://odata.internal.example/odata' },
+        undefined,
+        fetchImpl,
+        { lookup: jest.fn(async () => [{ address: '10.1.2.3', family: 4 }]) },
+      ),
+    ).rejects.toThrow(/непубличный адрес/);
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('пропускает внутренний OData только по точному allowlist-хосту', async () => {
+    const fetchImpl = jest.fn().mockResolvedValueOnce(
+      jsonResponse({
+        value: [{ email: 'a@b.com', firstName: 'A', lastName: 'B' }],
+      }),
+    ) as unknown as typeof fetch;
+    const result = await fetchODataUsers(
+      { url: 'http://odata.corp.local/users' },
+      undefined,
+      fetchImpl,
+      { lookup: jest.fn(), allowedHosts: ['odata.corp.local'] },
+    );
+    expect(result.users).toHaveLength(1);
+    expect(result.errors).toEqual([]);
+    const firstCall = (fetchImpl as jest.Mock).mock.calls[0];
+    expect(firstCall[1].redirect).toBe('manual');
+  });
+
+  it('блокирует @odata.nextLink на другой origin', async () => {
+    const fetchImpl = jest.fn().mockResolvedValueOnce(
+      jsonResponse({
+        value: [{ email: 'a@b.com', firstName: 'A', lastName: 'B' }],
+        '@odata.nextLink': 'https://evil.example/users?page=2',
+      }),
+    ) as unknown as typeof fetch;
+    const result = await fetchODataUsers(
+      { url: 'https://example.com/users' },
+      undefined,
+      fetchImpl,
+      opts,
+    );
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(result.users).toHaveLength(1);
+    expect(result.errors[0]).toContain('неразрешённый origin');
+  });
+
+  it('блокирует редирект OData (redirect: manual)', async () => {
+    const fetchImpl = jest
+      .fn()
+      .mockResolvedValueOnce(jsonResponse({}, 302)) as unknown as typeof fetch;
+    const result = await fetchODataUsers(
+      { url: 'https://example.com/users' },
+      undefined,
+      fetchImpl,
+      opts,
+    );
+    expect(result.users).toEqual([]);
+    expect(result.errors[0]).toContain('редиректы');
   });
 });

@@ -37,6 +37,8 @@ services:
     build:
       context: ../backend
     restart: unless-stopped
+    # Больше таймаута SMTP: graceful shutdown успевает доработать текущую отправку.
+    stop_grace_period: 30s
     environment:
       NODE_ENV: production
       PORT: 3000
@@ -79,6 +81,9 @@ services:
       GEOIP_DB_PATH: /data/geoip/dbip-city-lite.mmdb
       # Число доверенных reverse-proxy перед backend (X-Forwarded-For → req.ip).
       TRUST_PROXY: ${TRUST_PROXY:-1}
+      # Allowlist внутренних хостов для OData/webhooks (точное совпадение hostname
+      # через запятую; нужно для корпоративных внутренних интеграций, V12-09).
+      INTEGRATIONS_ALLOWED_HOSTS: ${INTEGRATIONS_ALLOWED_HOSTS:-}
     networks:
       - default
       - screenshots

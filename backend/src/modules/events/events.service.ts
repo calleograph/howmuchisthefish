@@ -15,6 +15,7 @@ import { Principal, hasPermission } from '../auth/permissions';
 import { WebhooksService } from '../integrations/webhooks.service';
 import { GeoipService, normalizeIp } from '../geoip/geoip.service';
 import { isLikelyAutomatedScanner } from './bot-detection';
+import { csvCell } from '../../common/csv';
 
 export type TrackableEventType =
   | 'email_opened'
@@ -917,18 +918,6 @@ export class EventsService {
       events: rows,
     };
     if (format === 'csv') {
-      const esc = (v: unknown) => {
-        let s =
-          v === null || v === undefined
-            ? ''
-            : typeof v === 'string'
-              ? v
-              : JSON.stringify(v);
-        // Защита от формул в табличных редакторах: значения из пользовательских
-        // данных (User-Agent и т.п.) не должны начинаться с = + - @.
-        if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
-        return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
-      };
       const header =
         'createdAt,type,ip,country,region,city,lat,lon,internal,credentials,userAgent';
       const lines = rows.map((r) =>
@@ -945,7 +934,7 @@ export class EventsService {
           r.credentials,
           r.userAgent,
         ]
-          .map(esc)
+          .map(csvCell)
           .join(','),
       );
       return {

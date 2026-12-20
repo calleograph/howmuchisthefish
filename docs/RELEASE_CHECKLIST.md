@@ -48,7 +48,7 @@
 - [x] `docs/OPERATIONS.md`: обновление, backup/restore, RPO/RTO, мониторинг/алерты, инциденты, секреты, OIDC/SMTP-TLS, HA-рекомендации
 - [x] Обновление/откат root-helper: проверен сценарий сбоя миграции (rolling back кода, БД и сервисов; `report.json` `rolled_back`, `/health` ok)
 - [ ] Успешное обновление через GitHub Releases после публикации релиза (Q-07) — проверить в тестовом окружении
-- [ ] Cron-бэкап настроен, ключ `/root/hmf-backup.key` создан (`600`), копии вывозятся за пределы хоста
+- [ ] Автобэкап настроен (systemd-таймер или cron), ключ `/var/lib/howmuchisthefish/backup.key` создан (`600`), копии вывозятся за пределы хоста
 - [ ] Prometheus scrape `/metrics` (с `METRICS_TOKEN`), алерты из `OPERATIONS.md §4` подключены
 - [ ] Логи backend собираются централизованно (journald/vector/loki); проверена ротация диска
 - [ ] Retention в «Настройки → Система» согласован с политикой ИБ (аудит, события, захваченные значения)

@@ -35,6 +35,17 @@
 | `SAML_ENTITY_ID` | — | Entity ID приложения у SAML IdP |
 | `BACKEND_IMAGE` / `FRONTEND_IMAGE` | — | Явный тег образа из GHCR (для установки готового релиза вместо сборки из исходников) |
 
+## Резервное копирование (переменные скриптов на хосте)
+
+Переменные ниже читают `scripts/backup.sh`, `restore.sh`, `verify-backup.sh` из окружения хоста (не из `deployment/.env`; для systemd-таймера задаются в `/etc/default/howmuchisthefish-backup`).
+
+| Переменная | По умолчанию | Назначение |
+|---|---|---|
+| `BACKUP_PASSWORD_FILE` | — | Путь к файлу пароля/ключа по умолчанию (аналог `--password-file`); канонический ключ — `/var/lib/howmuchisthefish/backup.key` (root, `600`) |
+| `BACKUP_OFFSITE_CMD` | — (выгрузка выключена) | Команда offsite-выгрузки архива; выполняется через `sh -c`, путь к архиву — в `$BACKUP_FILE` и `$1` (см. `OPERATIONS.md §3`) |
+
+Ключ `/var/lib/howmuchisthefish/backup.key` создаётся `scripts/install.sh` и используется автобэкапом, root-helper и автооткатом; храните его отдельно от бэкапов.
+
 ## CORS: ограничение адресов доступа (сделать после первичной настройки)
 
 По умолчанию `CORS_ALLOWED_ORIGINS` пуст, и backend принимает запросы

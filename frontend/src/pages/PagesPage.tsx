@@ -23,10 +23,15 @@ import {
   FileArchive,
   Download,
   Upload,
+  Copy,
+  Archive,
+  ArchiveRestore,
+  Trash2,
 } from "lucide-react";
 import { toast } from "sonner";
 import { ReportButton } from "@/components/ReportButton";
 import { PageHeader } from "@/components/PageHeader";
+import { useAuth } from "@/hooks/use-auth";
 
 interface LandingPage {
   id: string;
@@ -37,22 +42,30 @@ interface LandingPage {
   screenshotPath: string | null;
   sourceUrl: string | null;
   domainId: string | null;
+  isArchived: boolean;
   updatedAt: string;
 }
 
 export default function PagesPage() {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
+  const { hasPermission } = useAuth();
+  const canManage = hasPermission("content:manage");
   const [importOpen, setImportOpen] = useState(false);
   const [name, setName] = useState("");
   const [slug, setSlug] = useState("");
   const [formEnabled, setFormEnabled] = useState(true);
   const [capturesCredentials, setCapturesCredentials] = useState(false);
+  const [replacePage, setReplacePage] = useState<LandingPage | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  const replaceInputRef = useRef<HTMLInputElement>(null);
 
   const { data, isLoading } = useQuery({
     queryKey: ["pages"],
-    queryFn: () => api.get<LandingPage[]>("/pages").then((r) => r.data),
+    queryFn: () =>
+      api
+        .get<LandingPage[]>("/pages?includeArchived=true")
+        .then((r) => r.data),
   });
 
   const importMutation = useMutation({
@@ -80,8 +93,87 @@ export default function PagesPage() {
       toast.error(errorMessage(err, "Не удалось импортировать архив")),
   });
 
+  const duplicateMutation = useMutation({
+    mutationFn: (id: string) =>
+      api
+        .post<LandingPage>(`/pages/${id}/duplicate`)
+        .then((r) => r.data),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["pages"] });
+      toast.success("Страница продублирована");
+    },
+    onError: (err) =>
+      toast.error(errorMessage(err, "Не удалось продублировать страницу")),
+  });
+
+  const archiveMutation = useMutation({
+    mutationFn: ({ id, restore }: { id: string; restore: boolean }) =>
+      (restore
+        ? api.patch<LandingPage>(`/pages/${id}`, { isArchived: false })
+        : api.post<LandingPage>(`/pages/${id}/archive`)
+      ).then((r) => r.data),
+    onSuccess: (_page, { restore }) => {
+      queryClient.invalidateQueries({ queryKey: ["pages"] });
+      toast.success(
+        restore
+          ? "Страница восстановлена из архива"
+          : "Страница отправлена в архив",
+      );
+    },
+    onError: (err, { restore }) =>
+      toast.error(
+        errorMessage(
+          err,
+          restore
+            ? "Не удалось восстановить страницу"
+            : "Не удалось отправить страницу в архив",
+        ),
+      ),
+  });
+
+  const replaceArchiveMutation = useMutation({
+    mutationFn: ({ id, file }: { id: string; file: File }) => {
+      const form = new FormData();
+      form.append("file", file);
+      return api
+        .post<LandingPage>(`/pages/${id}/replace-archive`, form)
+        .then((r) => r.data);
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["pages"] });
+      toast.success("Архив страницы заменён");
+    },
+    onError: (err) =>
+      toast.error(errorMessage(err, "Не удалось заменить архив")),
+  });
+
+  const deleteMutation = useMutation({
+    mutationFn: (id: string) => api.delete(`/pages/${id}`),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["pages"] });
+      toast.success("Страница удалена");
+    },
+    onError: (err) =>
+      toast.error(errorMessage(err, "Не удалось удалить страницу")),
+  });
+
   return (
     <div className="flex flex-col gap-6">
+      <input
+        ref={replaceInputRef}
+        type="file"
+        accept=".zip,application/zip"
+        className="hidden"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          const page = replacePage;
+          e.target.value = "";
+          setReplacePage(null);
+          if (file && page) {
+            replaceArchiveMutation.mutate({ id: page.id, file });
+          }
+        }}
+      />
       <PageHeader
         title="Учебные страницы"
         description="Страницы, на которые ведут ссылки из писем. По умолчанию сохраняется только факт отправки формы."
@@ -226,6 +318,12 @@ export default function PagesPage() {
                 /lp/{page.slug}?token=…
               </code>
               <div className="flex flex-wrap gap-1">
+                {page.isArchived && (
+                  <Badge variant="secondary" className="gap-1">
+                    <Archive className="size-3" />
+                    Архив
+                  </Badge>
+                )}
                 <Badge variant={page.formEnabled ? "default" : "secondary"}>
                   {page.formEnabled ? "С отслеживанием формы" : "Без формы"}
                 </Badge>
@@ -242,27 +340,94 @@ export default function PagesPage() {
                   </Badge>
                 )}
               </div>
-              <div className="mt-auto flex items-center justify-between gap-2">
-                <Link
-                  to={`/pages/${page.id}/edit`}
-                  className="text-sm text-primary hover:underline"
-                >
-                  Редактировать
-                </Link>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() =>
-                    void downloadFile(
-                      `/pages/${page.id}/export-archive`,
-                      `${page.slug}.zip`,
-                    ).catch(() =>
-                      toast.error("Не удалось экспортировать архив"),
-                    )
-                  }
-                >
-                  <Download className="size-3.5" /> ZIP
-                </Button>
+              <div className="mt-auto flex flex-col gap-2">
+                <div className="flex items-center justify-between gap-2">
+                  <Link
+                    to={`/pages/${page.id}/edit`}
+                    className="inline-flex min-h-11 items-center text-sm text-primary hover:underline"
+                  >
+                    Редактировать
+                  </Link>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() =>
+                      void downloadFile(
+                        `/pages/${page.id}/export-archive`,
+                        `${page.slug}.zip`,
+                      ).catch(() =>
+                        toast.error("Не удалось экспортировать архив"),
+                      )
+                    }
+                  >
+                    <Download className="size-3.5" /> ZIP
+                  </Button>
+                </div>
+                {canManage && (
+                  <div className="flex flex-wrap gap-2">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={duplicateMutation.isPending}
+                      onClick={() => duplicateMutation.mutate(page.id)}
+                    >
+                      <Copy className="size-3.5" /> Дублировать
+                    </Button>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={archiveMutation.isPending}
+                      onClick={() =>
+                        archiveMutation.mutate({
+                          id: page.id,
+                          restore: page.isArchived,
+                        })
+                      }
+                    >
+                      {page.isArchived ? (
+                        <>
+                          <ArchiveRestore className="size-3.5" />{" "}
+                          Восстановить
+                        </>
+                      ) : (
+                        <>
+                          <Archive className="size-3.5" /> В архив
+                        </>
+                      )}
+                    </Button>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={replaceArchiveMutation.isPending}
+                      onClick={() => {
+                        setReplacePage(page);
+                        replaceInputRef.current?.click();
+                      }}
+                    >
+                      <Upload className="size-3.5" />{" "}
+                      {page.isArchived
+                        ? "Восстановить из ZIP"
+                        : "Заменить ZIP"}
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      className="text-destructive hover:text-destructive"
+                      disabled={deleteMutation.isPending}
+                      onClick={() => {
+                        if (
+                          confirm(
+                            `Удалить страницу «${page.name}»? Это действие нельзя отменить.`,
+                          )
+                        ) {
+                          deleteMutation.mutate(page.id);
+                        }
+                      }}
+                    >
+                      <Trash2 className="size-3.5" /> Удалить
+                    </Button>
+                  </div>
+                )}
               </div>
             </CardContent>
           </Card>

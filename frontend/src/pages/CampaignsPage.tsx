@@ -4,9 +4,9 @@ import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Card } from '@/components/ui/card'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
-import { Plus, Play, Pause, Square } from 'lucide-react'
+import { Plus, Play, Pause, Square, Pencil, Copy } from 'lucide-react'
 import { toast } from 'sonner'
-import { Link } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 import { ReportButton } from '@/components/ReportButton'
 import { PageHeader } from '@/components/PageHeader'
 
@@ -37,6 +37,7 @@ const STATUS_VARIANT: Record<Campaign['status'], 'default' | 'secondary' | 'dest
 
 export default function CampaignsPage() {
   const queryClient = useQueryClient()
+  const navigate = useNavigate()
 
   const { data: campaigns, isLoading } = useQuery({
     queryKey: ['campaigns'],
@@ -50,6 +51,16 @@ export default function CampaignsPage() {
       toast.success('Статус кампании обновлён')
     },
     onError: (err: any) => toast.error(err.response?.data?.message ?? 'Действие недопустимо'),
+  })
+
+  const duplicateMutation = useMutation({
+    mutationFn: (id: string) => api.post<{ id: string }>(`/campaigns/${id}/duplicate`).then((r) => r.data),
+    onSuccess: (copy) => {
+      queryClient.invalidateQueries({ queryKey: ['campaigns'] })
+      toast.success('Создана копия кампании (черновик)')
+      navigate(`/campaigns/${copy.id}`)
+    },
+    onError: (err: any) => toast.error(err.response?.data?.message ?? 'Не удалось дублировать кампанию'),
   })
 
   return (
@@ -100,15 +111,44 @@ export default function CampaignsPage() {
                 <TableCell className="text-right">
                   <div className="flex justify-end gap-1">
                     {c.status === 'DRAFT' && (
+                      <>
+                        <Button
+                          variant="outline"
+                          className="min-h-[44px]"
+                          nativeButton={false}
+                          render={<Link to={`/campaigns/${c.id}/edit`} />}
+                        >
+                          <Pencil className="size-3.5" />
+                          Редактировать
+                        </Button>
+                        <Button
+                          variant="outline"
+                          className="min-h-[44px]"
+                          onClick={() => actionMutation.mutate({ id: c.id, action: 'start' })}
+                        >
+                          <Play className="size-3.5" />
+                          Запустить
+                        </Button>
+                      </>
+                    )}
+                    {c.status === 'SCHEDULED' && (
                       <Button
                         variant="outline"
                         className="min-h-[44px]"
-                        onClick={() => actionMutation.mutate({ id: c.id, action: 'start' })}
+                        onClick={() => actionMutation.mutate({ id: c.id, action: 'draft' })}
                       >
-                        <Play className="size-3.5" />
-                        Запустить
+                        Отменить расписание
                       </Button>
                     )}
+                    <Button
+                      variant="outline"
+                      className="min-h-[44px]"
+                      onClick={() => duplicateMutation.mutate(c.id)}
+                      disabled={duplicateMutation.isPending}
+                    >
+                      <Copy className="size-3.5" />
+                      Дублировать
+                    </Button>
                     {c.status === 'RUNNING' && (
                       <>
                         <Button

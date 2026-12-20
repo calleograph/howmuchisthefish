@@ -4,6 +4,7 @@ import {
   IsArray,
   IsBoolean,
   IsDateString,
+  IsEmail,
   IsEnum,
   IsIn,
   IsInt,
@@ -402,17 +403,27 @@ export class ScheduleCampaignDto {
 }
 
 export class TestSendDto {
-  @ApiProperty()
+  @ApiPropertyOptional({
+    description:
+      'Кампания: берёт её шаблон, SMTP, цель и ссылки (приоритетнее templateId/smtpConfigId)',
+  })
+  @IsOptional()
   @IsUUID()
-  templateId!: string;
+  campaignId?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsUUID()
+  templateId?: string;
 
   @ApiProperty()
-  @IsString()
+  @IsEmail()
   toAddress!: string;
 
-  @ApiProperty()
+  @ApiPropertyOptional()
+  @IsOptional()
   @IsUUID()
-  smtpConfigId!: string;
+  smtpConfigId?: string;
 }
 
 export class BulkTargetsDto {

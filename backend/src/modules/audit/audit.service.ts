@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
+import { csvCell } from '../../common/csv';
 
 export interface AuditFilters {
   page?: number;
@@ -8,14 +9,6 @@ export interface AuditFilters {
   userId?: string;
   from?: string;
   to?: string;
-}
-
-function csvCell(value: unknown): string {
-  if (value === null || value === undefined) return '';
-  let text = typeof value === 'string' ? value : JSON.stringify(value);
-  // Защита от формульных инъекций CSV (Excel/ LibreOffice).
-  if (/^(\s*[=+\-@]|[\t\r\n])/.test(text)) text = `'${text}`;
-  return `"${text.replace(/"/g, '""')}"`;
 }
 
 @Injectable()

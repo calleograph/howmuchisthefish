@@ -220,7 +220,10 @@ async function main() {
 
   await step('health и metrics через frontend', async () => {
     const health = await fetch(`${BASE}/health`).then((r) => r.json());
-    assert.deepEqual(health, { status: 'ok', checks: { app: 'ok', database: 'ok' } });
+    assert.deepEqual(health, {
+      status: 'ok',
+      checks: { app: 'ok', database: 'ok', queue: 'ok' },
+    });
     const metrics = await fetch(`${BASE}/metrics`).then((r) => r.text());
     assert.match(metrics, /hmf_dispatches_total\{state="SENT"\}/);
   });

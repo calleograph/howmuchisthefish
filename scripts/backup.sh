@@ -1,9 +1,12 @@
 #!/bin/bash
 # Резервное копирование БД + файлового хранилища + конфигурации (.env).
 # Использование: ./scripts/backup.sh [--label метка] [--keep N] [--password-file FILE]
-# Без --password-file пароль генерируется и печатается один раз;
-# с --password-file (режим root-helper) пароль читается из файла (chmod 600)
+# Без --password-file/BACKUP_PASSWORD_FILE пароль генерируется и печатается один раз;
+# с --password-file (режим root-helper/таймера) пароль читается из файла (chmod 600)
 # и не попадает в argv/логи.
+# BACKUP_OFFSITE_CMD — опциональная команда offsite-выгрузки: выполняется через
+# sh -c после проверки архива, путь к свежему архиву — в $BACKUP_FILE (и $1);
+# ошибка хука не удаляет локальный архив, но возвращает ненулевой код выхода.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -13,9 +16,9 @@ BACKUP_DIR="$PROJECT_ROOT/backups"
 # shellcheck source=lib/composelib.sh
 source "$SCRIPT_DIR/lib/composelib.sh"
 
-LABEL="manual-$(date +%Y%m%d%H%M%S)"
+LABEL="${BACKUP_LABEL_PREFIX:-manual}-$(date +%Y%m%d%H%M%S)"
 KEEP=10
-PASSWORD_FILE=""
+PASSWORD_FILE="${BACKUP_PASSWORD_FILE:-}"
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -25,6 +28,11 @@ while [ $# -gt 0 ]; do
     *) echo "Неизвестный параметр: $1" >&2; exit 1 ;;
   esac
 done
+
+if ! [[ "$KEEP" =~ ^[1-9][0-9]*$ ]]; then
+  echo "--keep должен быть положительным целым числом: $KEEP" >&2
+  exit 1
+fi
 
 if ! command -v openssl >/dev/null 2>&1; then
   echo "openssl не найден — резервное копирование невозможно (копия содержит секреты и должна быть зашифрована)." >&2
@@ -82,6 +90,12 @@ printf '%s\n' "$pass" | openssl enc -aes-256-cbc -salt -pbkdf2 -in "$ARCHIVE" -o
 rm -f "$ARCHIVE"
 chmod 600 "${ARCHIVE}.enc"
 
+echo "  - проверка архива..."
+if ! printf '%s\n' "$pass" | openssl enc -d -aes-256-cbc -pbkdf2 -in "${ARCHIVE}.enc" -pass stdin | tar -tzf - >/dev/null 2>&1; then
+  echo "Ошибка: созданный архив не расшифровывается или повреждён: ${ARCHIVE}.enc" >&2
+  exit 1
+fi
+
 echo
 echo "Резервная копия создана: ${ARCHIVE}.enc"
 if [ "$PRINT_PASSWORD" -eq 1 ]; then
@@ -92,3 +106,20 @@ unset pass
 # Ротация: оставляем только последние KEEP зашифрованных копий.
 ls -t "$BACKUP_DIR"/*.tar.gz.enc 2>/dev/null | tail -n +$((KEEP + 1)) | xargs -r rm -f
 echo "Хранится резервных копий: $(ls "$BACKUP_DIR"/*.tar.gz.enc 2>/dev/null | wc -l) (лимит: $KEEP)"
+
+OFFSITE_FAILED=0
+if [ -n "${BACKUP_OFFSITE_CMD:-}" ]; then
+  echo "  - offsite-выгрузка..."
+  offsite_rc=0
+  BACKUP_FILE="${ARCHIVE}.enc" sh -c "$BACKUP_OFFSITE_CMD" _ "${ARCHIVE}.enc" || offsite_rc=$?
+  if [ "$offsite_rc" -eq 0 ]; then
+    echo "Offsite-выгрузка завершена."
+  else
+    echo "ВНИМАНИЕ: BACKUP_OFFSITE_CMD завершилась с кодом $offsite_rc — локальный архив сохранён, но offsite-копия не обновлена." >&2
+    OFFSITE_FAILED=1
+  fi
+fi
+
+if [ "$OFFSITE_FAILED" -ne 0 ]; then
+  exit 1
+fi

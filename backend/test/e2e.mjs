@@ -250,6 +250,8 @@ async function main() {
       RATE_LIMIT_MAX: '100000',
       SMTP_ALLOW_INSECURE: 'true',
       SCHEDULER_INTERVAL_MS: '400',
+      // Allowlist внутренних хостов для локального webhook-приёмника (V12-09).
+      INTEGRATIONS_ALLOWED_HOSTS: '127.0.0.1',
       COOKIE_SECURE: 'false',
     },
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -314,7 +316,7 @@ async function main() {
         assert.equal(health.status, 200);
         assert.deepEqual(health.body, {
           status: 'ok',
-          checks: { app: 'ok', database: 'ok' },
+          checks: { app: 'ok', database: 'ok', queue: 'ok' },
         });
         const metrics = await api('GET', '/metrics');
         assert.equal(metrics.status, 200);
@@ -994,6 +996,209 @@ async function main() {
             (await prisma.campaign.findUnique({ where: { id } })).status ===
             'RUNNING',
           { timeout: 12000, interval: 200, label: 'scheduled → RUNNING' },
+        );
+      },
+    );
+
+    await step(
+      'V12-03: редактирование DRAFT, отмена/перенос расписания, тестовая отправка, дублирование',
+      async () => {
+        const created = await api('POST', '/api/campaigns', {
+          token: operatorToken,
+          body: {
+            name: 'Черновик v12-03',
+            templateId,
+            pageId,
+            smtpConfigId: smtpId,
+            groupIds: [groupId],
+            sendRateLimit: 600,
+          },
+        });
+        assert.equal(created.status, 201, JSON.stringify(created.body));
+        const id = created.body.id;
+        assert.ok(created.body.targets.length >= 1);
+        const sourceTargetTokens = created.body.targets.map(
+          (t) => t.trackingToken,
+        );
+
+        // PATCH всех полей DRAFT и проверка, что изменения сохранились.
+        const updated = await api('PATCH', `/api/campaigns/${id}`, {
+          token: operatorToken,
+          body: {
+            name: 'Черновик v12-03 (изменён)',
+            trainingCourseId: courseId,
+            trainingCourseUrl: 'https://lms.example.org/course/v12-03',
+            postCampaignNotify: false,
+            postCampaignAudience: 'CLICKED',
+            sendRateLimit: 120,
+            sendWindow: {
+              days: [1, 2, 3, 4, 5],
+              timeFrom: '09:00',
+              timeTo: '18:00',
+              timezone: 'UTC',
+            },
+          },
+        });
+        assert.equal(updated.status, 200, JSON.stringify(updated.body));
+        const reloaded = await api('GET', `/api/campaigns/${id}`, {
+          token: viewerToken,
+        });
+        assert.equal(reloaded.status, 200);
+        assert.equal(reloaded.body.name, 'Черновик v12-03 (изменён)');
+        assert.equal(reloaded.body.trainingCourseId, courseId);
+        assert.equal(
+          reloaded.body.trainingCourseUrl,
+          'https://lms.example.org/course/v12-03',
+        );
+        assert.equal(reloaded.body.postCampaignNotify, false);
+        assert.equal(reloaded.body.postCampaignAudience, 'CLICKED');
+        assert.equal(reloaded.body.sendRateLimit, 120);
+        assert.equal(reloaded.body.sendWindow.timezone, 'UTC');
+        assert.equal(reloaded.body.sendWindow.timeFrom, '09:00');
+
+        // SCHEDULED → DRAFT (отмена расписания) + аудит; планировщик не запускает.
+        const scheduled = await api('POST', `/api/campaigns/${id}/schedule`, {
+          token: operatorToken,
+          body: { scheduledAt: new Date(Date.now() + 3600_000).toISOString() },
+        });
+        assert.equal(scheduled.status, 201, JSON.stringify(scheduled.body));
+        assert.equal(scheduled.body.status, 'SCHEDULED');
+        const drafted = await api('POST', `/api/campaigns/${id}/draft`, {
+          token: operatorToken,
+        });
+        assert.equal(drafted.status, 201, JSON.stringify(drafted.body));
+        assert.equal(drafted.body.status, 'DRAFT');
+        assert.equal(drafted.body.scheduledAt, null);
+        assert.ok(
+          await prisma.auditLog.findFirst({
+            where: { action: 'campaign.drafted', entityId: id },
+          }),
+          'аудит campaign.drafted',
+        );
+        await prisma.campaign.update({
+          where: { id },
+          data: { scheduledAt: new Date(Date.now() - 1000) },
+        });
+        await sleep(1200);
+        assert.equal(
+          (await prisma.campaign.findUniqueOrThrow({ where: { id } })).status,
+          'DRAFT',
+          'отменённая кампания не запускается планировщиком',
+        );
+
+        // Перенос даты: снова планируем (новая дата сохраняется), затем отменяем.
+        const newDate = new Date(Date.now() + 7200_000).toISOString();
+        const rescheduled = await api('POST', `/api/campaigns/${id}/schedule`, {
+          token: operatorToken,
+          body: { scheduledAt: newDate },
+        });
+        assert.equal(rescheduled.status, 201, JSON.stringify(rescheduled.body));
+        assert.equal(rescheduled.body.status, 'SCHEDULED');
+        assert.equal(
+          new Date(rescheduled.body.scheduledAt).toISOString(),
+          newDate,
+        );
+        const draftedAgain = await api('POST', `/api/campaigns/${id}/draft`, {
+          token: operatorToken,
+        });
+        assert.equal(
+          draftedAgain.status,
+          201,
+          JSON.stringify(draftedAgain.body),
+        );
+        assert.equal(draftedAgain.body.status, 'DRAFT');
+
+        // Тестовая отправка: валидация email, подстановка ссылок/вложений, аудит.
+        const badEmail = await api('POST', '/api/campaigns/test/send', {
+          token: operatorToken,
+          body: { campaignId: id, toAddress: 'not-an-email' },
+        });
+        assert.equal(badEmail.status, 400);
+        const before = smtpMessages.length;
+        const testSend = await api('POST', '/api/campaigns/test/send', {
+          token: operatorToken,
+          body: { campaignId: id, toAddress: 'tester@example.org' },
+        });
+        assert.equal(testSend.status, 201, JSON.stringify(testSend.body));
+        assert.equal(testSend.body.ok, true);
+        assert.equal(testSend.body.attachments, 1);
+        assert.match(
+          testSend.body.links.landingPageUrl,
+          /\/lp\/e2e-login\?token=t1\./,
+        );
+        assert.match(
+          testSend.body.links.reportPhishingUrl,
+          /\/t\/report\?token=t1\./,
+        );
+        await waitFor(() => smtpMessages.length > before, {
+          timeout: 5000,
+          label: 'SMTP тестового письма',
+        });
+        const rawTest = smtpMessages[smtpMessages.length - 1];
+        const testMail = rawTest
+          .replace(/=\r?\n/g, '')
+          .replace(/=([0-9A-Fa-f]{2})/g, (_, hex) =>
+            String.fromCharCode(parseInt(hex, 16)),
+          );
+        assert.match(testMail, /tester@example\.org/);
+        assert.match(testMail, /\/lp\/e2e-login\?token=t1\./);
+        assert.match(testMail, /\/t\/report\?token=t1\./);
+        assert.match(testMail, /invoice\.txt/);
+        // содержимое вложения INVOICE-CONTENT-42 в base64
+        assert.match(testMail, /SU5WT0lDRS1DT05URU5ULTQy/);
+        assert.ok(
+          await prisma.auditLog.findFirst({
+            where: { action: 'campaign.test_mail_sent', entityId: id },
+          }),
+          'доменный аудит тестовой отправки',
+        );
+
+        // Дублирование: DRAFT, копия полей/целей, новые токены, без событий/доставок/дат.
+        const dup = await api('POST', `/api/campaigns/${id}/duplicate`, {
+          token: operatorToken,
+        });
+        assert.equal(dup.status, 201, JSON.stringify(dup.body));
+        assert.notEqual(dup.body.id, id);
+        assert.equal(dup.body.status, 'DRAFT');
+        assert.match(dup.body.name, /копия/);
+        assert.equal(dup.body.templateId, templateId);
+        assert.equal(dup.body.pageId, pageId);
+        assert.equal(dup.body.smtpConfigId, smtpId);
+        assert.equal(dup.body.trainingCourseId, courseId);
+        assert.equal(
+          dup.body.trainingCourseUrl,
+          'https://lms.example.org/course/v12-03',
+        );
+        assert.equal(dup.body.postCampaignNotify, false);
+        assert.equal(dup.body.postCampaignAudience, 'CLICKED');
+        assert.equal(dup.body.sendRateLimit, 120);
+        assert.equal(dup.body.scheduledAt, null);
+        assert.equal(dup.body.targets.length, created.body.targets.length);
+        const dupTokens = dup.body.targets.map((t) => t.trackingToken);
+        assert.ok(dupTokens.every((t) => !sourceTargetTokens.includes(t)));
+        const dupTargetIds = dup.body.targets.map((t) => t.id);
+        assert.equal(
+          await prisma.campaignEvent.count({
+            where: {
+              OR: [
+                { campaignId: dup.body.id },
+                { targetId: { in: dupTargetIds } },
+              ],
+            },
+          }),
+          0,
+        );
+        assert.equal(
+          await prisma.emailDispatch.count({
+            where: { campaignId: dup.body.id },
+          }),
+          0,
+        );
+        assert.ok(
+          await prisma.auditLog.findFirst({
+            where: { action: 'campaign.duplicated', entityId: dup.body.id },
+          }),
+          'аудит campaign.duplicated',
         );
       },
     );
@@ -2068,6 +2273,350 @@ async function main() {
         );
         await new Promise((r) => setTimeout(r, 400));
         assert.equal(smtpMessages.length, before + 1);
+      },
+    );
+
+    await step(
+      'V12-04: ручной CRUD сотрудников, группы, customFields, реактивация, история и источник',
+      async () => {
+        const fields = await api('GET', '/api/custom-fields', {
+          token: operatorToken,
+        });
+        assert.equal(fields.status, 200);
+        assert.ok(
+          fields.body.some((f) => f.key === 'officeCity'),
+          'доп. поле officeCity должно существовать (создано выше)',
+        );
+        const g1 = await api('POST', '/api/groups', {
+          token: operatorToken,
+          body: { name: 'V12-04 ручная группа' },
+        });
+        assert.equal(g1.status, 201);
+        const g2 = await api('POST', '/api/groups', {
+          token: operatorToken,
+          body: { name: 'V12-04 группа 2' },
+        });
+        assert.equal(g2.status, 201);
+
+        const badCf = await api('POST', '/api/employees', {
+          token: operatorToken,
+          body: {
+            email: 'v12-04@example.org',
+            firstName: 'Руч',
+            lastName: 'Создал',
+            customFields: { unknownKey: 'x' },
+          },
+        });
+        assert.equal(badCf.status, 400);
+
+        const created = await api('POST', '/api/employees', {
+          token: operatorToken,
+          body: {
+            email: 'v12-04@example.org',
+            firstName: 'Руч',
+            lastName: 'Создал',
+            department: 'ИТ',
+            position: 'Инженер',
+            groupIds: [g1.body.id],
+            customFields: { officeCity: 'Казань' },
+          },
+        });
+        assert.equal(created.status, 201, JSON.stringify(created.body));
+        const empId = created.body.id;
+
+        const dupEmail = await api('POST', '/api/employees', {
+          token: operatorToken,
+          body: {
+            email: 'v12-04@example.org',
+            firstName: 'Дубль',
+            lastName: 'Почты',
+          },
+        });
+        assert.equal(dupEmail.status, 409);
+
+        const loaded = await api('GET', `/api/employees/${empId}`, {
+          token: operatorToken,
+        });
+        assert.equal(loaded.status, 200);
+        assert.deepEqual(
+          loaded.body.groups.map((g) => g.group.id),
+          [g1.body.id],
+        );
+        assert.equal(loaded.body.customFields.officeCity, 'Казань');
+
+        const patched = await api('PATCH', `/api/employees/${empId}`, {
+          token: operatorToken,
+          body: {
+            firstName: 'Руч2',
+            department: 'ИБ',
+            position: 'Аналитик',
+            groupIds: [g2.body.id],
+            customFields: { officeCity: 'Москва' },
+          },
+        });
+        assert.equal(patched.status, 200, JSON.stringify(patched.body));
+        assert.equal(patched.body.firstName, 'Руч2');
+        const afterPatch = await api('GET', `/api/employees/${empId}`, {
+          token: operatorToken,
+        });
+        assert.deepEqual(
+          afterPatch.body.groups.map((g) => g.group.id),
+          [g2.body.id],
+        );
+        assert.equal(afterPatch.body.customFields.officeCity, 'Москва');
+
+        const emailConflict = await api('PATCH', `/api/employees/${empId}`, {
+          token: operatorToken,
+          body: { email: 'anna@example.org' },
+        });
+        assert.equal(emailConflict.status, 409);
+
+        const deactivated = await api(
+          'POST',
+          `/api/employees/${empId}/deactivate`,
+          { token: operatorToken },
+        );
+        assert.equal(deactivated.status, 201, JSON.stringify(deactivated.body));
+        assert.equal(deactivated.body.isActive, false);
+        const reactivated = await api('PATCH', `/api/employees/${empId}`, {
+          token: operatorToken,
+          body: { isActive: true },
+        });
+        assert.equal(reactivated.status, 200, JSON.stringify(reactivated.body));
+        assert.equal(reactivated.body.isActive, true);
+
+        const history = await api('GET', `/api/employees/${empId}/history`, {
+          token: operatorToken,
+        });
+        assert.equal(history.status, 200);
+        const types = history.body.map((h) => h.changeType);
+        for (const t of ['created', 'updated', 'deactivated', 'reactivated']) {
+          assert.ok(types.includes(t), `в истории нет ${t}`);
+        }
+
+        const detail = await api(
+          'GET',
+          `/api/reports/employees/${empId}/detail`,
+          { token: operatorToken },
+        );
+        assert.equal(detail.status, 200);
+        assert.equal(detail.body.isActive, true);
+        assert.equal(detail.body.source, 'manual');
+        assert.equal(detail.body.customFields.officeCity, 'Москва');
+
+        // CSV-экспорт сотрудников: формульная инъекция + доменный аудит.
+        const formula = await api('POST', '/api/employees', {
+          token: operatorToken,
+          body: {
+            email: 'formula@example.org',
+            firstName: '=HYPERLINK("http://x")',
+            lastName: 'Инъекция',
+          },
+        });
+        assert.equal(formula.status, 201, JSON.stringify(formula.body));
+        const csvRes = await api('GET', '/api/employees/export.csv', {
+          token: operatorToken,
+        });
+        assert.equal(csvRes.status, 200);
+        assert.ok(
+          csvRes.text.includes(`"'=HYPERLINK(""http://x"")"`),
+          'CSV должен префиксовать формулу апострофом и экранировать кавычки',
+        );
+        assert.ok(
+          await prisma.auditLog.findFirst({
+            where: { action: 'export.employees' },
+          }),
+          'доменный аудит экспорта сотрудников',
+        );
+
+        const forbidden = await api('POST', '/api/employees', {
+          token: viewerToken,
+          body: {
+            email: 'viewer-created@example.org',
+            firstName: 'Нельзя',
+            lastName: 'Создать',
+          },
+        });
+        assert.equal(forbidden.status, 403);
+      },
+    );
+
+    await step(
+      'V12-06: дубль страницы с ассетами, replace-archive с откатом, архив/восстановление и удаление неиспользуемой',
+      async () => {
+        const AdmZip = require('adm-zip');
+        const zip1 = new AdmZip();
+        zip1.addFile(
+          'index.html',
+          Buffer.from(
+            '<html><head><link rel="stylesheet" href="css/app.css"></head><body>v1</body></html>',
+          ),
+        );
+        zip1.addFile('css/app.css', Buffer.from('body{color:blue}'));
+        const form = new FormData();
+        form.append(
+          'file',
+          new Blob([zip1.toBuffer()], { type: 'application/zip' }),
+          'site.zip',
+        );
+        form.append('name', 'V12-06 страница');
+        form.append('slug', 'e2e-v12-06');
+        form.append('formEnabled', 'true');
+        form.append('capturesCredentials', 'false');
+        const imp = await fetch(`${BASE}/api/pages/import-archive`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${operatorToken}` },
+          body: form,
+        });
+        const page = await imp.json();
+        assert.equal(imp.status, 201, JSON.stringify(page));
+        const pid = page.id;
+        const patched = await api('PATCH', `/api/pages/${pid}`, {
+          token: operatorToken,
+          body: { formEnabled: false, capturesCredentials: true },
+        });
+        assert.equal(patched.status, 200, JSON.stringify(patched.body));
+
+        const cssBefore = await fetch(`${BASE}/lp/e2e-v12-06/css/app.css`);
+        assert.equal(cssBefore.status, 200);
+
+        const dup = await api('POST', `/api/pages/${pid}/duplicate`, {
+          token: operatorToken,
+        });
+        assert.equal(dup.status, 201, JSON.stringify(dup.body));
+        assert.notEqual(dup.body.id, pid);
+        assert.notEqual(dup.body.slug, 'e2e-v12-06');
+        assert.equal(dup.body.formEnabled, false);
+        assert.equal(dup.body.capturesCredentials, true);
+        assert.match(dup.body.htmlSource, /css\/app\.css/);
+        const dupCss = await fetch(`${BASE}/lp/${dup.body.slug}/css/app.css`);
+        assert.equal(dupCss.status, 200);
+        assert.equal(await dupCss.text(), 'body{color:blue}');
+
+        // replace-archive: новые файлы, старые orphan-ассеты удалены, флаги/slug сохранены.
+        const zip2 = new AdmZip();
+        zip2.addFile(
+          'index.html',
+          Buffer.from(
+            '<html><head><script src="js/new.js"></script></head><body><form action="https://evil.example" method="post">v2</form></body></html>',
+          ),
+        );
+        zip2.addFile('js/new.js', Buffer.from('console.log("new")'));
+        const form2 = new FormData();
+        form2.append(
+          'file',
+          new Blob([zip2.toBuffer()], { type: 'application/zip' }),
+          'new.zip',
+        );
+        const rep = await fetch(`${BASE}/api/pages/${pid}/replace-archive`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${operatorToken}` },
+          body: form2,
+        });
+        const repBody = await rep.json();
+        assert.equal(rep.status, 201, JSON.stringify(repBody));
+        assert.equal(repBody.slug, 'e2e-v12-06');
+        assert.equal(repBody.formEnabled, false);
+        assert.equal(repBody.capturesCredentials, true);
+        assert.match(repBody.htmlSource, /js\/new\.js/);
+        const dbPage = await prisma.landingPage.findUniqueOrThrow({
+          where: { id: pid },
+        });
+        assert.match(dbPage.htmlSource, /<base href="\/lp\/e2e-v12-06\/">/);
+        assert.match(dbPage.htmlSource, /js\/new\.js/);
+        const newJs = await fetch(`${BASE}/lp/e2e-v12-06/js/new.js`);
+        assert.equal(newJs.status, 200);
+        assert.equal(await newJs.text(), 'console.log("new")');
+        const oldCss = await fetch(`${BASE}/lp/e2e-v12-06/css/app.css`);
+        assert.equal(oldCss.status, 404);
+
+        // Ошибка replace-archive (zip-slip) оставляет прежние HTML и ассеты.
+        const bad = new AdmZip();
+        bad.addFile('index.html', Buffer.from('<html>bad</html>'));
+        bad.addFile('evil.txt', Buffer.from('x'));
+        bad.getEntries().find((e) => e.entryName === 'evil.txt').entryName =
+          '../evil.txt';
+        const form3 = new FormData();
+        form3.append(
+          'file',
+          new Blob([bad.toBuffer()], { type: 'application/zip' }),
+          'bad.zip',
+        );
+        const badRes = await fetch(`${BASE}/api/pages/${pid}/replace-archive`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${operatorToken}` },
+          body: form3,
+        });
+        assert.equal(badRes.status, 400);
+        const dbAfterBad = await prisma.landingPage.findUniqueOrThrow({
+          where: { id: pid },
+        });
+        assert.match(dbAfterBad.htmlSource, /js\/new\.js/);
+        const stillNewJs = await fetch(`${BASE}/lp/e2e-v12-06/js/new.js`);
+        assert.equal(stillNewJs.status, 200);
+
+        const exp = await fetch(`${BASE}/api/pages/${pid}/export-archive`, {
+          headers: { Authorization: `Bearer ${operatorToken}` },
+        });
+        assert.equal(exp.status, 200);
+        const back = new AdmZip(Buffer.from(await exp.arrayBuffer()));
+        const names = back
+          .getEntries()
+          .map((e) => e.entryName)
+          .sort();
+        assert.ok(names.includes('index.html'));
+        assert.ok(names.includes('js/new.js'));
+        assert.ok(!names.includes('css/app.css'));
+        assert.ok(
+          await prisma.auditLog.findFirst({
+            where: { action: 'page.archive_replaced', entityId: pid },
+          }),
+        );
+
+        // Архив/восстановление.
+        const archived = await api('POST', `/api/pages/${pid}/archive`, {
+          token: operatorToken,
+        });
+        assert.equal(archived.status, 201, JSON.stringify(archived.body));
+        assert.equal(archived.body.isArchived, true);
+        const listDefault = await api('GET', '/api/pages', {
+          token: operatorToken,
+        });
+        assert.ok(!listDefault.body.some((p) => p.id === pid));
+        const listAll = await api('GET', '/api/pages?includeArchived=true', {
+          token: operatorToken,
+        });
+        assert.ok(listAll.body.some((p) => p.id === pid));
+        const restored = await api('PATCH', `/api/pages/${pid}`, {
+          token: operatorToken,
+          body: { isArchived: false },
+        });
+        assert.equal(restored.status, 200, JSON.stringify(restored.body));
+        assert.equal(restored.body.isArchived, false);
+
+        // Удаление неиспользуемой страницы; используемая в кампании → 409.
+        const unused = await api('POST', '/api/pages', {
+          token: operatorToken,
+          body: {
+            name: 'Удаляемая страница',
+            slug: 'e2e-v12-06-unused',
+            htmlSource: '<html><body>bye</body></html>',
+            formEnabled: false,
+          },
+        });
+        assert.equal(unused.status, 201, JSON.stringify(unused.body));
+        const deleted = await api('DELETE', `/api/pages/${unused.body.id}`, {
+          token: operatorToken,
+        });
+        assert.equal(deleted.status, 200, JSON.stringify(deleted.body));
+        const gone = await api('GET', `/api/pages/${unused.body.id}`, {
+          token: operatorToken,
+        });
+        assert.equal(gone.status, 404);
+        const deleteUsed = await api('DELETE', `/api/pages/${pageId}`, {
+          token: operatorToken,
+        });
+        assert.equal(deleteUsed.status, 409);
       },
     );
 
