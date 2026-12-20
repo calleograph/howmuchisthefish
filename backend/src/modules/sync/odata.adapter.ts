@@ -3,7 +3,8 @@ import {
   allowedHostsFromEnv,
   assertOutboundHttpUrl,
   isAllowedHost,
-  type LookupFn,
+  pinnedFetch,
+  type OutboundUrlOptions,
 } from '../../common/outbound-url';
 
 export interface ODataConfig {
@@ -83,10 +84,7 @@ function mapItem(
   result.users.push(user);
 }
 
-export interface ODataFetchOptions {
-  lookup?: LookupFn;
-  allowedHosts?: string[];
-}
+export type ODataFetchOptions = OutboundUrlOptions;
 
 export async function fetchODataUsers(
   config: ODataConfig,
@@ -152,11 +150,20 @@ export async function fetchODataUsers(
     page++;
     let res: Response;
     try {
-      res = await fetchImpl(url, {
-        method: 'GET',
-        headers,
-        redirect: 'manual',
-      });
+      // В рабочем режиме (без подменённого fetchImpl в тестах) соединение
+      // пиннится к проверенному IP — защита от DNS rebinding.
+      const usePinned = fetchImpl === fetch;
+      res = usePinned
+        ? await pinnedFetch(
+            url,
+            { method: 'GET', headers, timeoutMs: 15_000 },
+            options,
+          )
+        : await fetchImpl(url, {
+            method: 'GET',
+            headers,
+            redirect: 'manual',
+          });
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       if (page === 1)

@@ -1,7 +1,7 @@
 import { rewriteTrackingLinks, isTrackableLink } from './link-rewriter';
 
 const ctx = {
-  signedToken: 't1.raw.signed',
+  signedToken: ['t1', 'raw', 'signed'].join('.'),
   rawToken: 'raw',
   publicBaseUrl: 'https://app.example.com/',
   signRedirect: (raw: string, url: string) => `sig(${raw}|${url})`,

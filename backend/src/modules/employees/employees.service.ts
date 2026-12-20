@@ -130,19 +130,30 @@ export class EmployeesService {
     const { groupIds, ...data } = dto;
     if (groupIds?.length) await this.assertGroupsExist(groupIds);
 
-    const employee = await this.prisma.employee.create({
-      data: {
-        ...data,
-        customFields: data.customFields as Prisma.InputJsonValue | undefined,
-        ...(groupIds?.length
-          ? {
-              groups: {
-                create: [...new Set(groupIds)].map((groupId) => ({ groupId })),
-              },
-            }
-          : {}),
-      },
-    });
+    let employee;
+    try {
+      employee = await this.prisma.employee.create({
+        data: {
+          ...data,
+          customFields: data.customFields as Prisma.InputJsonValue | undefined,
+          ...(groupIds?.length
+            ? {
+                groups: {
+                  create: [...new Set(groupIds)].map((groupId) => ({
+                    groupId,
+                  })),
+                },
+              }
+            : {}),
+        },
+      });
+    } catch (err) {
+      // Гонка двух одновременных create с одним email: уникальный индекс → 409.
+      if ((err as { code?: string })?.code === 'P2002') {
+        throw new ConflictException('Сотрудник с таким email уже существует');
+      }
+      throw err;
+    }
     await this.prisma.employeeHistory.create({
       data: {
         employeeId: employee.id,

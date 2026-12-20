@@ -99,20 +99,20 @@ export class TestSendController {
     };
 
     let landingUrl = `${publicBaseUrl}/lp/test`;
-    let reportUrl = `${publicBaseUrl}/t/report`;
+    // Ссылка на жалобу в тестовом письме без трекинг-токена: клик не должен
+    // записывать событие реальному сотруднику.
+    const reportUrl = `${publicBaseUrl}/t/report`;
     if (campaign?.page) {
-      const signedToken = firstTarget?.trackingToken
-        ? this.signer.signToken(firstTarget.trackingToken)
-        : null;
+      // Отдельный тестовый подписанный токен (test:<campaignId>:<pageId>):
+      // открывает страницу только на просмотр, без записи событий на реальную
+      // цель кампании и без nonce/скрипта трекинга (ADR-0023).
+      const testToken = this.signer.signToken(
+        `test:${campaign.id}:${campaign.pageId}`,
+      );
       const landingBase = campaign.page.domain
         ? `https://${campaign.page.domain.hostname}`
         : publicBaseUrl;
-      landingUrl =
-        `${landingBase}/lp/${campaign.page.slug}` +
-        (signedToken ? `?token=${encodeURIComponent(signedToken)}` : '');
-      reportUrl =
-        `${publicBaseUrl}/t/report` +
-        (signedToken ? `?token=${encodeURIComponent(signedToken)}` : '');
+      landingUrl = `${landingBase}/lp/${campaign.page.slug}?token=${encodeURIComponent(testToken)}`;
     }
 
     const { html } = await this.mjml.renderWithData(template.mjmlSource, data);

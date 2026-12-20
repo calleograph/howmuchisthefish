@@ -219,13 +219,24 @@ export class PagesArchiveService {
 
     const dir = this.pageAssetsDir(page.id);
     const dirResolved = resolve(dir);
-    for (const file of files) {
-      const target = resolve(dirResolved, file.path);
-      if (!target.startsWith(dirResolved + sep)) {
-        throw new BadRequestException(`Недопустимый путь файла: ${file.path}`);
+    try {
+      for (const file of files) {
+        const target = resolve(dirResolved, file.path);
+        if (!target.startsWith(dirResolved + sep)) {
+          throw new BadRequestException(
+            `Недопустимый путь файла: ${file.path}`,
+          );
+        }
+        await mkdir(dirname(target), { recursive: true });
+        await writeFile(target, file.data);
       }
-      await mkdir(dirname(target), { recursive: true });
-      await writeFile(target, file.data);
+    } catch (err) {
+      // Не оставляем страницу с неполными ассетами при ошибке ФС.
+      await rm(dir, { recursive: true, force: true }).catch(() => undefined);
+      await this.prisma.landingPage
+        .delete({ where: { id: page.id } })
+        .catch(() => undefined);
+      throw err;
     }
 
     this.screenshots

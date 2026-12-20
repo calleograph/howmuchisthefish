@@ -5,6 +5,7 @@ import {
   isForbiddenHostname,
   isPrivateAddress,
   OutboundUrlError,
+  resolveOutboundTarget,
 } from './outbound-url';
 
 const ip = (...parts: number[]) => parts.join('.');
@@ -99,6 +100,19 @@ describe('outbound-url (V12-09, SSRF-политика)', () => {
         allowedHosts: ['odata.corp.local'],
       }),
     ).resolves.toBeInstanceOf(URL);
+  });
+
+  it('resolveOutboundTarget возвращает проверенный IP для пиннинга соединения', async () => {
+    const target = await resolveOutboundTarget('https://public.example/hook', {
+      lookup: publicLookup,
+      allowedHosts: [],
+    });
+    expect(target.address).toBe('203.0.113.10');
+    expect(target.family).toBe(4);
+    const allow = await resolveOutboundTarget('http://127.0.0.1/hook', {
+      allowedHosts: ['127.0.0.1'],
+    });
+    expect(allow.address).toBeNull();
   });
 
   it('allowlist из env — точное совпадение hostname, без суффиксов', () => {

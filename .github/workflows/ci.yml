@@ -156,19 +156,19 @@ jobs:
           docker rm -f backend-selfcheck
 
   dependency-audit:
-    name: Аудит зависимостей (critical)
+    name: Аудит зависимостей (high/critical)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - name: Backend npm audit (production, critical)
+      - name: Backend npm audit (production, high/critical)
         working-directory: backend
-        run: npm audit --omit=dev --audit-level=critical
-      - name: Frontend npm audit (production, critical)
+        run: npm audit --omit=dev --audit-level=high
+      - name: Frontend npm audit (production, high/critical)
         working-directory: frontend
-        run: npm audit --omit=dev --audit-level=critical
+        run: npm audit --omit=dev --audit-level=high
 
   private-data-scan:
     name: Сканер приватных данных (белый список)

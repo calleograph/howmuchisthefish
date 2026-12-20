@@ -14,6 +14,7 @@ import { CreateWebhookDto, UpdateWebhookDto } from './dto/integrations.dto';
 import {
   assertOutboundHttpUrl,
   OutboundUrlError,
+  pinnedFetch,
 } from '../../common/outbound-url';
 
 export const WEBHOOK_EVENTS = [
@@ -233,7 +234,6 @@ export class WebhooksService implements OnModuleInit {
     }
     try {
       const response = await this.fetchWebhook(delivery.endpoint.url, {
-        method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           'User-Agent': 'HowMuchIsTheFish-Webhook/1.0',
@@ -243,7 +243,6 @@ export class WebhooksService implements OnModuleInit {
           'X-HMF-Signature': signWebhookPayload(secret, timestamp, body),
         },
         body,
-        signal: AbortSignal.timeout(10_000),
       });
       if (response.ok) {
         await this.prisma.webhookDelivery.update({
@@ -306,17 +305,17 @@ export class WebhooksService implements OnModuleInit {
    */
   private async fetchWebhook(
     initialUrl: string,
-    init: RequestInit,
+    init: { headers: Record<string, string>; body: string },
   ): Promise<Response> {
     let url = initialUrl;
-    let method = init.method ?? 'POST';
-    let body = init.body;
+    let method = 'POST';
+    let body: string | undefined = init.body;
     for (let hop = 0; hop <= 3; hop++) {
-      const response = await fetch(url, {
-        ...init,
+      const response = await pinnedFetch(url, {
         method,
+        headers: init.headers,
         body,
-        redirect: 'manual',
+        timeoutMs: 10_000,
       });
       if (response.status < 300 || response.status >= 400) return response;
       const location = response.headers?.get?.('location');
@@ -329,6 +328,8 @@ export class WebhooksService implements OnModuleInit {
       } catch {
         throw new OutboundUrlError('Некорректный Location редиректа');
       }
+      // Следующий хоп валидируется и пиннится в pinnedFetch; явная проверка
+      // здесь — до изменения метода/URL и для понятной ошибки.
       await assertOutboundHttpUrl(nextUrl.toString());
       if (
         response.status === 303 ||

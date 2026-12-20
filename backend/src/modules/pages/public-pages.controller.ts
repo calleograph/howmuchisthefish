@@ -41,7 +41,7 @@ export class PublicPagesController {
   ) {}
 
   @Get(':slug/assets/:filename')
-  @Header('Cache-Control', 'public, max-age=31536000, immutable')
+  @Header('Cache-Control', 'public, max-age=300, must-revalidate')
   async asset(
     @Param('slug') slug: string,
     @Param('filename') filename: string,
@@ -55,6 +55,10 @@ export class PublicPagesController {
     if (!existsSync(filePath)) throw new NotFoundException('Ресурс не найден');
     res.set('Content-Type', contentTypeByExtension(safeFilename));
     res.set('X-Content-Type-Options', 'nosniff');
+    // Ассеты могут содержать SVG/HTML: при прямом открытии файла на основном
+    // домене CSP sandbox запрещает исполнение скриптов (защита от stored XSS).
+    res.set('Content-Security-Policy', "sandbox; default-src 'none'");
+    res.set('Referrer-Policy', 'no-referrer');
     createReadStream(filePath).pipe(res);
   }
 
@@ -77,8 +81,12 @@ export class PublicPagesController {
 
     // Доступ только по валидному подписанному токену цели, привязанной к этой
     // странице кампании (ADR-0019): без/с чужим токеном не отдаём HTML.
+    // allowTest: подписанные тестовые ссылки из тестовой отправки письма
+    // (V12-03) открывают страницу только на просмотр, без nonce и трекинга.
     const resolved = token
-      ? await this.events.resolveTarget(token).catch(() => null)
+      ? await this.events
+          .resolveTarget(token, { allowTest: true })
+          .catch(() => null)
       : null;
     if (!token || !resolved || resolved.target.campaign?.pageId !== page.id) {
       res.status(404).type('text/plain').send('Страница не найдена');
@@ -110,7 +118,7 @@ export class PublicPagesController {
   // Вложенные файлы ZIP-архивов учебных страниц (/lp/{slug}/css/style.css и т.п.).
   @Get(':slug/*path')
   @Header('X-Content-Type-Options', 'nosniff')
-  @Header('Cache-Control', 'public, max-age=3600')
+  @Header('Cache-Control', 'public, max-age=300, must-revalidate')
   async pageFile(
     @Param('slug') slug: string,
     @Param('path') path: string | string[],
@@ -133,6 +141,9 @@ export class PublicPagesController {
       throw new NotFoundException('Файл не найден');
     }
     res.set('Content-Type', contentTypeByExtension(target));
+    res.set('X-Content-Type-Options', 'nosniff');
+    res.set('Content-Security-Policy', "sandbox; default-src 'none'");
+    res.set('Referrer-Policy', 'no-referrer');
     createReadStream(target).pipe(res);
   }
 

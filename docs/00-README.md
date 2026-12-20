@@ -1,6 +1,6 @@
 # Документация HowMuchIsTheFish v1.2
 
-Оглавление и статус документов (обновлено 20.12.2026, ветка `feat/v1.2`). Версия продукта в `VERSION`/`package.json` поднимается до 1.2.0 на этапе V12-13; фактические изменения и проверки — `V1.2_LOG.md`.
+Оглавление и статус документов (обновлено 20.12.2026, ветка `feat/v1.2`). Версия продукта в `VERSION`/`package.json` — 1.2.0; фактические изменения и проверки — `V1.2_LOG.md` и `V1.2_FINAL_REPORT.md`.
 
 ## Основные документы
 
@@ -19,7 +19,9 @@
 | [open-questions.md](open-questions.md) | Открытые вопросы владельцу Q-01…Q-10 (Q-02 закрыт; новый Q-10 — клонирование/бренды) | ✅ актуален |
 | [risk-register.md](risk-register.md) | Риски и митигации (R-01…R-30) | ✅ актуален (остаточные риски v1.2 — `V1.2_LOG.md`) |
 | [finalization-plan.md](finalization-plan.md) / [FINALIZATION_LOG.md](FINALIZATION_LOG.md) | План и журнал финализации v1.0 (исторический; живой restore в §3.5) | ⚠️ исторический |
-| [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md) / [FINAL_REPORT.md](FINAL_REPORT.md) | Чек-лист выпуска и отчёт финализации v1.0 | ⚠️ исторический |
+| [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md) | Чек-лист выпуска v1.2.0 (актуальный), исторический v1.0 — в `FINALIZATION_LOG.md`/архиве | ✅ актуален (v1.2) |
+| [V1.2_FINAL_REPORT.md](V1.2_FINAL_REPORT.md) | Итоговый отчёт v1.2: результаты проверок, нагрузка, релиз, стенд | ✅ актуален |
+| [FINAL_REPORT.md](FINAL_REPORT.md) | Отчёт финализации v1.0 | ⚠️ исторический |
 | [RECON_APPLICATION_LOG.md](RECON_APPLICATION_LOG.md) | Журнал применения разведки: этапы, решения, коммиты | ⚠️ исторический |
 | [openapi.json](openapi.json) | OpenAPI-спецификация (генерируется `npm run openapi`; публичный `/warning/{token}` вне `/api`) | ✅ актуален |
 | [adr/](adr/) | ADR-0001…0024 (+ ADR-0016…0024 по v1.2) | ✅ актуальны |
@@ -30,7 +32,7 @@
 |---|---|---|
 | [V1.2_PROPOSAL.md](V1.2_PROPOSAL.md) | Предложение состава v1.2 (V12-01…V12-13) | ✅ актуален |
 | [V1.2_ANALYSIS.md](V1.2_ANALYSIS.md) | Разбор аудита StopPhish → документация/план; вводный блок о коллизиях ID | ✅ актуален (исторический анализ) |
-| [V1.2_OWNER_QUESTIONS.md](V1.2_OWNER_QUESTIONS.md) | Вопросы владельцу Q1–Q9 и решения по умолчанию | ✅ актуален |
+| [V1.2_OWNER_QUESTIONS.md](V1.2_OWNER_QUESTIONS.md) | Вопросы владельцу Q1–Q9, решения по умолчанию и итог v1.2 | ✅ актуален |
 | [V1.2_EXECUTION_PLAN.md](V1.2_EXECUTION_PLAN.md) | План выполнения по этапам | ✅ актуален |
 | [V1.2_LOG.md](V1.2_LOG.md) | Журнал выполнения v1.2 и результаты проверок | ✅ актуален |
 

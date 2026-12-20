@@ -1,3 +1,7 @@
+jest.mock('../../common/outbound-url', () => {
+  const actual = jest.requireActual('../../common/outbound-url');
+  return { ...actual, pinnedFetch: jest.fn() };
+});
 jest.mock('pg-boss', () => ({ PgBoss: class PgBoss {} }));
 jest.mock('@nestjs/config', () => ({
   ConfigService: class ConfigService {},
@@ -15,6 +19,7 @@ jest.mock('../queue/queue.service', () => ({
 
 import { createHmac } from 'crypto';
 import { WebhooksService, signWebhookPayload } from './webhooks.service';
+import { pinnedFetch } from '../../common/outbound-url';
 
 describe('Вебхуки: подпись', () => {
   it('signWebhookPayload = sha256=hex(HMAC(secret, "<ts>.<body>"))', () => {
@@ -96,19 +101,21 @@ describe('Вебхуки: SSRF-политика (V12-09)', () => {
       createdAt: new Date(),
       endpoint: { url: 'https://public.example/hook', secretEnc: 'x' },
     });
-    const fetchMock = jest.fn().mockResolvedValue(
+    const pinnedMock = pinnedFetch as unknown as jest.Mock;
+    pinnedMock.mockReset();
+    pinnedMock.mockResolvedValueOnce(
       new Response(null, {
         status: 302,
         headers: { location: 'http://127.0.0.1/private' },
       }),
     );
-    global.fetch = fetchMock as unknown as typeof fetch;
 
     await service.deliver('d1', 0);
-    expect(fetchMock).toHaveBeenCalledWith(
+    expect(pinnedMock).toHaveBeenCalledWith(
       'https://public.example/hook',
-      expect.objectContaining({ redirect: 'manual' }),
+      expect.objectContaining({ method: 'POST', timeoutMs: 10_000 }),
     );
+    expect(pinnedMock).toHaveBeenCalledTimes(1);
     expect(prisma.webhookDelivery.update).toHaveBeenCalledWith(
       expect.objectContaining({
         data: expect.objectContaining({
@@ -135,10 +142,10 @@ describe('Вебхуки: SSRF-политика (V12-09)', () => {
         secretEnc: 'x',
       },
     });
-    const fetchMock = jest.fn();
-    global.fetch = fetchMock as unknown as typeof fetch;
+    const pinnedMock = pinnedFetch as unknown as jest.Mock;
+    pinnedMock.mockReset();
     await service.deliver('d2', 0);
-    expect(fetchMock).not.toHaveBeenCalled();
+    expect(pinnedMock).not.toHaveBeenCalled();
     expect(prisma.webhookDelivery.update).toHaveBeenCalledWith(
       expect.objectContaining({
         data: expect.objectContaining({

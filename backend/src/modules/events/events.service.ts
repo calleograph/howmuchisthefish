@@ -150,10 +150,40 @@ export class EventsService {
     });
   }
 
+  // Тестовый токен из тестовой отправки письма (V12-03): test:<campaignId>:<pageId>.
+  // Не ведёт к реальной цели и не записывает события; разрешён только для
+  // просмотра публичной страницы (allowTest), без nonce/трекинга.
+  private parseTestToken(rawToken: string) {
+    if (!rawToken.startsWith('test:')) return null;
+    const parts = rawToken.split(':');
+    if (parts.length !== 3 || !parts[1] || !parts[2]) return null;
+    return { campaignId: parts[1], pageId: parts[2] };
+  }
+
   /** Проверяет подпись токена и возвращает цель (или null). */
-  async resolveTarget(signedToken: string | undefined | null) {
+  async resolveTarget(
+    signedToken: string | undefined | null,
+    opts: { allowTest?: boolean } = {},
+  ) {
     const rawToken = this.signer.verifySignedToken(signedToken);
     if (!rawToken) return null;
+    const test = this.parseTestToken(rawToken);
+    if (test) {
+      if (!opts.allowTest) return null;
+      const campaign = await this.prisma.campaign.findFirst({
+        where: { id: test.campaignId, deletedAt: null },
+        select: { id: true, pageId: true },
+      });
+      if (!campaign || campaign.pageId !== test.pageId) return null;
+      return {
+        target: {
+          id: `test:${campaign.id}`,
+          campaign: { id: campaign.id, pageId: campaign.pageId },
+        },
+        rawToken,
+        isTest: true,
+      };
+    }
     const target = await this.loadTarget(rawToken);
     if (!target) return null;
     return { target, rawToken };
@@ -166,6 +196,8 @@ export class EventsService {
   async createNonceForSignedToken(signedToken: string): Promise<string | null> {
     const rawToken = this.signer.verifySignedToken(signedToken);
     if (!rawToken) return null;
+    // Тестовые ссылки не получают nonce/скрипт трекинга — клики по ним не пишутся.
+    if (this.parseTestToken(rawToken)) return null;
     return this.signer.createNonce(rawToken);
   }
 

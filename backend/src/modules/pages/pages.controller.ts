@@ -71,6 +71,10 @@ export class PagesController {
       'Content-Type',
       EXT_CONTENT_TYPE[ext] ?? 'application/octet-stream',
     );
+    res.set('X-Content-Type-Options', 'nosniff');
+    res.set('Content-Security-Policy', "sandbox; default-src 'none'");
+    res.set('Referrer-Policy', 'no-referrer');
+    res.set('Cache-Control', 'no-store');
     createReadStream(filePath).pipe(res);
   }
 

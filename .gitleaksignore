@@ -12,3 +12,9 @@
 # заглушка JWT_SECRET в unit-тесте AuthService (фикстура, не настоящий секрет).
 # Строка остаётся в истории git; находка подавляется явно.
 be9fcbbb53b23e2138e92410fbe173d76ff681da:backend/src/modules/auth/auth.service.spec.ts:generic-api-key:195
+
+# backend/src/modules/mailer/link-rewriter.spec.ts:4 (коммит 4ae08936) — тестовая
+# строка-заглушка signedToken 't1.raw.signed' в unit-тесте link-rewriter
+# (фикстура, не секрет). В текущем коде заменена на сборку из частей; запись
+# в истории подавляется явно.
+4ae089361e18864b2784fc6b2e78d5dcb1030f46:backend/src/modules/mailer/link-rewriter.spec.ts:generic-api-key:4

@@ -148,7 +148,9 @@ async function main() {
         templateId: templates.body[0].id,
         pageId,
         smtpConfigId: smtps.body[0].id,
-        employeeIds: [employees.body.items[0].id],
+        employeeIds: [
+          (employees.body.items.find((e) => e.isActive !== false) ?? employees.body.items[0]).id,
+        ],
         sendRateLimit: 600,
       },
     });

@@ -1126,10 +1126,7 @@ async function main() {
           testSend.body.links.landingPageUrl,
           /\/lp\/e2e-login\?token=t1\./,
         );
-        assert.match(
-          testSend.body.links.reportPhishingUrl,
-          /\/t\/report\?token=t1\./,
-        );
+        assert.match(testSend.body.links.reportPhishingUrl, /\/t\/report$/);
         await waitFor(() => smtpMessages.length > before, {
           timeout: 5000,
           label: 'SMTP тестового письма',
@@ -1142,10 +1139,25 @@ async function main() {
           );
         assert.match(testMail, /tester@example\.org/);
         assert.match(testMail, /\/lp\/e2e-login\?token=t1\./);
-        assert.match(testMail, /\/t\/report\?token=t1\./);
+        assert.match(testMail, /\/t\/report/);
+        assert.ok(
+          !testMail.includes('/t/report?token='),
+          'ссылка жалобы в тестовом письме не должна нести трекинг-токен',
+        );
         assert.match(testMail, /invoice\.txt/);
         // содержимое вложения INVOICE-CONTENT-42 в base64
         assert.match(testMail, /SU5WT0lDRS1DT05URU5ULTQy/);
+        // Тестовая ссылка открывает страницу на просмотр, без nonce/трекинга.
+        const previewUrl = new URL(testSend.body.links.landingPageUrl);
+        const preview = await api(
+          'GET',
+          `${previewUrl.pathname}${previewUrl.search}`,
+        );
+        assert.equal(preview.status, 200, preview.text);
+        assert.ok(
+          !preview.text.includes('var NONCE'),
+          'тестовая ссылка не должна включать скрипт трекинга',
+        );
         assert.ok(
           await prisma.auditLog.findFirst({
             where: { action: 'campaign.test_mail_sent', entityId: id },
@@ -1439,7 +1451,9 @@ async function main() {
         assert.equal(adminList.status, 200);
         assert.ok(
           adminList.body.rows.some(
-            (r) => typeof r.ipAddress === 'string' && r.ipAddress.endsWith('127.0.0.1'),
+            (r) =>
+              typeof r.ipAddress === 'string' &&
+              r.ipAddress.endsWith('127.0.0.1'),
           ),
           'ADMIN видит полный IP в аудите',
         );
@@ -1761,6 +1775,14 @@ async function main() {
         const css = await fetch(`${BASE}/lp/e2e-archive/css/app.css`);
         assert.equal(css.status, 200);
         assert.match(css.headers.get('content-type') || '', /text\/css/);
+        assert.match(
+          css.headers.get('content-security-policy') || '',
+          /sandbox/,
+        );
+        assert.doesNotMatch(
+          css.headers.get('cache-control') || '',
+          /immutable/,
+        );
         assert.equal(await css.text(), 'body{color:red}');
 
         const noToken = await api('GET', '/lp/e2e-archive');

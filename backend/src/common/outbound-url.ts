@@ -1,4 +1,6 @@
 import * as dns from 'dns';
+import * as http from 'http';
+import * as https from 'https';
 import * as net from 'net';
 
 /**
@@ -151,10 +153,27 @@ export function isAllowedHost(
   return allowedHosts.some((a) => normalizeHost(a) === h);
 }
 
-export async function assertOutboundHttpUrl(
+export interface OutboundUrlOptions {
+  lookup?: LookupFn;
+  allowedHosts?: string[];
+}
+
+export interface ResolvedOutboundTarget {
+  url: URL;
+  /** Проверенный IP для пиннинга соединения; null — allowlist-хост (доверенный). */
+  address: string | null;
+  family: number | null;
+}
+
+/**
+ * Проверяет URL и резолвит хост ровно один раз. Возвращает проверенный IP,
+ * который затем пиннится в сокет (защита от DNS rebinding между проверкой и
+ * соединением). Для точного allowlist-хоста address=null (доверенный хост).
+ */
+export async function resolveOutboundTarget(
   urlString: string,
-  opts: { lookup?: LookupFn; allowedHosts?: string[] } = {},
-): Promise<URL> {
+  opts: OutboundUrlOptions = {},
+): Promise<ResolvedOutboundTarget> {
   let parsed: URL;
   try {
     parsed = new URL(urlString);
@@ -168,7 +187,9 @@ export async function assertOutboundHttpUrl(
   if (!hostname) throw new OutboundUrlError('В URL отсутствует хост');
 
   const allowedHosts = opts.allowedHosts ?? allowedHostsFromEnv();
-  if (isAllowedHost(hostname, allowedHosts)) return parsed;
+  if (isAllowedHost(hostname, allowedHosts)) {
+    return { url: parsed, address: null, family: null };
+  }
 
   if (isForbiddenHostname(hostname)) {
     throw new OutboundUrlError(`Запрещённый хост: ${hostname}`);
@@ -177,7 +198,8 @@ export async function assertOutboundHttpUrl(
     if (isPrivateAddress(hostname)) {
       throw new OutboundUrlError(`Адрес ${hostname} не является публичным`);
     }
-    return parsed;
+    const fam = net.isIP(hostname);
+    return { url: parsed, address: hostname, family: fam || null };
   }
 
   const lookup: LookupFn = opts.lookup ?? (dns.promises.lookup as LookupFn);
@@ -195,6 +217,8 @@ export async function assertOutboundHttpUrl(
       `Хост ${hostname} не разрешился ни в один адрес`,
     );
   }
+  let pinnedAddress: string | null = null;
+  let pinnedFamily: number | null = null;
   for (const entry of entries) {
     const address = typeof entry === 'string' ? entry : entry?.address;
     if (
@@ -206,6 +230,136 @@ export async function assertOutboundHttpUrl(
         `Хост ${hostname} указывает на непубличный адрес`,
       );
     }
+    if (!pinnedAddress) {
+      pinnedAddress = address;
+      pinnedFamily = net.isIP(address) || null;
+    }
   }
-  return parsed;
+  return { url: parsed, address: pinnedAddress, family: pinnedFamily };
+}
+
+export async function assertOutboundHttpUrl(
+  urlString: string,
+  opts: OutboundUrlOptions = {},
+): Promise<URL> {
+  return (await resolveOutboundTarget(urlString, opts)).url;
+}
+
+function createPinnedLookup(address: string, family: number | null) {
+  const fam = family || (net.isIP(address) === 6 ? 6 : 4);
+  return (
+    _hostname: string,
+    options: unknown,
+    callback: (err: Error | null, addr?: unknown, fam?: number) => void,
+  ) => {
+    if (
+      options &&
+      typeof options === 'object' &&
+      (options as { all?: boolean }).all
+    ) {
+      callback(null, [{ address, family: fam }]);
+    } else {
+      callback(null, address, fam);
+    }
+  };
+}
+
+export interface PinnedFetchInit {
+  method?: string;
+  headers?: Record<string, string>;
+  body?: string;
+  timeoutMs?: number;
+}
+
+/**
+ * HTTP(S)-запрос с пиннингом проверенного IP (V12-09 hardening): резолвит и
+ * валидирует адрес самостоятельно через resolveOutboundTarget и передаёт
+ * pinned lookup в http(s).request, поэтому повторного DNS-запроса нет.
+ * Редиректы не следуются (HTTP 3xx возвращается вызывающему коду).
+ */
+export async function pinnedFetch(
+  urlString: string,
+  init: PinnedFetchInit = {},
+  opts: OutboundUrlOptions = {},
+): Promise<Response> {
+  const target = await resolveOutboundTarget(urlString, opts);
+  const url = target.url;
+  const transport = url.protocol === 'https:' ? https : http;
+  const headers: Record<string, string> = { ...(init.headers ?? {}) };
+  if (!Object.keys(headers).some((h) => h.toLowerCase() === 'host')) {
+    headers.Host = url.host;
+  }
+  const body = init.body;
+  if (
+    body !== undefined &&
+    !Object.keys(headers).some((h) => h.toLowerCase() === 'content-length')
+  ) {
+    headers['Content-Length'] = String(Buffer.byteLength(body));
+  }
+  const bareHost = url.hostname.replace(/^\[|\]$/g, '');
+  const lookup = target.address
+    ? (createPinnedLookup(target.address, target.family) as never)
+    : undefined;
+
+  return await new Promise<Response>((resolve, reject) => {
+    let settled = false;
+    const fail = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      reject(err);
+    };
+    const timer = init.timeoutMs
+      ? setTimeout(() => {
+          fail(new Error('Таймаут запроса'));
+          req.destroy();
+        }, init.timeoutMs)
+      : null;
+    timer?.unref?.();
+    const req = transport.request(
+      {
+        protocol: url.protocol,
+        hostname: bareHost,
+        port: url.port || undefined,
+        path: `${url.pathname}${url.search}`,
+        method: init.method ?? 'GET',
+        headers,
+        lookup,
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (chunk) =>
+          chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)),
+        );
+        res.on('end', () => {
+          if (settled) return;
+          settled = true;
+          if (timer) clearTimeout(timer);
+          const buf = Buffer.concat(chunks);
+          const text = buf.toString('utf8');
+          const rawHeaders = res.headers;
+          const headersObj = {
+            get: (name: string) => {
+              const v = rawHeaders[name.toLowerCase()];
+              return Array.isArray(v) ? v.join(', ') : (v ?? null);
+            },
+          } as unknown as Headers;
+          const status = res.statusCode ?? 0;
+          resolve({
+            ok: status >= 200 && status < 300,
+            status,
+            headers: headersObj,
+            text: async () => text,
+            json: async () => JSON.parse(text),
+            arrayBuffer: async () =>
+              buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength),
+          } as unknown as Response);
+        });
+        res.on('error', (err) => fail(err));
+      },
+    );
+    req.on('error', (err) => fail(err));
+    if (body !== undefined) req.write(body);
+    req.end();
+  });
 }
