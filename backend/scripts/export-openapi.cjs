@@ -6,6 +6,16 @@
 process.env.QUEUE_DISABLED = 'true';
 process.env.SCHEDULER_DISABLED = 'true';
 process.env.LOG_LEVEL = process.env.LOG_LEVEL || 'silent';
+// Генерация схемы не должна требовать реальных секретов/БД-данных: модули
+// читают эти env при инициализации (CryptoService/TrackingSigner/JWT).
+// CI задаёт только DATABASE_URL, поэтому подставляем безопасные заглушки.
+process.env.APP_MASTER_KEY =
+  process.env.APP_MASTER_KEY || 'openapi-export-placeholder-master-key-0001';
+process.env.JWT_SECRET =
+  process.env.JWT_SECRET || 'openapi-export-placeholder-jwt-secret-0000001';
+process.env.TRACKING_SECRET =
+  process.env.TRACKING_SECRET || 'openapi-export-placeholder-tracking-000001';
+process.env.PUBLIC_BASE_URL = process.env.PUBLIC_BASE_URL || 'http://localhost';
 
 const { writeFileSync, mkdirSync } = require('fs');
 const { join } = require('path');
