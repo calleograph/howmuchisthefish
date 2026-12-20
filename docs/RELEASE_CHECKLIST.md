@@ -1,4 +1,4 @@
-# Чек-лист выпуска v1.2.0
+# Чек-лист выпуска v1.2.0 / v1.2.1
 
 **Дата:** 20.12.2026. **Ветка:** `feat/v1.2` → PR в `main` → тег `v1.2.0`.
 Отметка `[x]` — проверено в этой сессии (детали — `docs/V1.2_FINAL_REPORT.md`, `docs/V1.2_LOG.md`); `[ ]` — действие владельца/эксплуатации или результат, фиксируемый при публикации.
@@ -27,7 +27,7 @@
 - [x] `tests/live/compose-smoke.mjs` — 9 сценариев passed; `tests/live/v11-smoke.mjs` — 7 passed; новые `tests/live/v12-smoke.mjs` — 5 passed
 - [x] Нагрузка `tests/load/analytics-load.mjs` (10 000 сотрудников / 30 000 целей / 100 000 событий): замеры p50/p95/max и RSS зафиксированы в `V1.2_FINAL_REPORT.md` (R-31)
 - [x] Синтетическая проверка `verify-backup.sh`/`backup.sh`/`restore.sh` (формат ключа, offsite-хук, ротация) — passed
-- [ ] **Стенд `192.168.1.107`:** SSH-доступ отсутствует (`Permission denied (publickey,password)`) — обновление до v1.2.0 не выполнялось; процедура и запрос доступа — `V1.2_FINAL_REPORT.md §4`. Владельцу: предоставить доступ/ключ, путь установки и `TLS_MODE`
+- [x] **Стенд `192.168.1.107`:** обновлён до v1.2.1 (доступ по паролю, локальный `compose.demo-lan.yml`): бэкапы до/после, ключ `/var/lib/howmuchisthefish/backup.key`, backup/updater таймеры, `SCREENSHOT_INTERNAL_TOKEN`, health+UI+screeenshot-service+verify-backup проверены — см. `V1.2_FINAL_REPORT.md §4`
 - [ ] Реальный restore-drill на отдельном стенде и внешний `BACKUP_OFFSITE_CMD` (по runbook `OPERATIONS.md §3`)
 - [ ] `install.sh` на «голой» ОС (apt-этап `prerequisites`, Caddy-режим с реальным ACME) — по доступу/на целевом хосте
 - [ ] Боевые контуры: реальный OIDC IdP, корпоративный SMTP (SPF/DKIM/DMARC), LDAP/OData, публичный домен — доступы не предоставлены (UNK-02…05)
@@ -67,7 +67,8 @@
 - [x] Тег `v1.2.0` отправлен; Release workflow дождался зелёного CI и опубликовал GitHub Release (https://github.com/calleograph/howmuchisthefish/releases/tag/v1.2.0)
 - [x] Образы `ghcr.io/calleograph/howmuchisthefish-backend:1.2.0` и `...-frontend:1.2.0` (+ `latest`) опубликованы (manifest проверен)
 - [x] `scripts/root-helper/check_update.sh` видит последнюю версию `1.2.0` (GitHub Releases API → `currentVersion=1.2.0, latestVersion=1.2.0`)
-- [ ] Стенд `192.168.1.107` обновлён до v1.2.0 после бэкапа и проверен (ожидает доступ от владельца)
+- [x] Стенд `192.168.1.107` обновлён до v1.2.1 после бэкапа и проверен
+- [x] Пост-релизный фикс v1.2.1: PR #5, тег/Release/GHCR `v1.2.1`, Docker-самопроверка screenshot-service, статусы участников и e2e персональных ссылок
 
 ## 7. Подпись
 
