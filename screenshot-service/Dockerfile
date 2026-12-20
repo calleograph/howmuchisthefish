@@ -10,9 +10,9 @@ RUN npm ci --omit=dev
 
 COPY url-policy.js safe-proxy.js server.js ./
 
-# В Docker без user-namespace Chromium не стартует с включённым sandbox;
-# код включает --no-sandbox только при CHROMIUM_NO_SANDBOX=true (ADR-0006).
-ENV CHROMIUM_NO_SANDBOX=true
+# Sandbox Chromium включён по умолчанию; --no-sandbox — только явный opt-in
+# CHROMIUM_NO_SANDBOX=true для сред, где sandbox недоступен (ADR-0018).
+ENV CHROMIUM_NO_SANDBOX=false
 
 RUN addgroup --system app && adduser --system --ingroup app app
 USER app

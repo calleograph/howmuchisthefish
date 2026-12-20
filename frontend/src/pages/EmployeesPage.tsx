@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { api, downloadFile } from '@/lib/api'
+import { api, downloadFile, errorMessage } from '@/lib/api'
+import { useAuth } from '@/hooks/use-auth'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Badge } from '@/components/ui/badge'
@@ -11,10 +12,11 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from 
 import { Label } from '@/components/ui/label'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { Upload, Download, Search, Plus, UsersRound, Users, UserX } from 'lucide-react'
+import { Upload, Download, Search, Plus, UsersRound, Users, UserX, UserCheck, Pencil } from 'lucide-react'
 import { toast } from 'sonner'
 import { Link } from 'react-router-dom'
 import { CustomFieldsTab } from './employees/CustomFieldsTab'
+import { EmployeeDialog, type EmployeeFormValues } from './employees/EmployeeDialog'
 import { ReportButton } from '@/components/ReportButton'
 import { PageHeader } from '@/components/PageHeader'
 
@@ -26,6 +28,7 @@ interface Employee {
   department: string | null
   position: string | null
   isActive: boolean
+  customFields?: Record<string, unknown>
   groups: { group: { id: string; name: string } }[]
 }
 
@@ -47,8 +50,12 @@ interface Group {
 }
 
 export default function EmployeesPage() {
+  const { hasPermission } = useAuth()
+  const canManage = hasPermission('employees:manage')
   const [search, setSearch] = useState('')
   const [selectedIds, setSelectedIds] = useState<string[]>([])
+  const [dialogOpen, setDialogOpen] = useState(false)
+  const [editingEmployee, setEditingEmployee] = useState<EmployeeFormValues | null>(null)
   const fileInput = useRef<HTMLInputElement>(null)
   const queryClient = useQueryClient()
 
@@ -90,6 +97,43 @@ export default function EmployeesPage() {
     onError: (err: any) => toast.error(err.response?.data?.message ?? 'Не удалось деактивировать выбранных'),
   })
 
+  const deactivateMutation = useMutation({
+    mutationFn: (id: string) => api.post(`/employees/${id}/deactivate`),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['employees'] })
+      toast.success('Сотрудник деактивирован')
+    },
+    onError: (err) => toast.error(errorMessage(err, 'Не удалось деактивировать сотрудника')),
+  })
+
+  const activateMutation = useMutation({
+    mutationFn: (id: string) => api.patch(`/employees/${id}`, { isActive: true }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['employees'] })
+      toast.success('Сотрудник активирован')
+    },
+    onError: (err) => toast.error(errorMessage(err, 'Не удалось активировать сотрудника')),
+  })
+
+  function openCreate() {
+    setEditingEmployee(null)
+    setDialogOpen(true)
+  }
+
+  function openEdit(emp: Employee) {
+    setEditingEmployee({
+      id: emp.id,
+      email: emp.email,
+      firstName: emp.firstName,
+      lastName: emp.lastName,
+      department: emp.department,
+      position: emp.position,
+      groupIds: emp.groups.map((g) => g.group.id),
+      customFields: emp.customFields ?? {},
+    })
+    setDialogOpen(true)
+  }
+
   function handleFileChange(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0]
     if (file) importMutation.mutate(file)
@@ -112,6 +156,12 @@ export default function EmployeesPage() {
         description="Цели для учебных кампаний, группы, доп. поля"
         actions={
           <>
+            {canManage && (
+              <Button onClick={openCreate}>
+                <Plus className="size-4" />
+                Создать сотрудника
+              </Button>
+            )}
             <Button variant="outline" onClick={() => downloadFile('/employees/export.csv', 'employees.csv')}>
               <Download className="size-4" />
               Экспорт CSV
@@ -184,19 +234,20 @@ export default function EmployeesPage() {
                   <TableHead>Отдел</TableHead>
                   <TableHead>Группы</TableHead>
                   <TableHead>Статус</TableHead>
+                  {canManage && <TableHead className="text-right">Действия</TableHead>}
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {isLoading && (
                   <TableRow>
-                    <TableCell colSpan={5} className="text-center text-muted-foreground">
+                    <TableCell colSpan={canManage ? 6 : 5} className="text-center text-muted-foreground">
                       Загрузка…
                     </TableCell>
                   </TableRow>
                 )}
                 {!isLoading && data?.items.length === 0 && (
                   <TableRow>
-                    <TableCell colSpan={5} className="text-center text-muted-foreground">
+                    <TableCell colSpan={canManage ? 6 : 5} className="text-center text-muted-foreground">
                       Сотрудники не найдены. Импортируйте список из CSV.
                     </TableCell>
                   </TableRow>
@@ -233,6 +284,48 @@ export default function EmployeesPage() {
                         {emp.isActive ? 'Активен' : 'Неактивен'}
                       </Badge>
                     </TableCell>
+                    {canManage && (
+                      <TableCell className="text-right">
+                        <div className="flex items-center justify-end gap-1">
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            className="min-h-11"
+                            onClick={() => openEdit(emp)}
+                          >
+                            <Pencil className="size-3.5" />
+                            Изменить
+                          </Button>
+                          {emp.isActive ? (
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              className="min-h-11 text-destructive hover:text-destructive"
+                              disabled={deactivateMutation.isPending}
+                              onClick={() => {
+                                if (confirm(`Деактивировать сотрудника ${emp.firstName} ${emp.lastName}?`)) {
+                                  deactivateMutation.mutate(emp.id)
+                                }
+                              }}
+                            >
+                              <UserX className="size-3.5" />
+                              Деактивировать
+                            </Button>
+                          ) : (
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              className="min-h-11"
+                              disabled={activateMutation.isPending}
+                              onClick={() => activateMutation.mutate(emp.id)}
+                            >
+                              <UserCheck className="size-3.5" />
+                              Активировать
+                            </Button>
+                          )}
+                        </div>
+                      </TableCell>
+                    )}
                   </TableRow>
                 ))}
               </TableBody>
@@ -248,6 +341,9 @@ export default function EmployeesPage() {
           <CustomFieldsTab />
         </TabsContent>
       </Tabs>
+      {dialogOpen && (
+        <EmployeeDialog open={dialogOpen} onOpenChange={setDialogOpen} employee={editingEmployee} />
+      )}
     </div>
   )
 }

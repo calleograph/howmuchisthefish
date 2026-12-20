@@ -19,11 +19,11 @@ EXCHANGE_DIR="${SAP_EXCHANGE_DIR:-/var/lib/howmuchisthefish/updater}"
 source "$SCRIPT_DIR/../lib/composelib.sh"
 #   history.ndjson — одна строка на попытку обновления, новые в конец
 #   report.json    — итоговый отчёт последней попытки (outcome по категориям)
-BACKUP_KEY_FILE="/var/lib/howmuchisthefish/backup.key"
+CIPHER_PATH="$HMF_BACKUP_KEY_FILE"
 git config --global --add safe.directory "$PROJECT_ROOT" >/dev/null 2>&1 || true
-if [ ! -s "$BACKUP_KEY_FILE" ]; then
-  mkdir -p "$(dirname "$BACKUP_KEY_FILE")"
-  (umask 077; openssl rand -base64 24 > "$BACKUP_KEY_FILE")
+if [ ! -s "$CIPHER_PATH" ]; then
+  mkdir -p "$(dirname "$CIPHER_PATH")"
+  (umask 077; openssl rand -base64 24 > "$CIPHER_PATH")
 fi
 mkdir -p "$EXCHANGE_DIR"
 cd "$DEPLOY_DIR"
@@ -107,7 +107,7 @@ if ! is_version_newer "$target_version" "$current_version"; then
 fi
 
 step "backup"
-bash "$PROJECT_ROOT/scripts/backup.sh" --label "pre-update-v$target_version" --password-file "$BACKUP_KEY_FILE" >>"$LOG_FILE" 2>&1 \
+bash "$PROJECT_ROOT/scripts/backup.sh" --label "pre-update-v$target_version" --password-file "$CIPHER_PATH" >>"$LOG_FILE" 2>&1 \
   || fail "Резервное копирование не удалось — обновление остановлено до внесения изменений"
 backup_file=$(ls -t "$PROJECT_ROOT"/backups/*.tar.gz.enc 2>/dev/null | head -1)
 
@@ -131,7 +131,7 @@ if ! $COMPOSE run --rm backend npx prisma migrate deploy >>"$LOG_FILE" 2>&1; the
   log "Миграция не удалась — восстанавливаю БД из резервной копии и откатываю код"
   cd "$PROJECT_ROOT" && git checkout "v$current_version" --quiet >>"$LOG_FILE" 2>&1
   cd "$DEPLOY_DIR" && $COMPOSE build >>"$LOG_FILE" 2>&1
-  [ -n "$backup_file" ] && bash "$PROJECT_ROOT/scripts/restore.sh" "$backup_file" --force --password-file "$BACKUP_KEY_FILE" >>"$LOG_FILE" 2>&1
+  [ -n "$backup_file" ] && bash "$PROJECT_ROOT/scripts/restore.sh" "$backup_file" --force --password-file "$CIPHER_PATH" >>"$LOG_FILE" 2>&1
   $COMPOSE up -d >>"$LOG_FILE" 2>&1
   fail "Миграция БД не удалась — выполнен автоматический откат кода и базы данных" "error" "rolled_back" "skipped"
 fi
@@ -153,7 +153,7 @@ if [ "$healthy" -ne 1 ]; then
   log "Backend не прошёл healthcheck — откатываю код, базу данных и сервисы"
   cd "$PROJECT_ROOT" && git checkout "v$current_version" --quiet >>"$LOG_FILE" 2>&1
   cd "$DEPLOY_DIR" && $COMPOSE build >>"$LOG_FILE" 2>&1
-  [ -n "$backup_file" ] && bash "$PROJECT_ROOT/scripts/restore.sh" "$backup_file" --force --password-file "$BACKUP_KEY_FILE" >>"$LOG_FILE" 2>&1
+  [ -n "$backup_file" ] && bash "$PROJECT_ROOT/scripts/restore.sh" "$backup_file" --force --password-file "$CIPHER_PATH" >>"$LOG_FILE" 2>&1
   $COMPOSE up -d >>"$LOG_FILE" 2>&1
   fail "Backend не ответил на /health после обновления — выполнен автоматический откат" "ok" "ok" "rolled_back"
 fi

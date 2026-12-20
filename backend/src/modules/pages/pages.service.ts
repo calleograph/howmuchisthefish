@@ -5,7 +5,13 @@ import {
   Logger,
   NotFoundException,
 } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { randomUUID } from 'crypto';
+import { existsSync } from 'fs';
+import { copyFile, cp, mkdir, rm } from 'fs/promises';
+import { extname, join, resolve, sep } from 'path';
 import { PrismaService } from '../../prisma/prisma.service';
+import { AuthService } from '../auth/auth.service';
 import { ScreenshotService } from './screenshot.service';
 import { CreatePageDto, UpdatePageDto } from './dto/page.dto';
 import { rewriteFormsForCapture } from './form-rewriter';
@@ -17,7 +23,17 @@ export class PagesService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly screenshots: ScreenshotService,
+    private readonly config: ConfigService,
+    private readonly auth: AuthService,
   ) {}
+
+  private storageRoot() {
+    return this.config.get<string>('STORAGE_ROOT', '/data/storage');
+  }
+
+  private assetsDir(pageId: string) {
+    return join(this.storageRoot(), 'landing-assets', pageId);
+  }
 
   // Привязать страницу можно только к верифицированному домену — незачем
   // публиковать на домене, владение которым ещё не подтверждено DNS-записью
@@ -136,6 +152,7 @@ export class PagesService {
         capturesCredentials: dto.capturesCredentials,
         // null явно означает "отвязать домен, вернуться на PUBLIC_BASE_URL"
         ...(dto.domainId !== undefined ? { domainId: dto.domainId } : {}),
+        isArchived: dto.isArchived,
       },
     });
     if (dto.htmlSource) this.regenerateScreenshot(page.id, page.htmlSource);
@@ -150,14 +167,66 @@ export class PagesService {
       n++;
       slug = `${existing.slug}-copy-${n}`;
     }
-    return this.prisma.landingPage.create({
-      data: {
-        name: `${existing.name} (копия)`,
-        slug,
-        htmlSource: existing.htmlSource,
-        formEnabled: existing.formEnabled,
-      },
-    });
+    const root = resolve(this.storageRoot());
+    const screenshotsDir = join(root, 'landing-screenshots');
+    let screenshotPath = existing.screenshotPath;
+    let copiedScreenshot: string | null = null;
+    if (existing.screenshotPath) {
+      const source = resolve(root, existing.screenshotPath);
+      if (source.startsWith(screenshotsDir + sep) && existsSync(source)) {
+        const fileName = `${randomUUID()}${extname(source) || '.png'}`;
+        const target = join(screenshotsDir, fileName);
+        try {
+          await mkdir(screenshotsDir, { recursive: true });
+          await copyFile(source, target);
+          screenshotPath = `landing-screenshots/${fileName}`;
+          copiedScreenshot = target;
+        } catch (err) {
+          this.logger.warn(
+            `Не удалось скопировать превью страницы ${existing.id}: ${err}`,
+          );
+        }
+      }
+    }
+    let page;
+    try {
+      page = await this.prisma.landingPage.create({
+        data: {
+          name: `${existing.name} (копия)`.slice(0, 200),
+          slug,
+          htmlSource: existing.htmlSource,
+          formEnabled: existing.formEnabled,
+          capturesCredentials: existing.capturesCredentials,
+          domainId: existing.domainId,
+          sourceUrl: existing.sourceUrl,
+          screenshotPath,
+        },
+      });
+    } catch (err) {
+      if (copiedScreenshot)
+        await rm(copiedScreenshot, { force: true }).catch(() => undefined);
+      throw err;
+    }
+    const sourceAssets = this.assetsDir(existing.id);
+    if (existsSync(sourceAssets)) {
+      try {
+        await cp(sourceAssets, this.assetsDir(page.id), { recursive: true });
+      } catch (err) {
+        await rm(this.assetsDir(page.id), {
+          recursive: true,
+          force: true,
+        }).catch(() => undefined);
+        if (copiedScreenshot)
+          await rm(copiedScreenshot, { force: true }).catch(() => undefined);
+        await this.prisma.landingPage
+          .delete({ where: { id: page.id } })
+          .catch(() => undefined);
+        throw new BadRequestException(
+          `Не удалось скопировать ассеты страницы: ${(err as Error).message}`,
+        );
+      }
+    }
+    return page;
   }
 
   async archive(id: string) {
@@ -166,5 +235,47 @@ export class PagesService {
       where: { id },
       data: { isArchived: true },
     });
+  }
+
+  async delete(id: string, actorId: string, ip?: string) {
+    const page = await this.get(id);
+    const campaigns = await this.prisma.campaign.count({
+      where: { pageId: id },
+    });
+    if (campaigns > 0) {
+      throw new ConflictException(
+        `Страница используется в кампаниях (${campaigns}) — удалить нельзя, можно отправить в архив`,
+      );
+    }
+    const root = resolve(this.storageRoot());
+    const screenshotsDir = join(root, 'landing-screenshots');
+    const screenshotFile = page.screenshotPath
+      ? resolve(root, page.screenshotPath)
+      : null;
+    let deleteScreenshot = false;
+    if (screenshotFile?.startsWith(screenshotsDir + sep)) {
+      const others = await this.prisma.landingPage.count({
+        where: { screenshotPath: page.screenshotPath, id: { not: id } },
+      });
+      deleteScreenshot = others === 0;
+    }
+    await this.prisma.landingPage.delete({ where: { id } });
+    await this.screenshots
+      .deleteAssets(id)
+      .catch((err) =>
+        this.logger.warn(`Не удалось удалить ассеты ${id}: ${err}`),
+      );
+    if (deleteScreenshot && screenshotFile) {
+      await rm(screenshotFile, { force: true }).catch(() => undefined);
+    }
+    await this.auth.audit(
+      actorId,
+      'page.deleted',
+      'LandingPage',
+      id,
+      { slug: page.slug, name: page.name },
+      ip,
+    );
+    return { ok: true };
   }
 }

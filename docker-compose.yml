@@ -23,6 +23,7 @@ services:
   backend:
     build:
       context: ./backend
+    stop_grace_period: 30s
     environment:
       NODE_ENV: development
       PORT: 3000
@@ -46,6 +47,7 @@ services:
       SCHEDULER_INTERVAL_MS: 5000
       GEOIP_DB_PATH: /data/geoip/dbip-city-lite.mmdb
       TRUST_PROXY: ${TRUST_PROXY:-1}
+      INTEGRATIONS_ALLOWED_HOSTS: ${INTEGRATIONS_ALLOWED_HOSTS:-}
     command: sh -c "npx prisma migrate deploy && node prisma/seed.js && node dist/main.js"
     volumes:
       - storage:/data/storage
@@ -82,7 +84,7 @@ services:
       context: ./screenshot-service
     environment:
       INTERNAL_TOKEN: ${SCREENSHOT_INTERNAL_TOKEN:-dev-internal-token-change-me}
-      CHROMIUM_NO_SANDBOX: "true"
+      CHROMIUM_NO_SANDBOX: ${CHROMIUM_NO_SANDBOX:-false}
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4000/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 15s

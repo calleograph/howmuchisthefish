@@ -310,7 +310,8 @@ describe('EventsService — подпись, дедупликация, формы
       expect(second).toEqual(
         expect.objectContaining({ recorded: false, duplicate: true }),
       );
-      expect(prisma.campaignEvent.create).toHaveBeenCalledTimes(1);
+      // FORM_SUBMITTED + implicit EMAIL_OPENED (ADR-0017)
+      expect(prisma.campaignEvent.create).toHaveBeenCalledTimes(2);
     });
   });
 
@@ -421,5 +422,27 @@ describe('EventsService — подпись, дедупликация, формы
         }),
       }),
     );
+  });
+
+  it('V12-01: клик создаёт implicit EMAIL_OPENED один раз, повторный клик дедуплицируется', async () => {
+    const signed = signer.signToken('raw-token-1');
+    const first = await events.record({
+      signedToken: signed,
+      type: 'link_clicked',
+      skipNonceCheck: true,
+    });
+    expect(first.recorded).toBe(true);
+    expect(eventStore.map((e) => e.type).sort()).toEqual([
+      'EMAIL_OPENED',
+      'LINK_CLICKED',
+    ]);
+    const second = await events.record({
+      signedToken: signed,
+      type: 'link_clicked',
+      skipNonceCheck: true,
+    });
+    expect(second.recorded).toBe(false);
+    expect(eventStore.filter((e) => e.type === 'EMAIL_OPENED')).toHaveLength(1);
+    expect(eventStore.filter((e) => e.type === 'LINK_CLICKED')).toHaveLength(1);
   });
 });

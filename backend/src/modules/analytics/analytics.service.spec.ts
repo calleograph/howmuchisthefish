@@ -169,4 +169,198 @@ describe('AnalyticsService — агрегации дашбордов', () => {
       'Кампания не найдена',
     );
   });
+
+  describe('обзор за период (V12-11)', () => {
+    it('фильтрует события периодом, период входит в кэш-ключ, пустой период нулевой', async () => {
+      const from = new Date('2026-12-01T00:00:00.000Z');
+      const to = new Date('2026-12-02T23:59:59.999Z');
+      await service.overview(from, to);
+      await service.overview(from, to);
+      expect(prisma.campaignTarget.findMany).toHaveBeenCalledTimes(1);
+      const arg = prisma.campaignTarget.findMany.mock.calls[0][0];
+      expect(arg.include.events.where.createdAt).toEqual({
+        gte: from,
+        lte: to,
+      });
+
+      await service.overview(new Date('2026-11-01T00:00:00.000Z'), to);
+      expect(prisma.campaignTarget.findMany).toHaveBeenCalledTimes(2);
+
+      prisma.campaignTarget.findMany.mockResolvedValueOnce([]);
+      const empty = await service.overview(
+        new Date('2020-01-01T00:00:00.000Z'),
+        new Date('2020-01-02T23:59:59.999Z'),
+      );
+      expect(empty.totalTargets).toBe(0);
+      expect(empty.actions.sent).toBe(0);
+      expect(empty.sentSeries.points).toEqual([]);
+      expect(empty.responseTime).toEqual({
+        clickMedianMinutes: null,
+        reportMedianMinutes: null,
+        clickSamples: 0,
+        reportSamples: 0,
+      });
+      expect(empty.repeatOffenders).toEqual([]);
+      expect(empty.coverage).toEqual({
+        sentTargets: 0,
+        activeEmployees: 10,
+        percent: 0,
+      });
+    });
+
+    const scheduledTargets = () => [
+      {
+        id: 't1',
+        campaignId: 'c1',
+        employee: {
+          id: 'emp1',
+          email: 'a@example.org',
+          firstName: 'Анна',
+          lastName: 'Иванова',
+          department: 'Продажи',
+        },
+        events: [
+          event({
+            id: 'e1',
+            type: 'EMAIL_SENT',
+            createdAt: new Date('2026-12-01T10:00:00Z'),
+          }),
+          event({
+            id: 'e2',
+            type: 'LINK_CLICKED',
+            createdAt: new Date('2026-12-01T10:10:00Z'),
+          }),
+          event({
+            id: 'e3',
+            type: 'FORM_SUBMITTED',
+            createdAt: new Date('2026-12-01T10:20:00Z'),
+          }),
+          event({
+            id: 'e4',
+            type: 'REPORTED_PHISHING',
+            createdAt: new Date('2026-12-01T10:30:00Z'),
+          }),
+        ],
+      },
+      {
+        id: 't2',
+        campaignId: 'c2',
+        employee: {
+          id: 'emp1',
+          email: 'a@example.org',
+          firstName: 'Анна',
+          lastName: 'Иванова',
+          department: 'Продажи',
+        },
+        events: [
+          event({
+            id: 'e5',
+            type: 'EMAIL_SENT',
+            createdAt: new Date('2026-12-02T10:00:00Z'),
+          }),
+          event({
+            id: 'e6',
+            type: 'LINK_CLICKED',
+            createdAt: new Date('2026-12-02T10:30:00Z'),
+          }),
+        ],
+      },
+      {
+        id: 't3',
+        campaignId: 'c1',
+        employee: {
+          id: 'emp2',
+          email: 'b@example.org',
+          firstName: 'Борис',
+          lastName: 'Петров',
+          department: 'ИТ',
+        },
+        events: [
+          event({
+            id: 'e7',
+            type: 'EMAIL_SENT',
+            createdAt: new Date('2026-12-08T10:00:00Z'),
+          }),
+          event({
+            id: 'e8',
+            type: 'REPORTED_PHISHING',
+            createdAt: new Date('2026-12-08T10:05:00Z'),
+          }),
+        ],
+      },
+      {
+        id: 't4',
+        campaignId: 'c1',
+        employee: {
+          id: 'emp3',
+          email: 'c@example.org',
+          firstName: 'Вера',
+          lastName: 'Сидорова',
+          department: null,
+        },
+        events: [
+          event({
+            id: 'e9',
+            type: 'EMAIL_SENT',
+            createdAt: new Date('2026-12-09T10:06:00Z'),
+          }),
+          event({
+            id: 'e10',
+            type: 'LINK_CLICKED',
+            createdAt: new Date('2026-12-09T10:00:00Z'),
+          }),
+        ],
+      },
+    ];
+
+    it('sentSeries (week), responseTime, repeatOffenders, coverage', async () => {
+      prisma.campaignTarget.findMany.mockResolvedValue(scheduledTargets());
+      const from = new Date('2026-12-01T00:00:00.000Z');
+      const to = new Date('2026-12-10T23:59:59.999Z');
+      const res = await service.overview(from, to);
+      expect(res.period).toEqual({
+        from: '2026-12-01T00:00:00.000Z',
+        to: '2026-12-10T23:59:59.999Z',
+      });
+      expect(res.sentSeries).toEqual({
+        granularity: 'week',
+        points: [
+          { period: '2026-11-30', sent: 2 },
+          { period: '2026-12-07', sent: 2 },
+        ],
+      });
+      expect(res.responseTime).toEqual({
+        clickMedianMinutes: 20,
+        reportMedianMinutes: 17.5,
+        clickSamples: 2,
+        reportSamples: 2,
+      });
+      expect(res.repeatOffenders).toEqual([
+        {
+          employeeId: 'emp1',
+          email: 'a@example.org',
+          fullName: 'Анна Иванова',
+          department: 'Продажи',
+          incidents: 2,
+          campaigns: 2,
+          lastIncidentAt: '2026-12-02T10:30:00.000Z',
+        },
+      ]);
+      expect(res.coverage).toEqual({
+        sentTargets: 4,
+        activeEmployees: 10,
+        percent: 40,
+      });
+    });
+
+    it('all-time: гранулярность month и period = null', async () => {
+      prisma.campaignTarget.findMany.mockResolvedValue(scheduledTargets());
+      const res = await service.overview();
+      expect(res.period).toEqual({ from: null, to: null });
+      expect(res.sentSeries).toEqual({
+        granularity: 'month',
+        points: [{ period: '2026-12', sent: 4 }],
+      });
+    });
+  });
 });

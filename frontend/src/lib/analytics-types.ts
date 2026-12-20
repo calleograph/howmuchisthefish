@@ -88,9 +88,129 @@ export interface CampaignAnalytics extends AnalyticsData {
   }
 }
 
+export interface AnalyticsPeriod {
+  from: string | null
+  to: string | null
+}
+
+export interface AnalyticsSentPoint {
+  period: string
+  sent: number
+}
+
+export interface AnalyticsSentSeries {
+  granularity: 'week' | 'month'
+  points: AnalyticsSentPoint[]
+}
+
+export interface AnalyticsResponseTime {
+  clickMedianMinutes: number | null
+  reportMedianMinutes: number | null
+  clickSamples: number
+  reportSamples: number
+}
+
+export interface AnalyticsRepeatOffender {
+  employeeId: string
+  email: string | null
+  fullName: string
+  department: string | null
+  incidents: number
+  campaigns: number
+  lastIncidentAt: string
+}
+
+export interface AnalyticsCoverage {
+  sentTargets: number
+  activeEmployees: number
+  percent: number
+}
+
 export interface OverviewAnalytics extends AnalyticsData {
   totals: { campaigns: number; employees: number; targets: number }
+  period: AnalyticsPeriod
+  sentSeries: AnalyticsSentSeries
+  responseTime: AnalyticsResponseTime
+  repeatOffenders: AnalyticsRepeatOffender[]
+  coverage: AnalyticsCoverage
 }
+
+export interface GroupStatRow {
+  groupId: string
+  groupName: string
+  parentGroupId: string | null
+  activeMembers: number
+  incidentTargets: number
+  incidents: number
+  rate: number
+  prevRate: number
+  delta: number
+  share: number
+}
+
+export interface GroupStatsResponse {
+  items: GroupStatRow[]
+  total: number
+  page: number
+  pageSize: number
+  period: AnalyticsPeriod
+  totalIncidents: number
+}
+
+export type GroupStatSortBy =
+  | 'groupName'
+  | 'activeMembers'
+  | 'incidentTargets'
+  | 'incidents'
+  | 'rate'
+  | 'delta'
+  | 'share'
+
+export interface UserStatRow {
+  employeeId: string
+  email: string
+  fullName: string
+  department: string | null
+  position: string | null
+  isActive: boolean
+  groups: string[]
+  sent: number
+  opened: number
+  clicked: number
+  submitted: number
+  reportedPhishing: number
+  incidents: number
+  prevIncidents: number
+  delta: number
+  share: number
+  rate: number
+  campaignsReceived: number
+}
+
+export interface UserStatsResponse {
+  items: UserStatRow[]
+  total: number
+  page: number
+  pageSize: number
+  period: AnalyticsPeriod
+  totalIncidents: number
+}
+
+export type UserStatSortBy =
+  | 'fullName'
+  | 'email'
+  | 'department'
+  | 'incidents'
+  | 'delta'
+  | 'share'
+  | 'rate'
+  | 'sent'
+  | 'opened'
+  | 'clicked'
+  | 'submitted'
+  | 'reportedPhishing'
+
+export type UserStatsFilter = 'sent' | 'opened' | 'clicked' | 'submitted' | 'reportedPhishing'
 
 export const REVIEW_STATUS_LABEL: Record<string, string> = {
   UNREVIEWED: 'Не проверен',

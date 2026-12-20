@@ -1,6 +1,6 @@
-# Модель безопасности HowMuchIsTheFish v1.0
+# Модель безопасности HowMuchIsTheFish v1.2
 
-Актуально на 19.12.2026. Решения: `docs/adr/0002` (auth), `0003` (RBAC/аудит), `0004` (трекинг/формы), `0006` (контент/скрапер).
+Актуально на 20.12.2026 (v1.2). Решения: `docs/adr/0002` (auth), `0003` (RBAC/аудит), `0004` (трекинг/формы), `0006` (контент/скрапер).
 
 ## 1. Аутентификация и сессии
 
@@ -35,9 +35,9 @@
 
 - **Трекинг** (`/t/*`): только подписанные токены `t1.<raw>.<hmac>`; неподписанный/подделанный токен игнорируется. `/t/redirect` проверяет HMAC цели до записи события; допускаются только `http/https`. Дедупликация: `EMAIL_OPENED`/`LINK_CLICKED`/`COURSE_VIEWED` — один раз на цель; `FORM_SUBMITTED` — окно 30 с. `link_clicked` и `form_submitted` с публичной страницы требуют валидный nonce (внутренний `/t/redirect` проверяет подпись цели). Rate limit 120 событий/мин на токен по таблице `campaign_events` в PostgreSQL.
 - **Формы**: nonce (HMAC, TTL 30 мин, одноразовый `jti` в `used_submit_nonces`); повтор → 409. Значения читаются скриптом только при `LandingPage.capturesCredentials=true`. Раскрытие — `GET /api/campaigns/:campaignId/events/credentials/:id` (право `secrets:reveal`, `Cache-Control: no-store`, аудит). Экспорт значений исключён. Retention захваченных значений — 30 дней по умолчанию.
-- **Учебные страницы** (`/lp/:slug`): CSP `sandbox allow-scripts allow-forms allow-popups; default-src 'self' ...` (opaque origin — скрипты страницы не имеют доступа к хранилищам и API админки), `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`; при привязанном домене раздача на чужом Host запрещена. Обмен с `/t/*` разрешён CORS `*` (без cookies) — это необходимо для sandbox-origin. ZIP-импорт: zip-slip/абсолютные пути/control-символы, белый список расширений, лимиты 5/20 МБ и 300 файлов; выдача вложенных путей `/lp/:slug/*path` с проверкой выхода за каталог. Вложения шаблонов: до 10 МБ, хранение вне БД, санитизация имени, права `content:manage`, аудит.
+- **Учебные страницы** (`/lp/:slug`): доступ только по валидному подписанному токену цели, привязанной к странице кампании (`target.campaign.pageId === page.id`), иначе 404 (V12-05, ADR-0019); ассеты `/lp/:slug/assets/:filename` и `/lp/:slug/*path` отдаются по slug с проверкой выхода за каталог и `Host`. CSP `sandbox allow-scripts allow-forms allow-popups; default-src 'self' ...` (opaque origin — скрипты страницы не имеют доступа к хранилищам и API админки), `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`; при привязанном домене раздача на чужом Host запрещена. Обмен с `/t/*` разрешён CORS `*` (без cookies) — это необходимо для sandbox-origin. ZIP-импорт/replace: zip-slip/абсолютные пути/control-символы, белый список расширений, лимиты 5/20 МБ и 300 файлов; `replace-archive` — staging → backup → swap → очистка старых ассетов с откатом при ошибке; hard DELETE страницы только если она не используется в кампаниях (иначе 409). Вложения шаблонов: до 10 МБ, хранение вне БД, санитизация имени, права `content:manage`, аудит.
 - **Обучающие страницы** (`/q/:token`): подписанный токен, CSP `default-src 'none'; style-src 'unsafe-inline'`, экранирование имени сотрудника.
-- **Скрапер** (`screenshot-service`): внутренний токен `X-Internal-Token`; Chromium ходит через локальный `safe-proxy.js` (HTTP/CONNECT), который резолвит хост без кэша, отклоняет хост при любом приватном адресе и соединяется только с проверенным публичным IP (защита от DNS rebinding); проверка TLS, лимиты (HTML 5 МБ, ассеты 5 МБ/25 МБ/150 шт., 20 с), семафор 2 задач; `--no-sandbox` только при `CHROMIUM_NO_SANDBOX=true`.
+- **Скрапер** (`screenshot-service`): обязательный внутренний токен `X-Internal-Token` (fail-closed: пустой `INTERNAL_TOKEN` — отказ запуска, неверный/пустой заголовок — 401; `SCREENSHOT_INTERNAL_TOKEN:?` в production compose, генерация `install.sh`, проверка `preflight.sh`); контейнер изолирован отдельной сетью `screenshots`, `read_only`+tmpfs, `cap_drop: ALL`, лимиты CPU/RAM/pids/shm. Chromium ходит через локальный `safe-proxy.js` (HTTP/CONNECT), который резолвит хост без кэша, отклоняет хост при любом приватном адресе и соединяется только с проверенным публичным IP (защита от DNS rebinding); проверка TLS, лимиты (HTML 5 МБ, ассеты 5 МБ/25 МБ/150 шт., 20 с), семафор 2 задач; sandbox Chromium включён по умолчанию, `--no-sandbox` только явным `CHROMIUM_NO_SANDBOX=true` (ADR-0018); аудит `clone.preview` пишет URL и актора. Скрипты клонируемой страницы сохраняются для реалистичности и изолируются CSP `sandbox` при раздаче `/lp` (ADR-0006).
 - **SMTP**: TLS обязателен (465 implicit / STARTTLS + `requireTLS`), `rejectUnauthorized: true` (самоподписанные сертификаты отклоняются — проверено на живом STARTTLS-релее); `secure=false` запрещён API, кроме dev с `SMTP_ALLOW_INSECURE=true`. Таймауты подключения/сокета.
 
 
@@ -48,13 +48,21 @@
 - **Ручная проверка:** активность введённых паролей не проверяется автоматически (D-27); статус `UNREVIEWED/ACTIVE/INACTIVE` меняется через `PATCH .../review` (право `campaigns:manage`) с аудитом `credential.review_status`.
 - **Страница предупреждения (`/warning/:token`, ADR-0014):** только подписанный токен цели, CSP `default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'` (скрипты запрещены), `Referrer-Policy: no-referrer`, `X-Content-Type-Options: nosniff`; пользовательские плейсхолдеры (`{{employeeName}}`, `{{campaignName}}`) экранируются, URL курса валидируется http/https и экранируется. HTML шаблона — доверенный контент роли `content:manage` (как MJML-шаблоны писем).
 - **Пост-кампанийные уведомления (ADR-0015):** отправляются только после `FINISHED`, через SMTP-профиль кампании с TLS и per-SMTP throttling, идемпотентно по `CampaignTarget.notifiedAt`, с событием `NOTIFICATION_SENT` и аудитом `campaign.notification_sent`; HTML шаблона задаёт ADMIN (`settings:manage`), значения экранируются, `courseButton` формируется сервером из валидированного URL.
-- **Аналитика:** `GET /api/analytics/*` требует `analytics:read`; кэш in-memory TTL 30 с (R-25).
+- **Аналитика:** `GET /api/analytics/*` требует `analytics:read`; кэш in-memory TTL 30 с (R-25); период `from/to` и срезы (V12-11) считаются в SQL/агрегациях, методика «Как считается» совпадает с запросами.
+
+## 5b. Дополнения v1.2
+
+- **Доставка:** терминальные статусы (`SENT/SKIPPED/FAILED/UNCERTAIN`) не переотправляются; история попыток `EmailDispatchAttempt`, идемпотентный пакетный retry `EmailDispatchRetryRequest` (`requestId`), ручная сверка `sent` с обязательным комментарием/аудитом и без дубля `EMAIL_SENT`; sweeper переводит зависшие `SENDING` в `UNCERTAIN` (V12-02, D-11).
+- **Трекинг ссылок:** HTML-ссылки `http(s)` письма переписываются на подписанный `/t/redirect` (исключения `/t/*`, `mailto:`, `tel:`, `#`, `cid:`, относительные); `LINK_CLICKED`/`FORM_SUBMITTED` добавляют implicit `EMAIL_OPENED` однократно (V12-01, ADR-0017).
+- **SSRF исходящих интеграций (V12-09):** `common/outbound-url.ts` проверяет OData URL и каждый `@odata.nextLink`, URL вебхуков при создании/обновлении и перед доставкой; private/loopback/link-local/CGNAT/metadata/localhost запрещены, `redirect: 'manual'` с проверкой каждого `Location` (до 4 хопов), точный allowlist `INTEGRATIONS_ALLOWED_HOSTS`.
+- **CSV formula guard (V12-09):** единый `csvCell` экранирует `= + - @`, таб, CR/LF и ведущие пробелы во всех CSV/XLSX-экспортерах; GET-экспорты пишут доменный аудит (`export.campaign_events`, `export.campaign_users`, `export.employees`).
+- **Эксплуатация:** graceful shutdown (`enableShutdownHooks` + `stop_grace_period: 30s`), `/health` HTTP 503 при degraded (БД/очередь), retention для `EmailDispatch`, файлов `ReportJob`, `LoginAttempt`, `EmployeeHistory`, `SyncRun`; автобэкап systemd-таймером с ключом `/var/lib/howmuchisthefish/backup.key`, `verify-backup.sh`, опциональный `BACKUP_OFFSITE_CMD` (V12-08, V12-10). Успешные клонирования фиксируются в аудите; правовые рамки клонирования — `open-questions.md` Q-10.
 
 ## 6. Инфраструктура
 
 - PostgreSQL не публикуется на хост (только сеть compose); backend/frontend в external-proxy слушают `127.0.0.1`.
-- CORS: по умолчанию same-origin; список origins — только через `CORS_ALLOWED_ORIGINS`.
-- `/health` не раскрывает версию; `/metrics` опционально защищён `METRICS_TOKEN`.
+- CORS: по умолчанию CORS не включается (same-origin); список origins — только через `CORS_ALLOWED_ORIGINS` (кроме `/t/*`, где разрешён `*` без cookies).
+- `/health` не раскрывает версию и возвращает HTTP 503 при `degraded` (БД/очередь); `/metrics` опционально защищён `METRICS_TOKEN`.
 - Бэкапы шифруются (AES-256-CBC/PBKDF2, пароль через stdin/файл), `.env` входит в архив; каталог обмена root-helper — 700, владелец uid backend.
 
 ## 7. Остаточные риски

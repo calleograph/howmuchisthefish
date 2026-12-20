@@ -57,6 +57,28 @@ async function waitHealth() {
   );
 }
 
+
+// V12-01/V12-05: ссылка письма переписана на /t/redirect?token=...&to=...&sig=...
+// (to — URL-кодированный лендинг /lp/<slug>?token=<подписанный>); поддержим и прямой вариант.
+function extractLandingToken(html, slug, base) {
+  const cleaned = String(html || '').replace(/&amp;/g, '&');
+  for (const m of cleaned.matchAll(/\/t\/redirect\?[^"'\s<>]+/g)) {
+    try {
+      const u = new URL(m[0], base);
+      const to = u.searchParams.get('to');
+      if (!to) continue;
+      const landing = new URL(to, base);
+      if (landing.pathname === `/lp/${slug}`) {
+        return landing.searchParams.get('token');
+      }
+    } catch {
+      // ignore malformed link
+    }
+  }
+  const direct = new RegExp(`/lp/${slug.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\?token=([^"&\\s<]+)`).exec(cleaned);
+  return direct ? decodeURIComponent(direct[1]) : null;
+}
+
 let passed = 0;
 async function step(name, fn) {
   try {
@@ -126,7 +148,9 @@ async function main() {
         templateId: templates.body[0].id,
         pageId,
         smtpConfigId: smtps.body[0].id,
-        employeeIds: [employees.body.items[0].id],
+        employeeIds: [
+          (employees.body.items.find((e) => e.isActive !== false) ?? employees.body.items[0]).id,
+        ],
         sendRateLimit: 600,
       },
     });
@@ -139,20 +163,21 @@ async function main() {
   });
 
   await step('письмо в Mailpit → лендинг → nonce → клик → форма с захватом', async () => {
+    const slug = `v11-smoke-${ts}`;
     const found = await waitFor(
       async () => {
         const list = await fetch(`${MAILPIT}/api/v1/messages?limit=50`).then((r) => r.json());
         for (const msg of list.messages || []) {
           const detail = await fetch(`${MAILPIT}/api/v1/message/${msg.ID}`).then((r) => r.json());
-          const m = new RegExp(`/lp/v11-smoke-${ts}\\?token=([^"&\\s<]+)`).exec(detail.HTML || '');
-          if (m) return decodeURIComponent(m[1]);
+          const token = extractLandingToken(detail.HTML || '', slug, BASE);
+          if (token) return token;
         }
         return null;
       },
       { timeout: 30000, interval: 500, label: 'письмо в Mailpit' },
     );
     signedToken = found;
-    const lp = await api('GET', `/lp/v11-smoke-${ts}?token=${encodeURIComponent(signedToken)}`);
+    const lp = await api('GET', `/lp/${slug}?token=${encodeURIComponent(signedToken)}`);
     assert.equal(lp.status, 200);
     assert.match(lp.headers.get('content-security-policy') || '', /sandbox/);
     const pageToken = /var TRACKING_TOKEN = "([^"]+)"/.exec(lp.text)?.[1];

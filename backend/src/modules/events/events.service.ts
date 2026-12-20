@@ -15,6 +15,7 @@ import { Principal, hasPermission } from '../auth/permissions';
 import { WebhooksService } from '../integrations/webhooks.service';
 import { GeoipService, normalizeIp } from '../geoip/geoip.service';
 import { isLikelyAutomatedScanner } from './bot-detection';
+import { csvCell } from '../../common/csv';
 
 export type TrackableEventType =
   | 'email_opened'
@@ -149,10 +150,40 @@ export class EventsService {
     });
   }
 
+  // Тестовый токен из тестовой отправки письма (V12-03): test:<campaignId>:<pageId>.
+  // Не ведёт к реальной цели и не записывает события; разрешён только для
+  // просмотра публичной страницы (allowTest), без nonce/трекинга.
+  private parseTestToken(rawToken: string) {
+    if (!rawToken.startsWith('test:')) return null;
+    const parts = rawToken.split(':');
+    if (parts.length !== 3 || !parts[1] || !parts[2]) return null;
+    return { campaignId: parts[1], pageId: parts[2] };
+  }
+
   /** Проверяет подпись токена и возвращает цель (или null). */
-  async resolveTarget(signedToken: string | undefined | null) {
+  async resolveTarget(
+    signedToken: string | undefined | null,
+    opts: { allowTest?: boolean } = {},
+  ) {
     const rawToken = this.signer.verifySignedToken(signedToken);
     if (!rawToken) return null;
+    const test = this.parseTestToken(rawToken);
+    if (test) {
+      if (!opts.allowTest) return null;
+      const campaign = await this.prisma.campaign.findFirst({
+        where: { id: test.campaignId, deletedAt: null },
+        select: { id: true, pageId: true },
+      });
+      if (!campaign || campaign.pageId !== test.pageId) return null;
+      return {
+        target: {
+          id: `test:${campaign.id}`,
+          campaign: { id: campaign.id, pageId: campaign.pageId },
+        },
+        rawToken,
+        isTest: true,
+      };
+    }
     const target = await this.loadTarget(rawToken);
     if (!target) return null;
     return { target, rawToken };
@@ -165,6 +196,8 @@ export class EventsService {
   async createNonceForSignedToken(signedToken: string): Promise<string | null> {
     const rawToken = this.signer.verifySignedToken(signedToken);
     if (!rawToken) return null;
+    // Тестовые ссылки не получают nonce/скрипт трекинга — клики по ним не пишутся.
+    if (this.parseTestToken(rawToken)) return null;
     return this.signer.createNonce(rawToken);
   }
 
@@ -312,6 +345,9 @@ export class EventsService {
       eventType,
     );
     if (existing) {
+      if (params.type === 'link_clicked' || params.type === 'form_submitted') {
+        await this.ensureImplicitOpen(campaign.id, target.id);
+      }
       const redirectUrl = await this.applyPostActions(
         campaign,
         target,
@@ -334,6 +370,9 @@ export class EventsService {
       },
     });
 
+    if (params.type === 'link_clicked' || params.type === 'form_submitted') {
+      await this.ensureImplicitOpen(campaign.id, target.id);
+    }
     const redirectUrl = await this.applyPostActions(
       campaign,
       target,
@@ -350,6 +389,22 @@ export class EventsService {
       occurredAt: new Date().toISOString(),
     });
     return { recorded: true, redirectUrl };
+  }
+
+  /**
+   * Implicit open (ADR-0017): клик/форма считаются открытием письма, даже если
+   * пиксель не загрузился (блокировщик изображений). Создаём EMAIL_OPENED один раз.
+   */
+  private async ensureImplicitOpen(campaignId: string, targetId: string) {
+    const existing = await this.prisma.campaignEvent.findFirst({
+      where: { targetId, type: 'EMAIL_OPENED' },
+      select: { id: true },
+    });
+    if (!existing) {
+      await this.prisma.campaignEvent.create({
+        data: { campaignId, targetId, type: 'EMAIL_OPENED' },
+      });
+    }
   }
 
   private async findDuplicate(
@@ -424,6 +479,7 @@ export class EventsService {
       'FORM_SUBMITTED',
     );
     if (duplicate) {
+      await this.ensureImplicitOpen(campaign.id, target.id);
       const redirectUrl = await this.applyPostActions(
         campaign,
         target,
@@ -472,6 +528,7 @@ export class EventsService {
       }
     }
 
+    await this.ensureImplicitOpen(campaign.id, target.id);
     const redirectUrl = await this.applyPostActions(
       campaign,
       target,
@@ -893,18 +950,6 @@ export class EventsService {
       events: rows,
     };
     if (format === 'csv') {
-      const esc = (v: unknown) => {
-        let s =
-          v === null || v === undefined
-            ? ''
-            : typeof v === 'string'
-              ? v
-              : JSON.stringify(v);
-        // Защита от формул в табличных редакторах: значения из пользовательских
-        // данных (User-Agent и т.п.) не должны начинаться с = + - @.
-        if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
-        return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
-      };
       const header =
         'createdAt,type,ip,country,region,city,lat,lon,internal,credentials,userAgent';
       const lines = rows.map((r) =>
@@ -921,7 +966,7 @@ export class EventsService {
           r.credentials,
           r.userAgent,
         ]
-          .map(esc)
+          .map(csvCell)
           .join(','),
       );
       return {

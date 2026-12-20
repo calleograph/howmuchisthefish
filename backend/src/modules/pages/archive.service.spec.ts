@@ -9,7 +9,15 @@ jest.mock('../auth/auth.service', () => ({
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 import AdmZip = require('adm-zip');
-import { mkdtempSync, readFileSync, rmSync } from 'fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import {
@@ -163,6 +171,115 @@ describe('ZIP-архивы учебных страниц', () => {
         .sort();
       expect(names).toEqual(['css/app.css', 'img/logo.svg', 'index.html']);
       expect(outZip.readAsText('index.html')).toContain('Вход');
+    } finally {
+      rmSync(storage, { recursive: true, force: true });
+    }
+  });
+
+  it('replaceArchive заменяет ассеты и HTML, сохраняет slug и удаляет backup', async () => {
+    const storage = mkdtempSync(join(tmpdir(), 'hmf-replace-'));
+    const page: any = {
+      id: 'page-1',
+      slug: 'keep-slug',
+      htmlSource: '<html>old</html>',
+    };
+    const prisma: any = {
+      landingPage: {
+        findUnique: jest.fn(async ({ where }: any) =>
+          where.id === 'page-1' ? page : null,
+        ),
+        update: jest.fn(async ({ data }: any) => Object.assign(page, data)),
+      },
+    };
+    const screenshots: any = { generate: jest.fn().mockResolvedValue(null) };
+    const auth: any = { audit: jest.fn() };
+    const config: any = {
+      get: (k: string, fb: string) => (k === 'STORAGE_ROOT' ? storage : fb),
+    };
+    const service = new PagesArchiveService(prisma, config, screenshots, auth);
+    const oldFile = join(storage, 'landing-assets', 'page-1', 'css', 'old.css');
+    mkdirSync(join(storage, 'landing-assets', 'page-1', 'css'), {
+      recursive: true,
+    });
+    writeFileSync(oldFile, 'old');
+    try {
+      const result = await service.replaceArchive(
+        'page-1',
+        buildZip({
+          'index.html':
+            '<html><head></head><body><form action="https://evil.example"></form></body></html>',
+          'css/new.css': 'new',
+          'js/app.js': 'console.log(1)',
+        }),
+        'admin-1',
+        '127.0.0.1',
+      );
+      expect(result.filesCount).toBe(2);
+      expect(page.slug).toBe('keep-slug');
+      expect(page.htmlSource).toContain('<base href="/lp/keep-slug/">');
+      expect(page.htmlSource).toContain('<form action="" method="post">');
+      expect(page.htmlSource).not.toContain('https://evil.example');
+      expect(existsSync(oldFile)).toBe(false);
+      expect(
+        readFileSync(
+          join(storage, 'landing-assets', 'page-1', 'css', 'new.css'),
+          'utf8',
+        ),
+      ).toBe('new');
+      expect(readdirSync(join(storage, 'landing-assets'))).toEqual(['page-1']);
+      expect(auth.audit).toHaveBeenCalledWith(
+        'admin-1',
+        'page.archive_replaced',
+        'LandingPage',
+        'page-1',
+        { slug: 'keep-slug', files: 2, bytes: expect.any(Number) },
+        '127.0.0.1',
+      );
+    } finally {
+      rmSync(storage, { recursive: true, force: true });
+    }
+  });
+
+  it('replaceArchive откатывает старые ассеты и HTML при ошибке БД и убирает staging/backup', async () => {
+    const storage = mkdtempSync(join(tmpdir(), 'hmf-replace-fail-'));
+    const page: any = {
+      id: 'page-1',
+      slug: 'keep-slug',
+      htmlSource: '<html>old</html>',
+    };
+    const prisma: any = {
+      landingPage: {
+        findUnique: jest.fn(async () => page),
+        update: jest.fn().mockRejectedValue(new Error('db down')),
+      },
+    };
+    const screenshots: any = { generate: jest.fn() };
+    const auth: any = { audit: jest.fn() };
+    const config: any = {
+      get: (k: string, fb: string) => (k === 'STORAGE_ROOT' ? storage : fb),
+    };
+    const service = new PagesArchiveService(prisma, config, screenshots, auth);
+    const oldFile = join(storage, 'landing-assets', 'page-1', 'css', 'old.css');
+    mkdirSync(join(storage, 'landing-assets', 'page-1', 'css'), {
+      recursive: true,
+    });
+    writeFileSync(oldFile, 'old');
+    try {
+      await expect(
+        service.replaceArchive(
+          'page-1',
+          buildZip({ 'index.html': '<html>new</html>', 'css/new.css': 'new' }),
+          'admin-1',
+        ),
+      ).rejects.toThrow('db down');
+      expect(readFileSync(oldFile, 'utf8')).toBe('old');
+      expect(
+        existsSync(join(storage, 'landing-assets', 'page-1', 'css', 'new.css')),
+      ).toBe(false);
+      expect(readdirSync(join(storage, 'landing-assets'))).toEqual(['page-1']);
+      expect(page.htmlSource).toBe('<html>old</html>');
+      expect(screenshots.generate).not.toHaveBeenCalled();
+      expect(auth.audit).not.toHaveBeenCalled();
     } finally {
       rmSync(storage, { recursive: true, force: true });
     }

@@ -1,4 +1,11 @@
 import { AdapterResult, SyncedUser } from './sync.types';
+import {
+  allowedHostsFromEnv,
+  assertOutboundHttpUrl,
+  isAllowedHost,
+  pinnedFetch,
+  type OutboundUrlOptions,
+} from '../../common/outbound-url';
 
 export interface ODataConfig {
   url?: string;
@@ -77,10 +84,13 @@ function mapItem(
   result.users.push(user);
 }
 
+export type ODataFetchOptions = OutboundUrlOptions;
+
 export async function fetchODataUsers(
   config: ODataConfig,
   secret?: string,
   fetchImpl: typeof fetch = fetch,
+  options: ODataFetchOptions = {},
 ): Promise<AdapterResult> {
   if (
     !config ||
@@ -91,6 +101,15 @@ export async function fetchODataUsers(
       'OData: в config.url должен быть указан http(s)-адрес сервиса',
     );
   }
+  let initial: URL;
+  try {
+    initial = await assertOutboundHttpUrl(config.url, options);
+  } catch (err) {
+    throw new Error(
+      `OData: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+  const allowedHosts = options.allowedHosts ?? allowedHostsFromEnv();
   const result: AdapterResult = { users: [], errors: [], pages: 0, skipped: 0 };
   const headers: Record<string, string> = { Accept: 'application/json' };
   if (secret) headers.Authorization = `Bearer ${secret}`;
@@ -99,16 +118,64 @@ export async function fetchODataUsers(
   let page = 0;
 
   while (url && page < MAX_PAGES) {
+    if (page > 0) {
+      let nextUrl: URL;
+      try {
+        nextUrl = new URL(url);
+      } catch {
+        result.errors.push('OData: некорректная ссылка следующей страницы');
+        url = undefined;
+        break;
+      }
+      if (
+        nextUrl.origin !== initial.origin &&
+        !isAllowedHost(nextUrl.hostname, allowedHosts)
+      ) {
+        result.errors.push(
+          'OData: ссылка следующей страницы ведёт на неразрешённый origin',
+        );
+        url = undefined;
+        break;
+      }
+      try {
+        await assertOutboundHttpUrl(nextUrl.toString(), options);
+      } catch (err) {
+        result.errors.push(
+          `OData: ссылка следующей страницы отклонена — ${err instanceof Error ? err.message : String(err)}`,
+        );
+        url = undefined;
+        break;
+      }
+    }
     page++;
     let res: Response;
     try {
-      res = await fetchImpl(url, { method: 'GET', headers });
+      // В рабочем режиме (без подменённого fetchImpl в тестах) соединение
+      // пиннится к проверенному IP — защита от DNS rebinding.
+      const usePinned = fetchImpl === fetch;
+      res = usePinned
+        ? await pinnedFetch(
+            url,
+            { method: 'GET', headers, timeoutMs: 15_000 },
+            options,
+          )
+        : await fetchImpl(url, {
+            method: 'GET',
+            headers,
+            redirect: 'manual',
+          });
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       if (page === 1)
         throw new Error(`OData: не удалось подключиться — ${message}`);
       result.errors.push(
         `OData: сетевая ошибка на странице ${page} — ${message}`,
+      );
+      break;
+    }
+    if (res.status >= 300 && res.status < 400) {
+      result.errors.push(
+        `OData: редиректы не поддерживаются (HTTP ${res.status})`,
       );
       break;
     }

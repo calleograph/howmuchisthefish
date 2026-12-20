@@ -7,6 +7,29 @@ interface Cached<T> {
   value: T;
 }
 
+interface PeriodExtras {
+  sentSeries: {
+    granularity: 'week' | 'month';
+    points: Array<{ period: string; sent: number }>;
+  };
+  responseTime: {
+    clickMedianMinutes: number | null;
+    reportMedianMinutes: number | null;
+    clickSamples: number;
+    reportSamples: number;
+  };
+  repeatOffenders: Array<{
+    employeeId: string;
+    email: string | null;
+    fullName: string;
+    department: string | null;
+    incidents: number;
+    campaigns: number;
+    lastIncidentAt: string;
+  }>;
+  coverage: { sentTargets: number; activeEmployees: number; percent: number };
+}
+
 const CACHE_TTL_MS = 30_000;
 const STAGE_ORDER = [
   'course',
@@ -59,25 +82,49 @@ export class AnalyticsService {
     });
   }
 
-  async overview() {
-    return this.cached('overview', async () => {
+  async overview(from: Date | null = null, to: Date | null = null) {
+    const cacheKey = `overview:${from ? from.toISOString() : ''}:${to ? to.toISOString() : ''}`;
+    return this.cached(cacheKey, async () => {
       const [campaigns, employees] = await Promise.all([
         this.prisma.campaign.count({ where: { deletedAt: null } }),
         this.prisma.employee.count({ where: { isActive: true } }),
       ]);
-      const agg = await this.aggregate({});
+      const agg = await this.aggregate(
+        {},
+        { from, to },
+        { activeEmployees: employees },
+      );
       return {
         totals: { campaigns, employees, targets: agg.totalTargets },
         ...agg,
+        period: {
+          from: from ? from.toISOString() : null,
+          to: to ? to.toISOString() : null,
+        },
       };
     });
   }
 
-  private async aggregate(scope: { campaignId?: string }) {
+  private async aggregate(
+    scope: { campaignId?: string },
+    period?: { from?: Date | null; to?: Date | null },
+    extras?: { activeEmployees: number },
+  ) {
     const where = scope.campaignId
       ? { campaignId: scope.campaignId }
       : { campaign: { deletedAt: null } };
-    const targets = await this.prisma.campaignTarget.findMany({
+    const periodFrom = period?.from ?? null;
+    const periodTo = period?.to ?? null;
+    const periodActive = !!(periodFrom || periodTo);
+    const periodWhere = periodActive
+      ? {
+          createdAt: {
+            ...(periodFrom ? { gte: periodFrom } : {}),
+            ...(periodTo ? { lte: periodTo } : {}),
+          },
+        }
+      : undefined;
+    const rawTargets = await this.prisma.campaignTarget.findMany({
       where,
       include: {
         employee: {
@@ -90,6 +137,7 @@ export class AnalyticsService {
           },
         },
         events: {
+          ...(periodWhere ? { where: periodWhere } : {}),
           orderBy: { createdAt: 'asc' },
           select: {
             id: true,
@@ -107,6 +155,20 @@ export class AnalyticsService {
         },
       },
     });
+    const targets = periodActive
+      ? rawTargets
+          .map((t) => ({
+            ...t,
+            events: t.events.filter((ev) => {
+              const ts = new Date(ev.createdAt).getTime();
+              return (
+                (!periodFrom || ts >= periodFrom.getTime()) &&
+                (!periodTo || ts <= periodTo.getTime())
+              );
+            }),
+          }))
+          .filter((t) => t.events.length > 0)
+      : rawTargets;
 
     const actionCounts = {
       sent: 0,
@@ -349,6 +411,14 @@ export class AnalyticsService {
       .filter((c) => c.compromised > 0 || c.events > 0)
       .slice(0, 5);
 
+    const periodExtras: Partial<PeriodExtras> = extras
+      ? this.computePeriodExtras(
+          targets,
+          { from: periodFrom, to: periodTo },
+          extras.activeEmployees,
+        )
+      : {};
+
     return {
       totalTargets,
       actions: actionCounts,
@@ -404,6 +474,175 @@ export class AnalyticsService {
       geoSummary: { internalEvents, locatedEvents, unlocatedEvents },
       compromised: compromised.slice(0, 200),
       hotSpots: { cities: hotCities, departments: hotDepartments },
+      ...periodExtras,
     };
+  }
+
+  private computePeriodExtras(
+    targets: Array<{
+      id: string;
+      campaignId?: string | null;
+      employee?: {
+        id?: string | null;
+        email?: string | null;
+        firstName?: string | null;
+        lastName?: string | null;
+        department?: string | null;
+      } | null;
+      events: Array<{ type: string; createdAt: Date | string }>;
+    }>,
+    period: { from: Date | null; to: Date | null },
+    activeEmployees: number,
+  ): PeriodExtras {
+    const DAY_MS = 86_400_000;
+    const round1 = (n: number) => Math.round(n * 10) / 10;
+
+    // Серия EMAIL_SENT: неделя (пн YYYY-MM-DD) для периодов ≤183 дней, иначе месяц.
+    let granularity: 'week' | 'month' = 'month';
+    if (period.from && period.to) {
+      const spanDays = Math.max(
+        1,
+        Math.ceil((period.to.getTime() - period.from.getTime()) / DAY_MS),
+      );
+      granularity = spanDays <= 183 ? 'week' : 'month';
+    }
+    const buckets = new Map<string, number>();
+    for (const t of targets) {
+      for (const ev of t.events) {
+        if (ev.type !== 'EMAIL_SENT') continue;
+        const d = new Date(ev.createdAt);
+        let key: string;
+        if (granularity === 'week') {
+          const monday = new Date(
+            Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()),
+          );
+          const offset = (monday.getUTCDay() + 6) % 7;
+          monday.setUTCDate(monday.getUTCDate() - offset);
+          key = monday.toISOString().slice(0, 10);
+        } else {
+          key = d.toISOString().slice(0, 7);
+        }
+        buckets.set(key, (buckets.get(key) ?? 0) + 1);
+      }
+    }
+    const sentSeries = {
+      granularity,
+      points: [...buckets.entries()]
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([key, sent]) => ({ period: key, sent })),
+    };
+
+    // Время реакции: от первого EMAIL_SENT цели до первого LINK_CLICKED/REPORTED_PHISHING.
+    const firstTime = (
+      events: Array<{ type: string; createdAt: Date | string }>,
+      type: string,
+    ): number | null => {
+      let min: number | null = null;
+      for (const ev of events) {
+        if (ev.type !== type) continue;
+        const ts = new Date(ev.createdAt).getTime();
+        if (min === null || ts < min) min = ts;
+      }
+      return min;
+    };
+    const clickDiffs: number[] = [];
+    const reportDiffs: number[] = [];
+    for (const t of targets) {
+      const sentAt = firstTime(t.events, 'EMAIL_SENT');
+      if (sentAt === null) continue;
+      const clickAt = firstTime(t.events, 'LINK_CLICKED');
+      if (clickAt !== null && clickAt >= sentAt) {
+        clickDiffs.push((clickAt - sentAt) / 60000);
+      }
+      const reportAt = firstTime(t.events, 'REPORTED_PHISHING');
+      if (reportAt !== null && reportAt >= sentAt) {
+        reportDiffs.push((reportAt - sentAt) / 60000);
+      }
+    }
+    const median = (values: number[]): number | null => {
+      if (values.length === 0) return null;
+      const sorted = [...values].sort((a, b) => a - b);
+      const mid = Math.floor(sorted.length / 2);
+      const m =
+        sorted.length % 2 === 1
+          ? sorted[mid]
+          : (sorted[mid - 1] + sorted[mid]) / 2;
+      return round1(m);
+    };
+    const responseTime = {
+      clickMedianMinutes: median(clickDiffs),
+      reportMedianMinutes: median(reportDiffs),
+      clickSamples: clickDiffs.length,
+      reportSamples: reportDiffs.length,
+    };
+
+    // Повторные нарушители: инциденты (уникальная пара targetId|campaignId) в ≥2 кампаниях.
+    const offenderMap = new Map<
+      string,
+      {
+        employeeId: string;
+        email: string | null;
+        fullName: string;
+        department: string | null;
+        incidentKeys: Set<string>;
+        campaigns: Set<string>;
+        lastIncidentAt: number;
+      }
+    >();
+    for (const t of targets) {
+      const em = t.employee;
+      if (!em?.id) continue;
+      const incidentEvents = t.events.filter(
+        (ev) => ev.type === 'LINK_CLICKED' || ev.type === 'FORM_SUBMITTED',
+      );
+      if (incidentEvents.length === 0) continue;
+      const campaignId = t.campaignId ?? '';
+      const entry = offenderMap.get(em.id) ?? {
+        employeeId: em.id,
+        email: em.email ?? null,
+        fullName: `${em.firstName ?? ''} ${em.lastName ?? ''}`.trim(),
+        department: em.department ?? null,
+        incidentKeys: new Set<string>(),
+        campaigns: new Set<string>(),
+        lastIncidentAt: -Infinity,
+      };
+      entry.incidentKeys.add(`${t.id}|${campaignId}`);
+      if (campaignId) entry.campaigns.add(campaignId);
+      for (const ev of incidentEvents) {
+        const ts = new Date(ev.createdAt).getTime();
+        if (ts > entry.lastIncidentAt) entry.lastIncidentAt = ts;
+      }
+      offenderMap.set(em.id, entry);
+    }
+    const repeatOffenders = [...offenderMap.values()]
+      .filter((o) => o.campaigns.size >= 2)
+      .map((o) => ({
+        employeeId: o.employeeId,
+        email: o.email,
+        fullName: o.fullName,
+        department: o.department,
+        incidents: o.incidentKeys.size,
+        campaigns: o.campaigns.size,
+        lastIncidentAt: new Date(o.lastIncidentAt).toISOString(),
+      }))
+      .sort(
+        (a, b) =>
+          b.incidents - a.incidents ||
+          new Date(b.lastIncidentAt).getTime() -
+            new Date(a.lastIncidentAt).getTime(),
+      )
+      .slice(0, 20);
+
+    const sentTargets = targets.filter((t) =>
+      t.events.some((ev) => ev.type === 'EMAIL_SENT'),
+    ).length;
+    const coverage = {
+      sentTargets,
+      activeEmployees,
+      percent:
+        activeEmployees > 0 ? round1((sentTargets / activeEmployees) * 100) : 0,
+    };
+
+    return { sentSeries, responseTime, repeatOffenders, coverage };
   }
 }

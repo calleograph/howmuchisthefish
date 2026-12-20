@@ -25,6 +25,26 @@ jobs:
       - run: npm run lint
       - run: npx tsc --noEmit -p tsconfig.json
       - run: npm run build
+      - name: Проверка публичных путей OpenAPI (docs/openapi.json)
+        run: |
+          node -e "
+            const d = require('../docs/openapi.json');
+            const paths = Object.keys(d.paths || {});
+            if (!paths.includes('/warning/{token}')) {
+              console.error('В docs/openapi.json нет /warning/{token}');
+              process.exit(1);
+            }
+            if (paths.some((p) => p.startsWith('/api/warning/'))) {
+              console.error('В docs/openapi.json есть лишний /api/warning/ (публичный маршрут вне /api)');
+              process.exit(1);
+            }
+            for (const pub of ['/health', '/metrics']) {
+              if (paths.some((p) => p.startsWith('/api' + pub))) {
+                console.error('В docs/openapi.json есть лишний /api' + pub);
+                process.exit(1);
+              }
+            }
+          "
       - name: Юнит-тесты (включая guard-тесты config-registry и RBAC)
         run: npm test
 
@@ -63,6 +83,13 @@ jobs:
         env:
           DATABASE_URL: postgresql://sap:ci_test_password@localhost:5432/sap
         run: npx prisma migrate deploy
+      - name: Проверка актуальности docs/openapi.json (генерация из кода)
+        env:
+          DATABASE_URL: postgresql://sap:ci_test_password@localhost:5432/sap
+        run: |
+          npm run openapi
+          cd ..
+          git diff --exit-code -- docs/openapi.json
       - name: E2E-сценарий (реальный сервер, pg-boss, SMTP и webhook приёмники)
         env:
           TEST_DATABASE_URL: postgresql://sap:ci_test_password@localhost:5432/sap
@@ -129,19 +156,19 @@ jobs:
           docker rm -f backend-selfcheck
 
   dependency-audit:
-    name: Аудит зависимостей (critical)
+    name: Аудит зависимостей (high/critical)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - name: Backend npm audit (production, critical)
+      - name: Backend npm audit (production, high/critical)
         working-directory: backend
-        run: npm audit --omit=dev --audit-level=critical
-      - name: Frontend npm audit (production, critical)
+        run: npm audit --omit=dev --audit-level=high
+      - name: Frontend npm audit (production, high/critical)
         working-directory: frontend
-        run: npm audit --omit=dev --audit-level=critical
+        run: npm audit --omit=dev --audit-level=high
 
   private-data-scan:
     name: Сканер приватных данных (белый список)

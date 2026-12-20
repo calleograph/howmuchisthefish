@@ -2,6 +2,7 @@ import {
   BadRequestException,
   Body,
   Controller,
+  Delete,
   Get,
   NotFoundException,
   Param,
@@ -26,6 +27,7 @@ import type { Principal } from '../auth/permissions';
 import { ScreenshotService } from './screenshot.service';
 import { CreatePageDto, UpdatePageDto, CloneUrlDto } from './dto/page.dto';
 import { EXT_CONTENT_TYPE } from './asset-content-type';
+import { AuthService } from '../auth/auth.service';
 
 @ApiTags('pages')
 @ApiBearerAuth()
@@ -35,6 +37,7 @@ export class PagesController {
     private readonly pages: PagesService,
     private readonly screenshots: ScreenshotService,
     private readonly pagesArchive: PagesArchiveService,
+    private readonly auth: AuthService,
   ) {}
 
   @Get()
@@ -68,6 +71,10 @@ export class PagesController {
       'Content-Type',
       EXT_CONTENT_TYPE[ext] ?? 'application/octet-stream',
     );
+    res.set('X-Content-Type-Options', 'nosniff');
+    res.set('Content-Security-Policy', "sandbox; default-src 'none'");
+    res.set('Referrer-Policy', 'no-referrer');
+    res.set('Cache-Control', 'no-store');
     createReadStream(filePath).pipe(res);
   }
 
@@ -160,8 +167,24 @@ export class PagesController {
   // "Граббер страниц" про ограничения (CSP/anti-cloning/authwalled сайты).
   @Permissions('content:manage')
   @Post('clone-preview')
-  clonePreview(@Body() dto: CloneUrlDto) {
-    return this.pages.clonePreview(dto.url);
+  async clonePreview(
+    @Body() dto: CloneUrlDto,
+    @Req() req: Request & { user: Principal },
+  ) {
+    const result = await this.pages.clonePreview(dto.url);
+    await this.auth.audit(
+      req.user.id,
+      'clone.preview',
+      'LandingPage',
+      null,
+      {
+        url: dto.url,
+        sourceUrl: result.sourceUrl,
+        assetCount: result.assetCount,
+      },
+      req.ip,
+    );
+    return result;
   }
 
   @Permissions('content:manage')
@@ -180,5 +203,34 @@ export class PagesController {
   @Post(':id/archive')
   archive(@Param('id') id: string) {
     return this.pages.archive(id);
+  }
+
+  @Permissions('content:manage')
+  @ApiConsumes('multipart/form-data')
+  @UseInterceptors(
+    FileInterceptor('file', {
+      limits: { fileSize: 10 * 1024 * 1024 },
+    }),
+  )
+  @Post(':id/replace-archive')
+  replaceArchive(
+    @Param('id') id: string,
+    @UploadedFile() file: Express.Multer.File,
+    @Req() req: Request & { user: Principal },
+  ) {
+    if (!file?.buffer?.length)
+      throw new BadRequestException('ZIP-файл не передан');
+    return this.pagesArchive.replaceArchive(
+      id,
+      file.buffer,
+      req.user.id,
+      req.ip,
+    );
+  }
+
+  @Permissions('content:manage')
+  @Delete(':id')
+  delete(@Param('id') id: string, @Req() req: Request & { user: Principal }) {
+    return this.pages.delete(id, req.user.id, req.ip);
   }
 }

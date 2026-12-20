@@ -1,6 +1,7 @@
-import { Controller, Get, Param } from '@nestjs/common';
+import { Controller, Get, Param, Query } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { Permissions } from '../auth/permissions.decorator';
+import { parsePeriodQuery } from '../../common/period';
 import { AnalyticsService } from './analytics.service';
 
 @ApiTags('analytics')
@@ -11,8 +12,9 @@ export class AnalyticsController {
   constructor(private readonly analytics: AnalyticsService) {}
 
   @Get('overview')
-  overview() {
-    return this.analytics.overview();
+  overview(@Query('from') from?: string, @Query('to') to?: string) {
+    const period = parsePeriodQuery(from, to);
+    return this.analytics.overview(period.from, period.to);
   }
 
   @Get('campaigns/:id')

@@ -490,9 +490,44 @@ model EmailDispatch {
   sentAt       DateTime?
   createdAt    DateTime         @default(now())
   updatedAt    DateTime         @updatedAt
+  attempts     EmailDispatchAttempt[]
 
   @@index([campaignId, state])
   @@map("email_dispatches")
+}
+
+// История попыток доставки (ADR-0016): каждая фактическая попытка отправки,
+// ручная сверка «отправлено» с evidence, ошибка и время завершения.
+model EmailDispatchAttempt {
+  id         String        @id @default(uuid())
+  dispatchId String
+  dispatch   EmailDispatch @relation(fields: [dispatchId], references: [id], onDelete: Cascade)
+  attempt    Int
+  outcome    String // ACTIVE | ACCEPTED | NOT_ACCEPTED | UNKNOWN | MANUAL_SENT
+  error      String?
+  comment    String?
+  startedAt  DateTime      @default(now())
+  finishedAt DateTime?
+  createdAt  DateTime      @default(now())
+
+  @@index([dispatchId, createdAt])
+  @@map("email_dispatch_attempts")
+}
+
+// Идемпотентность пакетного повтора доставок (ADR-0016): requestId уникален
+// в пределах кампании; повтор с тем же requestId возвращает сохранённый результат.
+model EmailDispatchRetryRequest {
+  id          String   @id @default(uuid())
+  campaignId  String
+  requestId   String
+  fingerprint String
+  result      Json
+  createdBy   String?
+  createdAt   DateTime @default(now())
+
+  @@unique([campaignId, requestId])
+  @@index([campaignId, createdAt])
+  @@map("email_dispatch_retry_requests")
 }
 
 model FollowUpRule {

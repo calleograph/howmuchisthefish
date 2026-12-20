@@ -9,15 +9,21 @@
  * Playwright, который и так тяжёлый; добавлять Express ради одного роута
  * не нужно.
  */
-const http = require('http');
-const crypto = require('crypto');
-const { chromium } = require('playwright-core');
-const { assertPublicHttpUrl } = require('./url-policy');
-const { createSafeProxyServer } = require('./safe-proxy');
+const http = require("http");
+const { chromium } = require("playwright-core");
+const { assertPublicHttpUrl } = require("./url-policy");
+const { createSafeProxyServer } = require("./safe-proxy");
+const { isAuthorizedToken } = require("./auth");
 
 const PORT = process.env.PORT || 4000;
-const INTERNAL_TOKEN = process.env.INTERNAL_TOKEN || '';
-const CHROMIUM_NO_SANDBOX = process.env.CHROMIUM_NO_SANDBOX === 'true';
+const INTERNAL_TOKEN = process.env.INTERNAL_TOKEN || "";
+const CHROMIUM_NO_SANDBOX = process.env.CHROMIUM_NO_SANDBOX === "true";
+if (!INTERNAL_TOKEN) {
+  console.error(
+    "INTERNAL_TOKEN не задан — screenshot-service отказывается запускаться (fail-closed, ADR-0018).",
+  );
+  process.exit(1);
+}
 
 const MAX_JSON_BODY_BYTES = 1024 * 1024; // 1 МБ
 const MAX_HTML_BYTES = 5 * 1024 * 1024; // 5 МБ
@@ -42,8 +48,8 @@ function startSafeProxy() {
   if (!proxyPortPromise) {
     const proxy = createSafeProxyServer();
     proxyPortPromise = new Promise((resolve, reject) => {
-      proxy.once('error', reject);
-      proxy.listen(0, '127.0.0.1', () => resolve(proxy.address().port));
+      proxy.once("error", reject);
+      proxy.listen(0, "127.0.0.1", () => resolve(proxy.address().port));
     });
   }
   return proxyPortPromise;
@@ -54,12 +60,12 @@ function getBrowser() {
   if (!browserPromise) {
     browserPromise = (async () => {
       const proxyPort = await startSafeProxy();
-      const args = CHROMIUM_NO_SANDBOX ? ['--no-sandbox'] : [];
+      const args = CHROMIUM_NO_SANDBOX ? ["--no-sandbox"] : [];
       return chromium.launch({
         args,
         proxy: {
           server: `http://127.0.0.1:${proxyPort}`,
-          bypass: '<-loopback>',
+          bypass: "<-loopback>",
         },
       });
     })().catch((err) => {
@@ -71,13 +77,7 @@ function getBrowser() {
 }
 
 function isAuthorized(req) {
-  if (!INTERNAL_TOKEN) return true;
-  const provided = req.headers['x-internal-token'];
-  if (typeof provided !== 'string') return false;
-  const expectedBuf = Buffer.from(INTERNAL_TOKEN, 'utf8');
-  const providedBuf = Buffer.from(provided, 'utf8');
-  if (expectedBuf.length !== providedBuf.length) return false;
-  return crypto.timingSafeEqual(expectedBuf, providedBuf);
+  return isAuthorizedToken(req.headers["x-internal-token"], INTERNAL_TOKEN);
 }
 
 // Семафор: не больше MAX_CONCURRENT_TASKS тяжёлых задач Chromium одновременно.
@@ -114,7 +114,7 @@ function withTimeout(promise, ms, message) {
 
 function sendJson(res, status, payload) {
   if (res.headersSent) return;
-  res.writeHead(status, { 'Content-Type': 'application/json' });
+  res.writeHead(status, { "Content-Type": "application/json" });
   res.end(JSON.stringify(payload));
 }
 
@@ -128,53 +128,62 @@ function readJsonBody(req) {
       done = true;
       reject(err);
     };
-    req.on('data', (chunk) => {
+    req.on("data", (chunk) => {
       if (done) return;
       size += chunk.length;
       if (size > MAX_JSON_BODY_BYTES) {
-        fail(new HttpError(413, 'Слишком большое тело запроса (лимит 1 МБ)'));
+        fail(new HttpError(413, "Слишком большое тело запроса (лимит 1 МБ)"));
         req.resume();
         return;
       }
       chunks.push(chunk);
     });
-    req.on('end', () => {
+    req.on("end", () => {
       if (done) return;
       done = true;
       try {
-        resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+        resolve(JSON.parse(Buffer.concat(chunks).toString("utf8")));
       } catch {
-        reject(new HttpError(400, 'Некорректный JSON'));
+        reject(new HttpError(400, "Некорректный JSON"));
       }
     });
-    req.on('error', (err) => fail(err));
-    req.on('aborted', () => fail(new HttpError(400, 'Запрос прерван')));
+    req.on("error", (err) => fail(err));
+    req.on("aborted", () => fail(new HttpError(400, "Запрос прерван")));
   });
 }
 
 // Общий размер скачиваемых ресурсов на одно клонирование — защита от
 // случайного/злонамеренного клонирования гигантского сайта, кладущего диск.
-const CLONEABLE_RESOURCE_TYPES = new Set(['stylesheet', 'image', 'font', 'script']);
+const CLONEABLE_RESOURCE_TYPES = new Set([
+  "stylesheet",
+  "image",
+  "font",
+  "script",
+]);
 
 // Второй уровень защиты (defense in depth) поверх safe-proxy: каждый URL
 // запроса страницы проверяется заново без кэша DNS (ADR-0011).
 async function installNetworkGuard(page, state) {
-  await page.route('**/*', async (route) => {
+  await page.route("**/*", async (route) => {
     try {
       const requestUrl = route.request().url();
       if (state.error) {
-        await route.abort('blockedbyclient').catch(() => {});
+        await route.abort("blockedbyclient").catch(() => {});
         return;
       }
-      let protocol = '';
+      let protocol = "";
       try {
         protocol = new URL(requestUrl).protocol;
       } catch {
-        await route.abort('blockedbyclient').catch(() => {});
+        await route.abort("blockedbyclient").catch(() => {});
         return;
       }
       // Локальные внутрибраузерные схемы не ходят в сеть.
-      if (protocol === 'data:' || protocol === 'blob:' || protocol === 'about:') {
+      if (
+        protocol === "data:" ||
+        protocol === "blob:" ||
+        protocol === "about:"
+      ) {
         await route.continue().catch(() => {});
         return;
       }
@@ -182,39 +191,39 @@ async function installNetworkGuard(page, state) {
         await withTimeout(
           assertPublicHttpUrl(requestUrl),
           REQUEST_TIMEOUT_MS,
-          'Проверка URL запроса превысила 10 с',
+          "Проверка URL запроса превысила 10 с",
         );
       } catch {
-        await route.abort('blockedbyclient').catch(() => {});
+        await route.abort("blockedbyclient").catch(() => {});
         return;
       }
       await route.continue().catch(() => {});
     } catch {
-      await route.abort('blockedbyclient').catch(() => {});
+      await route.abort("blockedbyclient").catch(() => {});
     }
   });
 }
 
 function extForContentType(contentType) {
-  const type = (contentType || '').split(';')[0].trim();
+  const type = (contentType || "").split(";")[0].trim();
   const map = {
-    'text/css': 'css',
-    'application/javascript': 'js',
-    'text/javascript': 'js',
-    'image/png': 'png',
-    'image/jpeg': 'jpg',
-    'image/gif': 'gif',
-    'image/svg+xml': 'svg',
-    'image/webp': 'webp',
-    'image/x-icon': 'ico',
-    'image/vnd.microsoft.icon': 'ico',
-    'font/woff2': 'woff2',
-    'font/woff': 'woff',
-    'font/ttf': 'ttf',
-    'application/font-woff2': 'woff2',
-    'application/font-woff': 'woff',
+    "text/css": "css",
+    "application/javascript": "js",
+    "text/javascript": "js",
+    "image/png": "png",
+    "image/jpeg": "jpg",
+    "image/gif": "gif",
+    "image/svg+xml": "svg",
+    "image/webp": "webp",
+    "image/x-icon": "ico",
+    "image/vnd.microsoft.icon": "ico",
+    "font/woff2": "woff2",
+    "font/woff": "woff",
+    "font/ttf": "ttf",
+    "application/font-woff2": "woff2",
+    "application/font-woff": "woff",
   };
-  return map[type] || 'bin';
+  return map[type] || "bin";
 }
 
 /**
@@ -235,7 +244,7 @@ async function cloneWithLocalAssets(page, url, state) {
   let totalBytes = 0;
   let nextIndex = 0;
 
-  page.on('response', (response) => {
+  page.on("response", (response) => {
     const task = (async () => {
       try {
         const request = response.request();
@@ -246,40 +255,50 @@ async function cloneWithLocalAssets(page, url, state) {
         if (urlToFilename.has(resourceUrl)) return;
 
         const headers = response.headers();
-        const declaredLength = Number(headers['content-length']);
-        if (Number.isFinite(declaredLength) && declaredLength > MAX_ASSET_BYTES) {
-          state.error = new HttpError(413, 'Ресурс превышает лимит 5 МБ');
+        const declaredLength = Number(headers["content-length"]);
+        if (
+          Number.isFinite(declaredLength) &&
+          declaredLength > MAX_ASSET_BYTES
+        ) {
+          state.error = new HttpError(413, "Ресурс превышает лимит 5 МБ");
           return;
         }
 
         const buffer = await withTimeout(
           response.body(),
           REQUEST_TIMEOUT_MS,
-          'Загрузка ресурса превысила 10 с',
+          "Загрузка ресурса превысила 10 с",
         );
         if (buffer.length > MAX_ASSET_BYTES) {
-          state.error = new HttpError(413, 'Ресурс превышает лимит 5 МБ');
+          state.error = new HttpError(413, "Ресурс превышает лимит 5 МБ");
           return;
         }
         if (assets.length >= MAX_ASSETS) {
-          state.error = new HttpError(413, 'Превышен лимит количества ресурсов (150)');
+          state.error = new HttpError(
+            413,
+            "Превышен лимит количества ресурсов (150)",
+          );
           return;
         }
         if (totalBytes + buffer.length > MAX_TOTAL_ASSET_BYTES) {
-          state.error = new HttpError(413, 'Превышен суммарный лимит ресурсов (25 МБ)');
+          state.error = new HttpError(
+            413,
+            "Превышен суммарный лимит ресурсов (25 МБ)",
+          );
           return;
         }
         totalBytes += buffer.length;
 
-        const contentType = headers['content-type'] || '';
+        const contentType = headers["content-type"] || "";
         const ext = extForContentType(contentType);
         const filename = `asset-${nextIndex++}.${ext}`;
         urlToFilename.set(resourceUrl, filename);
         assets.push({
           originalUrl: resourceUrl,
           filename,
-          contentType: contentType.split(';')[0].trim() || 'application/octet-stream',
-          dataBase64: buffer.toString('base64'),
+          contentType:
+            contentType.split(";")[0].trim() || "application/octet-stream",
+          dataBase64: buffer.toString("base64"),
         });
       } catch {
         // Отдельный ресурс не скачался (CORS/сбой сети/редирект/таймаут) —
@@ -296,7 +315,10 @@ async function cloneWithLocalAssets(page, url, state) {
     // дорендериться (SPA с формой входа, подгружаемой через JS), иначе
     // клонируем пустой корневой div вместо реальной формы.
     try {
-      await page.goto(url, { waitUntil: 'networkidle', timeout: OPERATION_TIMEOUT_MS });
+      await page.goto(url, {
+        waitUntil: "networkidle",
+        timeout: OPERATION_TIMEOUT_MS,
+      });
     } catch (err) {
       if (state.error) throw state.error;
       throw err;
@@ -316,19 +338,25 @@ async function cloneWithLocalAssets(page, url, state) {
     await page.evaluate((entries) => {
       const map = new Map(entries);
       const rewrite = (el, attr) => {
-        const absolute = el[attr === 'href' ? 'href' : 'src']; // DOM-свойство возвращает уже разрешённый абсолютный URL
+        const absolute = el[attr === "href" ? "href" : "src"]; // DOM-свойство возвращает уже разрешённый абсолютный URL
         const filename = map.get(absolute);
         if (filename) el.setAttribute(attr, `assets/${filename}`);
       };
-      document.querySelectorAll('link[rel="stylesheet"]').forEach((el) => rewrite(el, 'href'));
-      document.querySelectorAll('script[src]').forEach((el) => rewrite(el, 'src'));
-      document.querySelectorAll('img[src]').forEach((el) => rewrite(el, 'src'));
-      document.querySelectorAll('source[src]').forEach((el) => rewrite(el, 'src'));
+      document
+        .querySelectorAll('link[rel="stylesheet"]')
+        .forEach((el) => rewrite(el, "href"));
+      document
+        .querySelectorAll("script[src]")
+        .forEach((el) => rewrite(el, "src"));
+      document.querySelectorAll("img[src]").forEach((el) => rewrite(el, "src"));
+      document
+        .querySelectorAll("source[src]")
+        .forEach((el) => rewrite(el, "src"));
     }, urlToFilenameEntries);
 
     const html = await page.content();
-    if (Buffer.byteLength(html, 'utf8') > MAX_HTML_BYTES) {
-      throw new HttpError(413, 'HTML превышает лимит 5 МБ');
+    if (Buffer.byteLength(html, "utf8") > MAX_HTML_BYTES) {
+      throw new HttpError(413, "HTML превышает лимит 5 МБ");
     }
     return { html, assets };
   } finally {
@@ -354,20 +382,20 @@ function handleError(res, err) {
     sendJson(res, err.status, { error: err.message });
     return;
   }
-  if (err && err.name === 'TimeoutError') {
-    sendJson(res, 504, { error: 'Превышен таймаут операции' });
+  if (err && err.name === "TimeoutError") {
+    sendJson(res, 504, { error: "Превышен таймаут операции" });
     return;
   }
   // Не отдаём и не логируем содержимое страниц/подробности внутренних сбоев.
-  sendJson(res, 500, { error: 'Внутренняя ошибка сервиса' });
+  sendJson(res, 500, { error: "Внутренняя ошибка сервиса" });
 }
 
 async function handleClone(req, res) {
   try {
     const body = await readJsonBody(req);
     const { url } = body || {};
-    if (!url || typeof url !== 'string') {
-      throw new HttpError(400, 'Поле url обязательно');
+    if (!url || typeof url !== "string") {
+      throw new HttpError(400, "Поле url обязательно");
     }
     const parsed = await validateInitialUrl(url);
 
@@ -384,7 +412,7 @@ async function handleClone(req, res) {
         const { html, assets } = await withTimeout(
           cloneWithLocalAssets(page, parsed.href, state),
           OPERATION_TIMEOUT_MS,
-          'Клонирование страницы превысило 20 с',
+          "Клонирование страницы превысило 20 с",
         );
         sendJson(res, 200, { html, assets });
       } finally {
@@ -402,14 +430,14 @@ async function handleScreenshot(req, res) {
   try {
     const body = await readJsonBody(req);
     const { html, url } = body || {};
-    if (!html || typeof html !== 'string') {
-      throw new HttpError(400, 'Поле html обязательно');
+    if (!html || typeof html !== "string") {
+      throw new HttpError(400, "Поле html обязательно");
     }
-    if (Buffer.byteLength(html, 'utf8') > MAX_HTML_BYTES) {
-      throw new HttpError(413, 'HTML превышает лимит 5 МБ');
+    if (Buffer.byteLength(html, "utf8") > MAX_HTML_BYTES) {
+      throw new HttpError(413, "HTML превышает лимит 5 МБ");
     }
-    if (url !== undefined && url !== null && url !== '') {
-      if (typeof url !== 'string') throw new HttpError(400, 'Некорректный URL');
+    if (url !== undefined && url !== null && url !== "") {
+      if (typeof url !== "string") throw new HttpError(400, "Некорректный URL");
       await validateInitialUrl(url);
     }
 
@@ -425,16 +453,19 @@ async function handleScreenshot(req, res) {
         await installNetworkGuard(page, state);
         const png = await withTimeout(
           (async () => {
-            await page.setContent(html, { waitUntil: 'networkidle', timeout: REQUEST_TIMEOUT_MS });
+            await page.setContent(html, {
+              waitUntil: "networkidle",
+              timeout: REQUEST_TIMEOUT_MS,
+            });
             if (state.error) throw state.error;
-            return page.screenshot({ type: 'png' });
+            return page.screenshot({ type: "png" });
           })(),
           OPERATION_TIMEOUT_MS,
-          'Создание скриншота превысило 20 с',
+          "Создание скриншота превысило 20 с",
         );
         if (state.error) throw state.error;
         if (res.headersSent) return;
-        res.writeHead(200, { 'Content-Type': 'image/png' });
+        res.writeHead(200, { "Content-Type": "image/png" });
         res.end(png);
       } finally {
         await page.close().catch(() => {});
@@ -448,22 +479,24 @@ async function handleScreenshot(req, res) {
 }
 
 const server = http.createServer(async (req, res) => {
-  if (req.method === 'GET' && req.url === '/health') {
-    sendJson(res, 200, { status: 'ok' });
+  if (req.method === "GET" && req.url === "/health") {
+    sendJson(res, 200, { status: "ok" });
     return;
   }
 
-  if (req.method === 'POST' && !isAuthorized(req)) {
-    sendJson(res, 401, { error: 'Требуется корректный заголовок X-Internal-Token' });
+  if (req.method === "POST" && !isAuthorized(req)) {
+    sendJson(res, 401, {
+      error: "Требуется корректный заголовок X-Internal-Token",
+    });
     return;
   }
 
-  if (req.method === 'POST' && req.url === '/clone') {
+  if (req.method === "POST" && req.url === "/clone") {
     await handleClone(req, res);
     return;
   }
 
-  if (req.method === 'POST' && req.url === '/screenshot') {
+  if (req.method === "POST" && req.url === "/screenshot") {
     await handleScreenshot(req, res);
     return;
   }
@@ -476,6 +509,6 @@ server.listen(PORT, () => {
   console.log(`screenshot-service слушает порт ${PORT}`);
 });
 
-process.on('SIGTERM', () => {
+process.on("SIGTERM", () => {
   server.close(() => process.exit(0));
 });

@@ -15,6 +15,9 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 DEPLOY_DIR="$PROJECT_ROOT/deployment"
+# shellcheck source=../lib/composelib.sh
+source "$SCRIPT_DIR/../lib/composelib.sh"
+CIPHER_PATH="$HMF_BACKUP_KEY_FILE"
 
 # Каталог обмена: непривилегированный контейнер (uid 10001, см.
 # backend/Dockerfile) пишет сюда, root-служба читает. Права 700, владелец
@@ -116,7 +119,14 @@ process_request() {
         || write_result "error" "update_failed"
       ;;
     backup)
+      # Ключ создаёт install.sh; если helper запущен на старой установке без
+      # ключа и от root — создаём его здесь же (chmod 600, не перезаписываем).
+      if [ ! -s "$CIPHER_PATH" ] && [ "$(id -u)" -eq 0 ]; then
+        mkdir -p "$(dirname "$CIPHER_PATH")"
+        (umask 077; openssl rand -base64 24 > "$CIPHER_PATH")
+      fi
       run_sterile bash "$PROJECT_ROOT/scripts/backup.sh" --label "pre-update-$(date +%Y%m%d%H%M%S)" \
+        --password-file "$CIPHER_PATH" \
         && write_result "ok" "backup_complete" || write_result "error" "backup_failed"
       ;;
     restore)

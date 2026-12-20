@@ -71,3 +71,24 @@
 - `docker-compose.yml` в корне поднимает Postgres + backend (миграции + демо-данные) + frontend + Mailpit + screenshot-service; сквозной сценарий проходит.
 - Документация: README, `docs/00-README.md`, requirements, domain-model, current-state, feature-matrix, architecture, roadmap, migration-plan, deviations, ADR, open-questions, risk-register, RECON_APPLICATION_LOG, `docs/openapi.json` (генерируется скриптом).
 - Секреты не в git; gitleaks/private-data-scan зелёные; security-заметки актуальны.
+
+## Улучшения v1.2 (20.12.2026)
+
+Реализовано (подробно — `V1.2_LOG.md`, `V1.2_FINAL_REPORT.md`, ADR-0016…0024):
+
+| # | Задача | Статус |
+|---|---|---|
+| V12-01 | Трекинг ссылок писем (`/t/redirect`, подписанные ссылки) и implicit open `EMAIL_OPENED` | ✅ |
+| V12-02 | Durable-доставка: терминальные статусы, история попыток, sweeper `SENDING→UNCERTAIN`, идемпотентный batch retry, ручная сверка, UI доставок | ✅ |
+| V12-03 | Кампании: редактирование DRAFT в мастере, отмена/перенос расписания (`POST /:id/draft`), тестовая отправка из UI, дублирование | ✅ |
+| V12-04 | Сотрудники: ручной CRUD в UI (группы, customFields), деактивация/реактивация, история/источник в карточке | ✅ |
+| V12-05 | Доступ `/lp/:slug` только по валидному подписанному токену цели | ✅ |
+| V12-06 | Страницы: дублирование с ассетами, `replace-archive` с откатом, архив/восстановление, удаление неиспользуемых (409 для используемых) | ✅ |
+| V12-07 | Hardening скрапера: fail-closed токен, sandbox по умолчанию, лимиты/изоляция/сеть, аудит клонирования | ✅ |
+| V12-08 | Автобэкапы: systemd-таймер, ключ `/var/lib/howmuchisthefish/backup.key`, `verify-backup.sh`, offsite-хук, runbook restore-drill | ✅ |
+| V12-09 | SSRF-политика OData/webhooks (`INTEGRATIONS_ALLOWED_HOSTS`), единый `csvCell` во всех экспортёрах, тест XLSX, аудит GET-экспортов | ✅ |
+| V12-10 | `enableShutdownHooks` + `stop_grace_period: 30s`, `/health` 503 при degraded (БД/очередь), retention новых сущностей | ✅ |
+| V12-11 | Аналитика: период `from/to`, `group-stats`/`user-stats`, страницы `/dashboard/groups` и `/dashboard/users`, `sentSeries`/`responseTime`/`repeatOffenders`/`coverage`, «Как считается», `exportStats` | ✅ |
+| V12-12 | Документация/контракты: ADR-0016…0024, синхронизация матриц/отклонений/конфигурации, openapi + CI-проверки, архив устаревших доков | ✅ |
+| V12-13 | Верификация (unit/e2e/live smoke/UI/нагрузка/аудит зависимостей), PR/merge/тег v1.2.0/Release/GHCR, процедура обновления стенда | ✅ |
+| — | OPT-01…OPT-06, KMS/ротация ключей, HA, оптимизация SQL аналитики для больших объёмов | ⏭ v1.3 / по запросу |

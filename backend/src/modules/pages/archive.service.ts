@@ -7,7 +7,8 @@ import {
 import { ConfigService } from '@nestjs/config';
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 import AdmZip = require('adm-zip');
-import { mkdir, readdir, readFile, writeFile } from 'fs/promises';
+import { randomUUID } from 'crypto';
+import { mkdir, readdir, readFile, rename, rm, writeFile } from 'fs/promises';
 import { dirname, extname, join, resolve, sep } from 'path';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AuthService } from '../auth/auth.service';
@@ -161,6 +162,17 @@ export class PagesArchiveService {
     return join(this.storageRoot(), 'landing-assets', pageId);
   }
 
+  private withBaseHref(html: string, slug: string): string {
+    const preparedHtml = rewriteFormsForCapture(html);
+    // База для относительных ссылок: /lp/{slug}/ (файлы архива раздаются по /lp/{slug}/*).
+    return /<head[^>]*>/i.test(preparedHtml)
+      ? preparedHtml.replace(
+          /<head[^>]*>/i,
+          (m) => `${m}<base href="/lp/${slug}/">`,
+        )
+      : `<base href="/lp/${slug}/">${preparedHtml}`;
+  }
+
   async importArchive(
     buffer: Buffer,
     meta: ImportArchiveMeta,
@@ -191,14 +203,7 @@ export class PagesArchiveService {
     }
 
     const { html, files } = parsePageArchive(buffer);
-    const preparedHtml = rewriteFormsForCapture(html);
-    // База для относительных ссылок: /lp/{slug}/ (файлы архива раздаются по /lp/{slug}/*).
-    const htmlWithBase = /<head[^>]*>/i.test(preparedHtml)
-      ? preparedHtml.replace(
-          /<head[^>]*>/i,
-          (m) => `${m}<base href="/lp/${slug}/">`,
-        )
-      : `<base href="/lp/${slug}/">${preparedHtml}`;
+    const htmlWithBase = this.withBaseHref(html, slug);
 
     const page = await this.prisma.landingPage.create({
       data: {
@@ -214,13 +219,24 @@ export class PagesArchiveService {
 
     const dir = this.pageAssetsDir(page.id);
     const dirResolved = resolve(dir);
-    for (const file of files) {
-      const target = resolve(dirResolved, file.path);
-      if (!target.startsWith(dirResolved + sep)) {
-        throw new BadRequestException(`Недопустимый путь файла: ${file.path}`);
+    try {
+      for (const file of files) {
+        const target = resolve(dirResolved, file.path);
+        if (!target.startsWith(dirResolved + sep)) {
+          throw new BadRequestException(
+            `Недопустимый путь файла: ${file.path}`,
+          );
+        }
+        await mkdir(dirname(target), { recursive: true });
+        await writeFile(target, file.data);
       }
-      await mkdir(dirname(target), { recursive: true });
-      await writeFile(target, file.data);
+    } catch (err) {
+      // Не оставляем страницу с неполными ассетами при ошибке ФС.
+      await rm(dir, { recursive: true, force: true }).catch(() => undefined);
+      await this.prisma.landingPage
+        .delete({ where: { id: page.id } })
+        .catch(() => undefined);
+      throw err;
     }
 
     this.screenshots
@@ -244,6 +260,106 @@ export class PagesArchiveService {
       ip,
     );
     return { ...page, filesCount: files.length };
+  }
+
+  async replaceArchive(
+    pageId: string,
+    buffer: Buffer,
+    actorId: string,
+    ip?: string,
+  ) {
+    const page = await this.prisma.landingPage.findUnique({
+      where: { id: pageId },
+    });
+    if (!page) throw new NotFoundException('Страница не найдена');
+    const { html, files } = parsePageArchive(buffer);
+    const htmlWithBase = this.withBaseHref(html, page.slug);
+
+    const assetsRoot = resolve(this.storageRoot(), 'landing-assets');
+    const targetDir = resolve(assetsRoot, page.id);
+    if (!targetDir.startsWith(assetsRoot + sep)) {
+      throw new BadRequestException('Недопустимый идентификатор страницы');
+    }
+    const suffix = randomUUID();
+    const stagingDir = join(assetsRoot, `.staging-${page.id}-${suffix}`);
+    const backupDir = join(assetsRoot, `.backup-${page.id}-${suffix}`);
+    const stagingResolved = resolve(stagingDir);
+    let backedUp = false;
+
+    try {
+      await mkdir(stagingResolved, { recursive: true });
+      for (const file of files) {
+        const target = resolve(stagingResolved, file.path);
+        if (!target.startsWith(stagingResolved + sep)) {
+          throw new BadRequestException(
+            `Недопустимый путь файла: ${file.path}`,
+          );
+        }
+        await mkdir(dirname(target), { recursive: true });
+        await writeFile(target, file.data);
+      }
+
+      try {
+        await rename(targetDir, backupDir);
+        backedUp = true;
+      } catch (err: any) {
+        if (err?.code !== 'ENOENT') throw err;
+      }
+
+      try {
+        await rename(stagingResolved, targetDir);
+      } catch (err) {
+        if (backedUp) await rename(backupDir, targetDir).catch(() => undefined);
+        throw err;
+      }
+
+      let updated;
+      try {
+        updated = await this.prisma.landingPage.update({
+          where: { id: page.id },
+          data: { htmlSource: htmlWithBase },
+        });
+      } catch (err) {
+        await rm(targetDir, { recursive: true, force: true }).catch(
+          () => undefined,
+        );
+        if (backedUp) await rename(backupDir, targetDir).catch(() => undefined);
+        throw err;
+      }
+
+      if (backedUp) {
+        await rm(backupDir, { recursive: true, force: true }).catch(
+          () => undefined,
+        );
+      }
+
+      this.screenshots
+        .generate(htmlWithBase)
+        .then((path) =>
+          path
+            ? this.prisma.landingPage.update({
+                where: { id: page.id },
+                data: { screenshotPath: path },
+              })
+            : null,
+        )
+        .catch(() => undefined);
+
+      await this.auth.audit(
+        actorId,
+        'page.archive_replaced',
+        'LandingPage',
+        page.id,
+        { slug: page.slug, files: files.length, bytes: buffer.length },
+        ip,
+      );
+      return { ...updated, filesCount: files.length, bytes: buffer.length };
+    } catch (err) {
+      await rm(stagingDir, { recursive: true, force: true }).catch(
+        () => undefined,
+      );
+      throw err;
+    }
   }
 
   async exportArchive(

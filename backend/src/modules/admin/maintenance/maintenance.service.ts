@@ -1,4 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { unlink } from 'fs/promises';
+import { resolve, sep } from 'path';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { SettingsService } from '../../integrations/settings.service';
 import { PurgeTarget } from './dto/purge-old-records.dto';
@@ -11,6 +14,11 @@ export interface RetentionResult {
   resetTokens: number;
   nonces: number;
   webhookDeliveries: number;
+  dispatches: number;
+  reportJobs: number;
+  loginAttempts: number;
+  employeeHistory: number;
+  syncRuns: number;
 }
 
 @Injectable()
@@ -20,6 +28,7 @@ export class MaintenanceService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly settings: SettingsService,
+    private readonly config: ConfigService,
   ) {}
 
   private cutoffDate(olderThanDays: number): Date {
@@ -73,6 +82,23 @@ export class MaintenanceService {
     const staleSession = new Date(now.getTime() - 30 * 24 * 3600 * 1000);
     const staleWebhook = new Date(now.getTime() - 90 * 24 * 3600 * 1000);
 
+    // Файлы старых фоновых отчётов удаляем до записей; путь проверяем, чтобы
+    // не выйти за STORAGE_ROOT/reports.
+    const storageRoot = resolve(
+      this.config.get<string>('STORAGE_ROOT', '/data/storage'),
+    );
+    const reportsDir = resolve(storageRoot, 'reports');
+    const oldReportJobs = await this.prisma.reportJob.findMany({
+      where: { createdAt: { lt: auditCutoff } },
+      select: { filePath: true },
+    });
+    for (const job of oldReportJobs) {
+      if (!job.filePath) continue;
+      const target = resolve(storageRoot, job.filePath);
+      if (!target.startsWith(reportsDir + sep)) continue;
+      await unlink(target).catch(() => undefined);
+    }
+
     const credentials = await this.prisma.capturedCredential.deleteMany({
       where: { createdAt: { lt: credCutoff } },
     });
@@ -104,6 +130,21 @@ export class MaintenanceService {
     const webhookDeliveries = await this.prisma.webhookDelivery.deleteMany({
       where: { createdAt: { lt: staleWebhook } },
     });
+    const dispatches = await this.prisma.emailDispatch.deleteMany({
+      where: { createdAt: { lt: auditCutoff } },
+    });
+    const reportJobs = await this.prisma.reportJob.deleteMany({
+      where: { createdAt: { lt: auditCutoff } },
+    });
+    const loginAttempts = await this.prisma.loginAttempt.deleteMany({
+      where: { createdAt: { lt: staleSession } },
+    });
+    const employeeHistory = await this.prisma.employeeHistory.deleteMany({
+      where: { createdAt: { lt: auditCutoff } },
+    });
+    const syncRuns = await this.prisma.syncRun.deleteMany({
+      where: { startedAt: { lt: auditCutoff } },
+    });
 
     const result: RetentionResult = {
       credentials: credentials.count,
@@ -113,6 +154,11 @@ export class MaintenanceService {
       resetTokens: resetTokens.count,
       nonces: nonces.count,
       webhookDeliveries: webhookDeliveries.count,
+      dispatches: dispatches.count,
+      reportJobs: reportJobs.count,
+      loginAttempts: loginAttempts.count,
+      employeeHistory: employeeHistory.count,
+      syncRuns: syncRuns.count,
     };
     if (Object.values(result).some((n) => n > 0)) {
       this.logger.log(`Retention cleanup: ${JSON.stringify(result)}`);

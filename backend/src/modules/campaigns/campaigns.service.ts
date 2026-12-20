@@ -1,9 +1,11 @@
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
   Logger,
   NotFoundException,
 } from '@nestjs/common';
+import { createHash } from 'crypto';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import {
@@ -15,13 +17,18 @@ import {
   BulkTargetsDto,
   CreateCampaignDto,
   CreateFollowUpDto,
+  ReconcileDispatchDto,
+  RetryDispatchesDto,
   UpdateCampaignDto,
 } from './dto/campaign.dto';
 import { AudienceRule, normalizeAudience } from './audience';
 import { normalizeSendWindow } from '../mailer/send-window';
 import { MailerQueueService } from '../mailer/mailer-queue.service';
 import { AuthService } from '../auth/auth.service';
+import type { Principal } from '../auth/permissions';
 import { WebhooksService } from '../integrations/webhooks.service';
+import { csvCell } from '../../common/csv';
+import { parsePeriodQuery } from '../../common/period';
 
 const COMPROMISED_EVENTS = ['LINK_CLICKED', 'FORM_SUBMITTED'] as const;
 
@@ -436,6 +443,81 @@ export class CampaignsService {
     return updated;
   }
 
+  /** Отмена запланированного запуска: SCHEDULED → DRAFT (ADR-0023). */
+  async draft(id: string, actorId?: string, ip?: string) {
+    const campaign = await this.get(id);
+    if (campaign.status !== 'SCHEDULED') {
+      throw new BadRequestException(
+        'Отменить можно только запланированную кампанию (статус SCHEDULED)',
+      );
+    }
+    assertTransitionAllowed(campaign.status as CampaignStatus, 'DRAFT');
+    const updated = await this.prisma.campaign.update({
+      where: { id },
+      data: { status: 'DRAFT', scheduledAt: null },
+    });
+    if (actorId)
+      await this.auth.audit(
+        actorId,
+        'campaign.drafted',
+        'Campaign',
+        id,
+        { previousScheduledAt: campaign.scheduledAt },
+        ip,
+      );
+    return updated;
+  }
+
+  /** Дублирование кампании: копия полей и целей без событий/доставок/дат. */
+  async duplicate(id: string, actorId?: string, ip?: string) {
+    const source = await this.prisma.campaign.findFirst({
+      where: { id, deletedAt: null },
+      include: { targets: true },
+    });
+    if (!source) throw new NotFoundException('Кампания не найдена');
+    const baseName = `${source.name} (копия)`;
+    const name = baseName.length > 200 ? baseName.slice(0, 200) : baseName;
+    const copy = await this.prisma.campaign.create({
+      data: {
+        name,
+        status: 'DRAFT',
+        templateId: source.templateId,
+        pageId: source.pageId,
+        smtpConfigId: source.smtpConfigId,
+        trainingCourseId: source.trainingCourseId,
+        trainingCourseUrl: source.trainingCourseUrl,
+        warningTemplateId: source.warningTemplateId,
+        postCampaignNotify: source.postCampaignNotify,
+        postCampaignAudience: source.postCampaignAudience,
+        sendRateLimit: source.sendRateLimit,
+        allowedDomainsOverride: source.allowedDomainsOverride as never,
+        postActions: source.postActions as never,
+        audience: source.audience as never,
+        sendWindow: source.sendWindow as never,
+        targets: {
+          create: source.targets
+            .filter((t) => !!t.employeeId)
+            .map((t) => ({
+              employeeId: t.employeeId,
+              groupId: t.groupId,
+              sourceKind: t.sourceKind,
+              sourceCampaignId: t.sourceCampaignId,
+            })),
+        },
+      },
+    });
+    if (actorId)
+      await this.auth.audit(
+        actorId,
+        'campaign.duplicated',
+        'Campaign',
+        copy.id,
+        { sourceCampaignId: source.id, targets: source.targets.length },
+        ip,
+      );
+    return this.get(copy.id);
+  }
+
   async start(id: string, actorId?: string, ip?: string) {
     let campaign = await this.get(id);
     assertTransitionAllowed(campaign.status as CampaignStatus, 'RUNNING');
@@ -642,6 +724,88 @@ export class CampaignsService {
     return { ok: true };
   }
 
+  /** CSV-сводка только по завершённым кампаниям (FINISHED) за период. */
+  async exportStatsCsv(
+    fromRaw?: string,
+    toRaw?: string,
+    actor?: Pick<Principal, 'id' | 'email'>,
+    ip?: string,
+  ): Promise<string> {
+    const period = parsePeriodQuery(fromRaw, toRaw);
+    const finishedAt: Record<string, unknown> = { not: null };
+    if (period.from) finishedAt.gte = period.from;
+    if (period.to) finishedAt.lte = period.to;
+    const campaigns = await this.prisma.campaign.findMany({
+      where: { status: 'FINISHED', finishedAt: finishedAt as any },
+      select: {
+        id: true,
+        name: true,
+        status: true,
+        finishedAt: true,
+        _count: { select: { targets: true } },
+        events: { select: { type: true } },
+      },
+      orderBy: { finishedAt: 'desc' },
+    });
+    const header =
+      'id,name,status,finishedAt,targets,events,sent,opened,clicked,submitted,reportedPhishing,submissionRate\n';
+    const rows = campaigns
+      .map((c) => {
+        const counts = {
+          sent: 0,
+          opened: 0,
+          clicked: 0,
+          submitted: 0,
+          reportedPhishing: 0,
+        };
+        const events = c.events ?? [];
+        for (const ev of events) {
+          if (ev.type === 'EMAIL_SENT') counts.sent++;
+          if (ev.type === 'EMAIL_OPENED') counts.opened++;
+          if (ev.type === 'LINK_CLICKED') counts.clicked++;
+          if (ev.type === 'FORM_SUBMITTED') counts.submitted++;
+          if (ev.type === 'REPORTED_PHISHING') counts.reportedPhishing++;
+        }
+        const targets = c._count?.targets ?? 0;
+        const submissionRate =
+          targets > 0
+            ? Math.round((counts.submitted / targets) * 1000) / 10
+            : 0;
+        return [
+          csvCell(c.id),
+          csvCell(c.name),
+          c.status,
+          c.finishedAt ? c.finishedAt.toISOString() : '',
+          targets,
+          events.length,
+          counts.sent,
+          counts.opened,
+          counts.clicked,
+          counts.submitted,
+          counts.reportedPhishing,
+          submissionRate,
+        ].join(',');
+      })
+      .join('\n');
+    if (actor) {
+      await this.auth.audit(
+        actor.id,
+        'export.campaign_stats',
+        'Campaign',
+        null,
+        {
+          format: 'csv',
+          from: period.fromIso,
+          to: period.toIso,
+          count: campaigns.length,
+          actor: actor.email,
+        },
+        ip,
+      );
+    }
+    return header + rows;
+  }
+
   async stats(id: string) {
     await this.get(id);
     const [targets, sent, failed, pending, dispatches, events, total] =
@@ -757,12 +921,25 @@ export class CampaignsService {
     state?: string,
     page = 1,
     pageSize = 50,
+    search?: string,
   ) {
     await this.get(campaignId);
     const take = Math.min(200, Math.max(1, Number(pageSize) || 50));
     const skip = (Math.max(1, Number(page) || 1) - 1) * take;
     const where: any = { campaignId };
     if (state) where.state = state;
+    const q = search?.trim();
+    if (q) {
+      where.target = {
+        employee: {
+          OR: [
+            { email: { contains: q, mode: 'insensitive' } },
+            { firstName: { contains: q, mode: 'insensitive' } },
+            { lastName: { contains: q, mode: 'insensitive' } },
+          ],
+        },
+      };
+    }
     const [total, rows] = await this.prisma.$transaction([
       this.prisma.emailDispatch.count({ where }),
       this.prisma.emailDispatch.findMany({
@@ -779,6 +956,10 @@ export class CampaignsService {
                 },
               },
             },
+          },
+          attempts: {
+            orderBy: { createdAt: 'desc' },
+            take: 10,
           },
         },
         orderBy: { createdAt: 'asc' },
@@ -819,6 +1000,230 @@ export class CampaignsService {
       ip,
     );
     return result;
+  }
+
+  /**
+   * Идемпотентный пакетный повтор FAILED/UNCERTAIN (ADR-0016): requestId
+   * уникален в пределах кампании; повтор с тем же requestId возвращает
+   * сохранённый результат без повторной постановки задач.
+   */
+  async retryDispatchesBatch(
+    campaignId: string,
+    dto: RetryDispatchesDto,
+    actorId: string,
+    ip?: string,
+  ) {
+    const campaign = await this.get(campaignId);
+    const requestedIds = [...new Set(dto.dispatchIds ?? [])].sort();
+    const fingerprint = createHash('sha256')
+      .update(
+        JSON.stringify({
+          dispatchIds: requestedIds,
+          evidence: dto.evidence?.trim() ?? null,
+        }),
+      )
+      .digest('hex');
+    const existing = await this.prisma.emailDispatchRetryRequest.findUnique({
+      where: {
+        campaignId_requestId: { campaignId, requestId: dto.requestId },
+      },
+    });
+    if (existing) {
+      if (existing.fingerprint !== fingerprint) {
+        throw new ConflictException(
+          'requestId уже использован с другими параметрами повтора',
+        );
+      }
+      return existing.result;
+    }
+    if (campaign.status !== 'RUNNING') {
+      throw new BadRequestException(
+        'Повтор возможен только для запущенной кампании',
+      );
+    }
+    const candidates: Array<{ id: string; state: string }> =
+      requestedIds.length > 0
+        ? await this.prisma.emailDispatch.findMany({
+            where: { campaignId, id: { in: requestedIds } },
+            select: { id: true, state: true },
+          })
+        : await this.prisma.emailDispatch.findMany({
+            where: {
+              campaignId,
+              state: { in: ['FAILED', 'UNCERTAIN'] },
+            },
+            select: { id: true, state: true },
+            orderBy: { createdAt: 'asc' },
+          });
+    const retriedIds: string[] = [];
+    let skipped = Math.max(0, requestedIds.length - candidates.length);
+    for (const c of candidates) {
+      if (c.state !== 'FAILED' && c.state !== 'UNCERTAIN') {
+        skipped++;
+        continue;
+      }
+      const r = await this.mailerQueue.retryDispatch(campaignId, c.id);
+      if (r.retried) retriedIds.push(c.id);
+      else skipped++;
+    }
+    const result = {
+      requestId: dto.requestId,
+      requested: requestedIds.length || candidates.length,
+      retried: retriedIds.length,
+      skipped,
+      dispatchIds: retriedIds,
+    };
+    try {
+      await this.prisma.emailDispatchRetryRequest.create({
+        data: {
+          campaignId,
+          requestId: dto.requestId,
+          fingerprint,
+          result: result as never,
+          createdBy: actorId,
+        },
+      });
+    } catch (err: any) {
+      if (err?.code === 'P2002') {
+        const raced = await this.prisma.emailDispatchRetryRequest.findUnique({
+          where: {
+            campaignId_requestId: { campaignId, requestId: dto.requestId },
+          },
+        });
+        if (raced) {
+          if (raced.fingerprint !== fingerprint) {
+            throw new ConflictException(
+              'requestId уже использован с другими параметрами повтора',
+            );
+          }
+          return raced.result;
+        }
+      }
+      throw err;
+    }
+    await this.auth.audit(
+      actorId,
+      'campaign.dispatches_retried',
+      'Campaign',
+      campaignId,
+      { ...result, evidence: dto.evidence ?? null },
+      ip,
+    );
+    return result;
+  }
+
+  /** Ручная сверка доставки: retry или отметка sent с обязательным evidence/аудитом. */
+  async reconcileDispatch(
+    campaignId: string,
+    dispatchId: string,
+    dto: ReconcileDispatchDto,
+    actorId: string,
+    ip?: string,
+  ) {
+    const dispatch = await this.prisma.emailDispatch.findFirst({
+      where: { id: dispatchId, campaignId },
+      include: { campaign: true },
+    });
+    if (!dispatch) throw new NotFoundException('Отправка не найдена');
+    const evidence = dto.evidence.trim();
+    if (evidence.length < 3) {
+      throw new BadRequestException(
+        'Укажите подтверждение/основание (минимум 3 символа)',
+      );
+    }
+    if (dto.outcome === 'retry') {
+      const r = await this.mailerQueue.retryDispatch(campaignId, dispatchId);
+      if (!r.retried) {
+        throw new BadRequestException(
+          r.reason === 'campaign_not_running'
+            ? 'Повтор возможен только для запущенной кампании'
+            : r.reason === 'not_found'
+              ? 'Отправка не найдена'
+              : 'Повтор возможен только для неудачной или неопределённой отправки',
+        );
+      }
+      await this.auth.audit(
+        actorId,
+        'campaign.dispatch_reconciled',
+        'EmailDispatch',
+        dispatchId,
+        { campaignId, outcome: 'retry', evidence },
+        ip,
+      );
+      return { ok: true, outcome: 'retry', retried: true };
+    }
+    if (dispatch.state === 'SKIPPED') {
+      throw new BadRequestException(
+        'Пропущенную доставку нельзя отметить отправленной',
+      );
+    }
+    if (dispatch.state === 'SENT') {
+      await this.auth.audit(
+        actorId,
+        'campaign.dispatch_reconciled',
+        'EmailDispatch',
+        dispatchId,
+        { campaignId, outcome: 'sent', evidence, idempotent: true },
+        ip,
+      );
+      return { ok: true, outcome: 'sent', alreadySent: true };
+    }
+    if (dispatch.state !== 'FAILED' && dispatch.state !== 'UNCERTAIN') {
+      throw new BadRequestException(
+        'Отметить отправленной можно только FAILED/UNCERTAIN доставку',
+      );
+    }
+    const now = new Date();
+    await this.prisma.$transaction(async (tx) => {
+      const alreadySent = await tx.campaignEvent.findFirst({
+        where: {
+          campaignId,
+          targetId: dispatch.targetId,
+          type: 'EMAIL_SENT',
+        },
+      });
+      if (!alreadySent) {
+        await tx.campaignEvent.create({
+          data: { campaignId, targetId: dispatch.targetId, type: 'EMAIL_SENT' },
+        });
+      }
+      await tx.emailDispatch.update({
+        where: { id: dispatch.id },
+        data: {
+          state: 'SENT',
+          outcome: 'ACCEPTED',
+          sentAt: now,
+          lastError: null,
+        },
+      });
+      await tx.emailDispatchAttempt.updateMany({
+        where: { dispatchId: dispatch.id, outcome: 'ACTIVE' },
+        data: {
+          outcome: 'UNKNOWN',
+          error: 'superseded_by_manual_reconcile',
+          finishedAt: now,
+        },
+      });
+      await tx.emailDispatchAttempt.create({
+        data: {
+          dispatchId: dispatch.id,
+          attempt: dispatch.attemptCount + 1,
+          outcome: 'MANUAL_SENT',
+          comment: evidence,
+          startedAt: now,
+          finishedAt: now,
+        },
+      });
+    });
+    await this.auth.audit(
+      actorId,
+      'campaign.dispatch_reconciled',
+      'EmailDispatch',
+      dispatchId,
+      { campaignId, outcome: 'sent', evidence },
+      ip,
+    );
+    return { ok: true, outcome: 'sent' };
   }
 
   // ---------- Follow-up ----------

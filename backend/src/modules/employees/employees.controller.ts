@@ -25,6 +25,7 @@ import { UpdateEmployeeDto } from './dto/update-employee.dto';
 import { BulkAssignGroupDto } from './dto/bulk-assign-group.dto';
 import { BulkEmployeeIdsDto } from './dto/bulk-employee-ids.dto';
 import { BulkUpdateFieldsDto } from './dto/bulk-update-fields.dto';
+import { AuthService } from '../auth/auth.service';
 
 @ApiTags('employees')
 @ApiBearerAuth()
@@ -33,6 +34,7 @@ export class EmployeesController {
   constructor(
     private readonly employees: EmployeesService,
     private readonly csvImport: CsvImportService,
+    private readonly auth: AuthService,
   ) {}
 
   @Get()
@@ -53,10 +55,20 @@ export class EmployeesController {
 
   // Перед :id — иначе Nest принял бы "export.csv" за id сотрудника.
   @Get('export.csv')
+  @Permissions('employees:read')
   @Header('Content-Type', 'text/csv; charset=utf-8')
   @Header('Content-Disposition', 'attachment; filename="employees.csv"')
-  async exportCsv(@Res() res: Response) {
-    res.send(await this.employees.exportCsv());
+  async exportCsv(@Res() res: Response, @Request() req: any) {
+    const csv = await this.employees.exportCsv();
+    await this.auth.audit(
+      req.user?.id ?? null,
+      'export.employees',
+      'Employee',
+      null,
+      { format: 'csv', actor: req.user?.email ?? null },
+      req.ip,
+    );
+    res.send(csv);
   }
 
   @Get(':id')

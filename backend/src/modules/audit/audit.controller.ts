@@ -2,7 +2,7 @@ import { Controller, Delete, Get, Query, Req, Res } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import type { Request, Response } from 'express';
 import { Permissions } from '../auth/permissions.decorator';
-import type { Principal } from '../auth/permissions';
+import { hasPermission, type Principal } from '../auth/permissions';
 import { AuthService } from '../auth/auth.service';
 import { AuditService } from './audit.service';
 
@@ -26,14 +26,17 @@ export class AuditController {
     @Query('to') to: string | undefined,
     @Req() req: Request & { user: Principal },
   ) {
-    const result = await this.audit.list({
-      page: Number(page),
-      pageSize: Number(pageSize),
-      action,
-      userId,
-      from,
-      to,
-    });
+    const result = await this.audit.list(
+      {
+        page: Number(page),
+        pageSize: Number(pageSize),
+        action,
+        userId,
+        from,
+        to,
+      },
+      { maskIp: !hasPermission(req.user, 'secrets:reveal') },
+    );
     await this.auth.audit(
       req.user.id,
       'audit.viewed',
@@ -55,7 +58,10 @@ export class AuditController {
     @Req() req: Request & { user: Principal },
     @Res() res: Response,
   ) {
-    const csv = await this.audit.exportCsv({ action, userId, from, to });
+    const csv = await this.audit.exportCsv(
+      { action, userId, from, to },
+      { maskIp: !hasPermission(req.user, 'secrets:reveal') },
+    );
     await this.auth.audit(
       req.user.id,
       'export.audit',

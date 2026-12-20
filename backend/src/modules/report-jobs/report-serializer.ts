@@ -2,19 +2,12 @@ import * as ExcelJS from 'exceljs';
 import { existsSync } from 'fs';
 import { join } from 'path';
 import type { ReportChart, ReportTable } from './report-data.service';
+import { csvCell } from '../../common/csv';
 
 export function serializeCsv(table: ReportTable): string {
   const header = table.headers.join(',') + '\n';
-  const rows = table.rows.map((row) => row.map(csvEscape).join(',')).join('\n');
+  const rows = table.rows.map((row) => row.map(csvCell).join(',')).join('\n');
   return header + rows;
-}
-
-function csvEscape(value: string | number | boolean): string {
-  const str = String(value);
-  if (str.includes(',') || str.includes('"') || str.includes('\n')) {
-    return `"${str.replace(/"/g, '""')}"`;
-  }
-  return str;
 }
 
 export async function serializeXlsx(table: ReportTable): Promise<Buffer> {

@@ -34,6 +34,7 @@ import { ConfigService } from '@nestjs/config';
 import {
   MailerQueueService,
   NOTIFY_QUEUE,
+  QUEUE_RETRY_LIMIT,
   RETRY_LIMIT,
   SEND_QUEUE,
 } from './mailer-queue.service';
@@ -97,6 +98,7 @@ describe('MailerQueueService — durable-доставка', () => {
           .fn()
           .mockResolvedValue({ id: 'dispatch-1', state: 'PENDING' }),
         updateMany: jest.fn().mockResolvedValue({ count: 0 }),
+        findMany: jest.fn().mockResolvedValue([]),
       },
       blocklistEntry: {
         findUnique: jest.fn().mockResolvedValue(null),
@@ -111,6 +113,11 @@ describe('MailerQueueService — durable-доставка', () => {
         update: jest.fn().mockResolvedValue({}),
       },
       auditLog: { create: jest.fn().mockResolvedValue({}) },
+      emailDispatchAttempt: {
+        create: jest.fn().mockResolvedValue({ id: 'attempt-1' }),
+        update: jest.fn().mockResolvedValue({}),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      },
     };
     prisma.campaignTarget.update = jest.fn().mockResolvedValue({});
     smtp = {
@@ -126,7 +133,10 @@ describe('MailerQueueService — durable-доставка', () => {
         .mockResolvedValue({ html: '<p>ok</p>', errors: [] }),
       renderPlain: jest.fn().mockReturnValue('Тест Иван'),
     };
-    signer = { signToken: jest.fn().mockReturnValue('signed-token') };
+    signer = {
+      signToken: jest.fn().mockReturnValue('signed-token'),
+      signRedirect: jest.fn((raw: string, url: string) => `sig:${raw}:${url}`),
+    };
     queue = {
       createQueue: jest.fn(),
       work: jest.fn(),
@@ -456,7 +466,10 @@ describe('MailerQueueService — durable-доставка', () => {
       expect(result).toEqual({ enqueued: 2, skipped: 1 });
       expect(queue.send).toHaveBeenCalledTimes(2);
       expect(queue.send.mock.calls[0][2]).toEqual(
-        expect.objectContaining({ startAfter: 0, retryLimit: 3 }),
+        expect.objectContaining({
+          startAfter: 0,
+          retryLimit: QUEUE_RETRY_LIMIT,
+        }),
       );
       expect(queue.send.mock.calls[1][2]).toEqual(
         expect.objectContaining({ startAfter: 30 }),
@@ -693,5 +706,163 @@ describe('MailerQueueService — durable-доставка', () => {
       );
       expect(smtp.getTransportForCampaign).toHaveBeenCalledTimes(1);
     });
+  });
+
+  describe('V12-02: терминальные статусы, история попыток, sweeper', () => {
+    it('FAILED/UNCERTAIN терминальны: повторный запуск задачи не отправляет письмо', async () => {
+      for (const state of ['FAILED', 'UNCERTAIN']) {
+        prisma.emailDispatchAttempt.create.mockClear();
+        smtp.getTransportForCampaign.mockClear();
+        prisma.emailDispatch.findUnique.mockResolvedValue({
+          id: 'dispatch-1',
+          state,
+          attemptCount: RETRY_LIMIT,
+        });
+        await service.handleSend(
+          { campaignId: 'campaign-1', targetId: 'target-1' },
+          0,
+        );
+        expect(smtp.getTransportForCampaign).not.toHaveBeenCalled();
+        expect(prisma.emailDispatchAttempt.create).not.toHaveBeenCalled();
+      }
+    });
+
+    it('attemptCount >= RETRY_LIMIT при QUEUED: не отправляет, переводит в UNCERTAIN', async () => {
+      prisma.emailDispatch.findUnique.mockResolvedValue({
+        id: 'dispatch-1',
+        state: 'QUEUED',
+        attemptCount: RETRY_LIMIT,
+      });
+      await service.handleSend(
+        { campaignId: 'campaign-1', targetId: 'target-1' },
+        0,
+      );
+      expect(smtp.getTransportForCampaign).not.toHaveBeenCalled();
+      expect(prisma.emailDispatch.update).toHaveBeenCalledWith({
+        where: { id: 'dispatch-1' },
+        data: {
+          state: 'UNCERTAIN',
+          outcome: 'UNKNOWN',
+          lastError: 'retry_limit_reached',
+        },
+      });
+    });
+
+    it('3-я неудачная попытка: фиксирует историю попытки и FAILED/UNCERTAIN', async () => {
+      prisma.emailDispatch.findUnique.mockResolvedValue({
+        id: 'dispatch-1',
+        state: 'QUEUED',
+        attemptCount: 2,
+      });
+      smtp.getTransportForCampaign.mockResolvedValue({
+        sendMail: jest
+          .fn()
+          .mockRejectedValue(new Error('550 mailbox unavailable')),
+      });
+      await expect(
+        service.handleSend(
+          { campaignId: 'campaign-1', targetId: 'target-1' },
+          QUEUE_RETRY_LIMIT,
+        ),
+      ).rejects.toThrow('550 mailbox unavailable');
+      expect(prisma.emailDispatchAttempt.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({ attempt: 3, outcome: 'ACTIVE' }),
+      });
+      expect(prisma.emailDispatchAttempt.update).toHaveBeenCalledWith({
+        where: { id: 'attempt-1' },
+        data: expect.objectContaining({
+          outcome: 'NOT_ACCEPTED',
+          error: '550 mailbox unavailable',
+          finishedAt: expect.any(Date),
+        }),
+      });
+      expect(prisma.emailDispatch.update).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ state: 'FAILED' }),
+        }),
+      );
+    });
+
+    it('sweeper: зависший SENDING старше порога → UNCERTAIN + история + аудит', async () => {
+      prisma.emailDispatch.findMany.mockResolvedValue([
+        { id: 'dispatch-old', campaignId: 'campaign-1' },
+      ]);
+      prisma.emailDispatch.updateMany.mockResolvedValueOnce({ count: 1 });
+      const now = new Date('2026-12-20T12:00:00Z');
+      const res = await service.reconcileStaleDispatches(now);
+      expect(res).toEqual({ reconciled: 1 });
+      expect(prisma.emailDispatch.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            state: 'SENDING',
+            claimedAt: { lt: expect.any(Date) },
+          }),
+        }),
+      );
+      expect(prisma.emailDispatch.updateMany).toHaveBeenCalledWith({
+        where: { id: 'dispatch-old', state: 'SENDING' },
+        data: {
+          state: 'UNCERTAIN',
+          outcome: 'UNKNOWN',
+          lastError: 'stale_timeout',
+        },
+      });
+      expect(prisma.emailDispatchAttempt.updateMany).toHaveBeenCalledWith({
+        where: { dispatchId: 'dispatch-old', outcome: 'ACTIVE' },
+        data: { outcome: 'UNKNOWN', error: 'stale_timeout', finishedAt: now },
+      });
+      expect(prisma.auditLog.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          action: 'campaign.dispatch_reconciled',
+          entityId: 'dispatch-old',
+        }),
+      });
+    });
+  });
+
+  it('V12-01: переписывает HTML-ссылки письма на /t/redirect, исключая /t/report, mailto и относительные', async () => {
+    mjml.renderWithData.mockResolvedValue({
+      html:
+        '<p>{{landingPageUrl}} {{reportPhishingUrl}}</p>' +
+        '<a href="{{landingPageUrl}}">landing</a>' +
+        '<a href="https://external.example/path?a=1&amp;b=2">ext</a>' +
+        '<a href="mailto:test@example.org">mail</a>' +
+        '<a href="#anchor">anchor</a>' +
+        '<a href="/relative">rel</a></body>',
+      errors: [],
+    });
+    const transport = {
+      sendMail: jest.fn().mockResolvedValue({ messageId: 'm-links' }),
+    };
+    smtp.getTransportForCampaign.mockResolvedValue(transport);
+    await service.handleSend(
+      { campaignId: 'campaign-1', targetId: 'target-1' },
+      0,
+    );
+    const html = transport.sendMail.mock.calls[0][0].html;
+    const redirects =
+      html.match(/\/t\/redirect\?token=signed-token&amp;to=[^"]+/g) || [];
+    expect(redirects.length).toBe(2);
+    expect(html).toContain(
+      'token=signed-token&amp;to=' +
+        encodeURIComponent('https://external.example/path?a=1&b=2'),
+    );
+    expect(html).toContain(
+      'token=signed-token&amp;to=' +
+        encodeURIComponent(
+          'https://app.example.com/lp/test-page?token=signed-token',
+        ),
+    );
+    expect(html).toMatch(/href="mailto:test@example.org"/);
+    expect(html).toMatch(/href="#anchor"/);
+    expect(html).toMatch(/href="\/relative"/);
+    // report-ссылка в тексте осталась без обёртки /t/redirect
+    expect(html).toContain(
+      'https://app.example.com/t/report?token=signed-token',
+    );
+    expect(signer.signRedirect).toHaveBeenCalledWith(
+      'tok-1',
+      'https://external.example/path?a=1&b=2',
+    );
   });
 });

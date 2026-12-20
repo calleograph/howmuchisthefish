@@ -11,6 +11,9 @@ async function bootstrap() {
   const app = await NestFactory.create<NestExpressApplication>(AppModule, {
     bufferLogs: true,
   });
+  // Graceful shutdown по SIGTERM/SIGINT (V12-10): Nest вызывает onModuleDestroy
+  // (pg-boss stop({graceful:true}), остановка планировщика) до выхода процесса.
+  app.enableShutdownHooks();
   app.useLogger(app.get(Logger));
   // За reverse-proxy (Caddy/nginx) доверяем первому хопу для req.ip.
   // Число доверенных прокси настраивается TRUST_PROXY (по умолчанию 1;
@@ -81,10 +84,15 @@ async function bootstrap() {
     ],
   });
 
+  // Единый источник версии — backend/package.json (как в export-openapi.cjs);
+  // APP_VERSION остаётся явным override для сборок/стендов.
+  // eslint-disable-next-line @typescript-eslint/no-require-imports -- package.json не импортируется без resolveJsonModule
+  const { version: packageVersion } = require('../package.json');
+
   const config = new DocumentBuilder()
     .setTitle('HowMuchIsTheFish API')
     .setDescription('REST API платформы учебных фишинговых кампаний')
-    .setVersion(process.env.APP_VERSION ?? '1.1.0')
+    .setVersion(process.env.APP_VERSION ?? packageVersion)
     .addBearerAuth()
     .build();
   const document = SwaggerModule.createDocument(app, config);

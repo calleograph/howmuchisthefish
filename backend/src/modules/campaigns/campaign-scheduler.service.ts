@@ -6,6 +6,7 @@ import {
 } from '@nestjs/common';
 import { CampaignsService } from './campaigns.service';
 import { MaintenanceService } from '../admin/maintenance/maintenance.service';
+import { MailerQueueService } from '../mailer/mailer-queue.service';
 
 export const SCHEDULER_INTERVAL_MS = 30_000;
 const RETENTION_INTERVAL_MS = 60 * 60 * 1000;
@@ -23,6 +24,7 @@ export class CampaignSchedulerService implements OnModuleInit, OnModuleDestroy {
   constructor(
     private readonly campaigns: CampaignsService,
     private readonly maintenance: MaintenanceService,
+    private readonly mailerQueue: MailerQueueService,
   ) {}
 
   onModuleInit() {
@@ -40,6 +42,7 @@ export class CampaignSchedulerService implements OnModuleInit, OnModuleDestroy {
   async runOnce(now = new Date()) {
     try {
       await this.campaigns.tick(now);
+      await this.mailerQueue.reconcileStaleDispatches(now);
       if (now.getTime() - this.lastRetentionAt > RETENTION_INTERVAL_MS) {
         this.lastRetentionAt = now.getTime();
         await this.maintenance.runRetention();

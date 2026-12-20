@@ -1,5 +1,5 @@
-import { useState } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { useEffect, useState } from 'react'
+import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '@/lib/api'
 import { Button } from '@/components/ui/button'
@@ -18,7 +18,7 @@ import {
 import { ArrowLeft, ArrowRight, Check } from 'lucide-react'
 import { toast } from 'sonner'
 
-type TargetMode = 'group' | 'segment' | 'random' | 'audience'
+type TargetMode = 'group' | 'segment' | 'random' | 'audience' | 'keep'
 const DAY_LABELS: { value: number; label: string }[] = [
   { value: 1, label: 'Пн' },
   { value: 2, label: 'Вт' },
@@ -59,9 +59,13 @@ const STEPS = [
  * как часть сводки на шаге "Учебная страница" для прозрачности.
  */
 export default function CampaignWizardPage() {
+  const { id } = useParams<{ id: string }>()
+  const isEdit = !!id
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const [stepIndex, setStepIndex] = useState(0)
+  const [existingTargetsCount, setExistingTargetsCount] = useState(0)
+  const [prefilled, setPrefilled] = useState(false)
 
   const [name, setName] = useState('')
   const [templateId, setTemplateId] = useState('')
@@ -94,6 +98,45 @@ export default function CampaignWizardPage() {
   const [windowTz, setWindowTz] = useState(
     Intl.DateTimeFormat().resolvedOptions().timeZone || 'Europe/Moscow',
   )
+
+  const { data: existingCampaign } = useQuery({
+    queryKey: ['campaigns', id],
+    queryFn: () => api.get<any>(`/campaigns/${id}`).then((r) => r.data),
+    enabled: isEdit,
+  })
+
+  // Предзаполнение формы редактирования один раз (не затирать правки при refetch).
+  useEffect(() => {
+    if (!isEdit || !existingCampaign || prefilled) return
+    const c = existingCampaign
+    setName(c.name ?? '')
+    setTemplateId(c.templateId ?? '')
+    setPageId(c.pageId ?? '')
+    setSmtpConfigId(c.smtpConfigId ?? '')
+    setTrainingCourseId(c.trainingCourseId ?? '')
+    setTrainingCourseUrl(c.trainingCourseUrl ?? '')
+    setWarningTemplateId(c.warningTemplateId ?? '')
+    setPostCampaignNotify(c.postCampaignNotify ?? true)
+    setPostCampaignAudience(c.postCampaignAudience === 'CLICKED' ? 'CLICKED' : 'SUBMITTED')
+    setSendRateLimit(String(c.sendRateLimit ?? 10))
+    setExistingTargetsCount(Array.isArray(c.targets) ? c.targets.length : 0)
+    if (c.audience && typeof c.audience === 'object') {
+      setTargetMode('audience')
+      setAudienceMode(c.audience.mode === 'all' ? 'all' : 'selected')
+      setAudienceGroups(Array.isArray(c.audience.includedGroupIds) ? c.audience.includedGroupIds : [])
+      setExcludedGroups(Array.isArray(c.audience.excludedGroupIds) ? c.audience.excludedGroupIds : [])
+    } else {
+      setTargetMode('keep')
+    }
+    if (c.sendWindow && typeof c.sendWindow === 'object') {
+      setWindowEnabled(true)
+      if (Array.isArray(c.sendWindow.days) && c.sendWindow.days.length > 0) setWindowDays(c.sendWindow.days)
+      if (c.sendWindow.timeFrom) setWindowFrom(c.sendWindow.timeFrom)
+      if (c.sendWindow.timeTo) setWindowTo(c.sendWindow.timeTo)
+      if (c.sendWindow.timezone) setWindowTz(c.sendWindow.timezone)
+    }
+    setPrefilled(true)
+  }, [isEdit, existingCampaign, prefilled])
 
   const { data: campaigns } = useQuery({
     queryKey: ['campaigns'],
@@ -139,7 +182,7 @@ export default function CampaignWizardPage() {
 
   const createMutation = useMutation({
     mutationFn: async () => {
-      const res = await api.post<{ id: string }>('/campaigns', {
+      const payload: Record<string, unknown> = {
         name,
         templateId,
         pageId,
@@ -150,41 +193,48 @@ export default function CampaignWizardPage() {
         warningTemplateId: warningTemplateId || undefined,
         postCampaignNotify,
         postCampaignAudience,
-        postActions: trainingCourseId ? [{ trigger: 'submit', type: 'training' }] : undefined,
-        groupIds: targetMode === 'group' && groupId ? [groupId] : undefined,
-        segment:
-          targetMode === 'segment' && segmentCampaignId
-            ? { sourceCampaignId: segmentCampaignId, condition: segmentCondition }
-            : undefined,
-        random:
-          targetMode === 'random' && randomCount
-            ? { count: Number(randomCount), groupId: randomGroupId || undefined }
-            : undefined,
-        audience:
-          targetMode === 'audience'
-            ? {
-                mode: audienceMode,
-                includedGroupIds: audienceMode === 'selected' ? audienceGroups : [],
-                excludedGroupIds: excludedGroups,
-              }
-            : undefined,
-        sendWindow: windowEnabled
-          ? { days: windowDays, timeFrom: windowFrom, timeTo: windowTo, timezone: windowTz }
-          : undefined,
-      })
+      }
+      if (!isEdit) {
+        payload.postActions = trainingCourseId ? [{ trigger: 'submit', type: 'training' }] : undefined
+      }
+      if (targetMode === 'group') {
+        payload.groupIds = groupId ? [groupId] : undefined
+      } else if (targetMode === 'segment' && segmentCampaignId) {
+        payload.segment = { sourceCampaignId: segmentCampaignId, condition: segmentCondition }
+      } else if (targetMode === 'random' && randomCount) {
+        payload.random = { count: Number(randomCount), groupId: randomGroupId || undefined }
+      } else if (targetMode === 'audience') {
+        payload.audience = {
+          mode: audienceMode,
+          includedGroupIds: audienceMode === 'selected' ? audienceGroups : [],
+          excludedGroupIds: excludedGroups,
+        }
+      }
+      payload.sendWindow = windowEnabled
+        ? { days: windowDays, timeFrom: windowFrom, timeTo: windowTo, timezone: windowTz }
+        : null
+      const res = isEdit
+        ? await api.patch<{ id: string }>(`/campaigns/${id}`, payload)
+        : await api.post<{ id: string }>('/campaigns', payload)
+      const campaignId = isEdit ? id! : res.data.id
       if (scheduledAt) {
-        await api.post(`/campaigns/${res.data.id}/schedule`, {
+        await api.post(`/campaigns/${campaignId}/schedule`, {
           scheduledAt: new Date(scheduledAt).toISOString(),
         })
       }
-      return res.data
+      return { ...res.data, id: campaignId }
     },
     onSuccess: (campaign) => {
       queryClient.invalidateQueries({ queryKey: ['campaigns'] })
-      toast.success(scheduledAt ? 'Кампания создана и запланирована' : 'Кампания создана')
+      queryClient.invalidateQueries({ queryKey: ['campaigns', id] })
+      if (isEdit) {
+        toast.success(scheduledAt ? 'Изменения сохранены, кампания запланирована' : 'Изменения сохранены')
+      } else {
+        toast.success(scheduledAt ? 'Кампания создана и запланирована' : 'Кампания создана')
+      }
       navigate(`/campaigns/${campaign.id}`)
     },
-    onError: (err: any) => toast.error(err.response?.data?.message ?? 'Не удалось создать кампанию'),
+    onError: (err: any) => toast.error(err.response?.data?.message ?? (isEdit ? 'Не удалось сохранить кампанию' : 'Не удалось создать кампанию')),
   })
 
   const previewMutation = useMutation({
@@ -206,6 +256,7 @@ export default function CampaignWizardPage() {
   const step = STEPS[stepIndex]
   const canLeaveBasics = !!name
   const canLeaveRecipients =
+    targetMode === 'keep' ||
     (targetMode === 'group' && !!groupId) ||
     (targetMode === 'segment' && !!segmentCampaignId) ||
     (targetMode === 'random' && !!randomCount) ||
@@ -252,7 +303,7 @@ export default function CampaignWizardPage() {
           К кампаниям
         </Link>
         <PageHeader
-          title="Новая кампания"
+          title={isEdit ? 'Редактирование кампании' : 'Новая кампания'}
           description={`Шаг ${stepIndex + 1} из ${STEPS.length}: ${step.label}`}
         />
       </div>
@@ -299,11 +350,19 @@ export default function CampaignWizardPage() {
           {step.key === 'recipients' && (
             <Tabs value={targetMode} onValueChange={(v) => setTargetMode((v as TargetMode) ?? 'group')}>
               <TabsList>
+                {isEdit && <TabsTrigger value="keep">Оставить текущих</TabsTrigger>}
                 <TabsTrigger value="group">Группа</TabsTrigger>
                 <TabsTrigger value="segment">По результатам кампании</TabsTrigger>
                 <TabsTrigger value="random">Случайная выборка</TabsTrigger>
                 <TabsTrigger value="audience">Расширенная аудитория</TabsTrigger>
               </TabsList>
+              {isEdit && (
+                <TabsContent value="keep">
+                  <p className="text-sm text-muted-foreground">
+                    Текущие получатели сохраняются без изменений ({existingTargetsCount} чел.). Выберите другой режим, чтобы пересобрать аудиторию.
+                  </p>
+                </TabsContent>
+              )}
               <TabsContent value="group">
                 <SelectField label="Группа получателей" value={groupId} onChange={setGroupId} options={groups} />
               </TabsContent>
@@ -603,7 +662,9 @@ export default function CampaignWizardPage() {
               <SummaryRow
                 label="Получатели"
                 value={
-                  targetMode === 'group'
+                  targetMode === 'keep'
+                    ? `Текущие получатели без изменений (${existingTargetsCount} чел.)`
+                    : targetMode === 'group'
                     ? `Группа: ${groups?.find((g) => g.id === groupId)?.name ?? '—'}`
                     : targetMode === 'segment'
                       ? `Сегмент кампании «${campaigns?.find((c) => c.id === segmentCampaignId)?.name ?? '—'}» — ${SEGMENT_CONDITION_LABEL[segmentCondition]}`
@@ -657,7 +718,7 @@ export default function CampaignWizardPage() {
         </Button>
         {step.key === 'review' ? (
           <Button onClick={() => createMutation.mutate()} disabled={createMutation.isPending}>
-            {createMutation.isPending ? 'Создание…' : 'Создать кампанию'}
+            {createMutation.isPending ? (isEdit ? 'Сохранение…' : 'Создание…') : isEdit ? 'Сохранить изменения' : 'Создать кампанию'}
           </Button>
         ) : (
           <Button onClick={goNext}>

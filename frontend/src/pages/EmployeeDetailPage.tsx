@@ -1,11 +1,17 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useParams, Link } from 'react-router-dom'
-import { useMutation, useQuery } from '@tanstack/react-query'
-import { api } from '@/lib/api'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { api, errorMessage } from '@/lib/api'
+import { useAuth } from '@/hooks/use-auth'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
+import {
+  EmployeeDialog,
+  type CustomFieldDef,
+  type EmployeeFormValues,
+} from './employees/EmployeeDialog'
 import {
   CheckCircle2,
   XCircle,
@@ -14,6 +20,9 @@ import {
   EyeOff,
   Globe,
   Monitor,
+  Pencil,
+  UserX,
+  UserCheck,
 } from 'lucide-react'
 import { toast } from 'sonner'
 
@@ -73,11 +82,66 @@ interface CampaignHistory {
 interface EmployeeDetail {
   employeeId: string
   email: string
+  firstName: string
+  lastName: string
   fullName: string
   department: string | null
   position: string | null
+  isActive: boolean
+  source: string
+  sourceId: string | null
+  customFields: Record<string, unknown> | null
+  tags?: string[]
+  importedAt: string
+  updatedAt: string
   groups: string[]
+  groupIds: string[]
   campaigns: CampaignHistory[]
+}
+
+interface EmployeeHistoryEntry {
+  id: string
+  changedBy: string | null
+  changeType: string
+  diff: unknown
+  createdAt: string
+}
+
+const SOURCE_LABEL: Record<string, string> = {
+  manual: 'Вручную',
+  csv: 'Импорт из CSV',
+  ldap: 'LDAP',
+  odata: 'OData',
+}
+
+const CHANGE_TYPE_LABEL: Record<string, string> = {
+  created: 'Создан',
+  updated: 'Обновлён',
+  deactivated: 'Деактивирован',
+  reactivated: 'Активирован',
+  imported: 'Импортирован',
+}
+
+function formatDiff(diff: unknown): string | null {
+  if (!diff || typeof diff !== 'object' || Array.isArray(diff)) return null
+  const entries = Object.entries(diff as Record<string, unknown>).filter(
+    ([, value]) => value !== undefined,
+  )
+  if (entries.length === 0) return null
+  return entries
+    .map(([key, value]) => {
+      if (value === null) return `${key}: —`
+      if (typeof value === 'object') return `${key}: ${JSON.stringify(value)}`
+      return `${key}: ${String(value)}`
+    })
+    .join('; ')
+}
+
+function formatFieldValue(value: unknown): string {
+  if (value === null || value === undefined || value === '') return '—'
+  if (typeof value === 'boolean') return value ? 'Да' : 'Нет'
+  if (typeof value === 'object') return JSON.stringify(value)
+  return String(value)
 }
 
 const ACTION_LABEL: Record<ActionType, string> = {
@@ -124,6 +188,10 @@ const REVIEW_LABEL: Record<string, string> = {
 
 export default function EmployeeDetailPage() {
   const { id } = useParams<{ id: string }>()
+  const { hasPermission } = useAuth()
+  const canManage = hasPermission('employees:manage')
+  const queryClient = useQueryClient()
+  const [editOpen, setEditOpen] = useState(false)
 
   const { data, isLoading } = useQuery({
     queryKey: ['employees', id, 'detail'],
@@ -138,41 +206,236 @@ export default function EmployeeDetailPage() {
         .then((r) => r.data),
     enabled: !!id,
   })
+  const { data: fieldDefs = [] } = useQuery({
+    queryKey: ['custom-fields'],
+    queryFn: () => api.get<CustomFieldDef[]>('/custom-fields').then((r) => r.data),
+  })
+  const { data: history = [] } = useQuery({
+    queryKey: ['employees', id, 'history'],
+    queryFn: () => api.get<EmployeeHistoryEntry[]>(`/employees/${id}/history`).then((r) => r.data),
+    enabled: !!id,
+  })
+
+  const deactivateMutation = useMutation({
+    mutationFn: () => api.post(`/employees/${id}/deactivate`),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['employees'] })
+      toast.success('Сотрудник деактивирован')
+    },
+    onError: (err) => toast.error(errorMessage(err, 'Не удалось деактивировать сотрудника')),
+  })
+
+  const activateMutation = useMutation({
+    mutationFn: () => api.patch(`/employees/${id}`, { isActive: true }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['employees'] })
+      toast.success('Сотрудник активирован')
+    },
+    onError: (err) => toast.error(errorMessage(err, 'Не удалось активировать сотрудника')),
+  })
+
+  const editEmployee = useMemo<EmployeeFormValues | null>(() => {
+    if (!data) return null
+    return {
+      id: data.employeeId,
+      email: data.email,
+      firstName: data.firstName,
+      lastName: data.lastName,
+      department: data.department,
+      position: data.position,
+      groupIds: data.groupIds ?? [],
+      customFields:
+        data.customFields && typeof data.customFields === 'object' && !Array.isArray(data.customFields)
+          ? data.customFields
+          : {},
+    }
+  }, [data])
+
+  const customFields =
+    data?.customFields && typeof data.customFields === 'object' && !Array.isArray(data.customFields)
+      ? data.customFields
+      : {}
+  const customEntries = Object.entries(customFields)
+    .filter(([, value]) => value !== undefined && value !== null && value !== '')
+    .map(([key, value]) => ({
+      key,
+      label: fieldDefs.find((def) => def.key === key)?.label ?? key,
+      value,
+    }))
 
   return (
     <div className="flex flex-col gap-6">
-      <div>
-        {/* -mx-2 компенсирует px-2, чтобы текст остался на исходном месте,
-            а тап-зона выросла до стандартных 44px (было 20px по высоте). */}
-        <Link
-          to="/employees"
-          className="-mx-2 mb-1 inline-flex min-h-11 items-center gap-1 px-2 text-sm text-muted-foreground hover:underline"
-        >
-          <ArrowLeft className="size-3.5" />
-          Назад к сотрудникам
-        </Link>
-        {isLoading ? (
-          <Skeleton className="h-8 w-64" />
-        ) : (
-          <>
-            <h1 className="text-2xl leading-tight font-semibold tracking-tight">{data?.fullName}</h1>
-            <p className="mt-1 text-sm text-muted-foreground">
-              {data?.email}
-              {data?.department ? ` · ${data.department}` : ''}
-              {data?.position ? ` · ${data.position}` : ''}
-            </p>
-            {data && data.groups.length > 0 && (
-              <div className="mt-2 flex flex-wrap gap-1">
-                {data.groups.map((g) => (
-                  <Badge key={g} variant="secondary">
-                    {g}
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+        <div className="min-w-0">
+          {/* -mx-2 компенсирует px-2, чтобы текст остался на исходном месте,
+              а тап-зона выросла до стандартных 44px (было 20px по высоте). */}
+          <Link
+            to="/employees"
+            className="-mx-2 mb-1 inline-flex min-h-11 items-center gap-1 px-2 text-sm text-muted-foreground hover:underline"
+          >
+            <ArrowLeft className="size-3.5" />
+            Назад к сотрудникам
+          </Link>
+          {isLoading ? (
+            <Skeleton className="h-8 w-64" />
+          ) : (
+            <>
+              <div className="flex flex-wrap items-center gap-2">
+                <h1 className="text-2xl leading-tight font-semibold tracking-tight">{data?.fullName}</h1>
+                {data && (
+                  <Badge variant={data.isActive ? 'default' : 'outline'}>
+                    {data.isActive ? 'Активен' : 'Неактивен'}
                   </Badge>
-                ))}
+                )}
               </div>
+              <p className="mt-1 text-sm text-muted-foreground">
+                {data?.email}
+                {data?.department ? ` · ${data.department}` : ''}
+                {data?.position ? ` · ${data.position}` : ''}
+              </p>
+              {data && data.groups.length > 0 && (
+                <div className="mt-2 flex flex-wrap gap-1">
+                  {data.groups.map((g) => (
+                    <Badge key={g} variant="secondary">
+                      {g}
+                    </Badge>
+                  ))}
+                </div>
+              )}
+            </>
+          )}
+        </div>
+        {canManage && data && (
+          <div className="flex flex-wrap items-center gap-2">
+            <Button variant="outline" className="min-h-11" onClick={() => setEditOpen(true)}>
+              <Pencil className="size-4" />
+              Редактировать
+            </Button>
+            {data.isActive ? (
+              <Button
+                variant="destructive"
+                className="min-h-11"
+                disabled={deactivateMutation.isPending}
+                onClick={() => {
+                  if (confirm(`Деактивировать сотрудника ${data.fullName}?`)) {
+                    deactivateMutation.mutate()
+                  }
+                }}
+              >
+                <UserX className="size-4" />
+                Деактивировать
+              </Button>
+            ) : (
+              <Button
+                className="min-h-11"
+                disabled={activateMutation.isPending}
+                onClick={() => activateMutation.mutate()}
+              >
+                <UserCheck className="size-4" />
+                Активировать
+              </Button>
             )}
-          </>
+          </div>
         )}
       </div>
+
+      {data && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base">Профиль</CardTitle>
+          </CardHeader>
+          <CardContent className="grid gap-3 sm:grid-cols-2">
+            <div>
+              <div className="text-xs text-muted-foreground">Статус</div>
+              <div className="mt-1">
+                <Badge variant={data.isActive ? 'default' : 'outline'}>
+                  {data.isActive ? 'Активен' : 'Неактивен'}
+                </Badge>
+              </div>
+            </div>
+            <div>
+              <div className="text-xs text-muted-foreground">Источник</div>
+              <div className="mt-1 text-sm">
+                {SOURCE_LABEL[data.source] ?? data.source}
+                {data.sourceId ? ` · ${data.sourceId}` : ''}
+              </div>
+            </div>
+            <div>
+              <div className="text-xs text-muted-foreground">Добавлен</div>
+              <div className="mt-1 text-sm tabular-nums">
+                {data.importedAt ? new Date(data.importedAt).toLocaleString('ru-RU') : '—'}
+              </div>
+            </div>
+            <div>
+              <div className="text-xs text-muted-foreground">Обновлён</div>
+              <div className="mt-1 text-sm tabular-nums">
+                {data.updatedAt ? new Date(data.updatedAt).toLocaleString('ru-RU') : '—'}
+              </div>
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
+      {data && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base">Доп. поля</CardTitle>
+          </CardHeader>
+          <CardContent>
+            {customEntries.length === 0 ? (
+              <p className="text-sm text-muted-foreground">Доп. поля не заполнены.</p>
+            ) : (
+              <dl className="grid gap-3 sm:grid-cols-2">
+                {customEntries.map((entry) => (
+                  <div key={entry.key}>
+                    <dt className="text-xs text-muted-foreground">{entry.label}</dt>
+                    <dd className="mt-1 text-sm">{formatFieldValue(entry.value)}</dd>
+                  </div>
+                ))}
+              </dl>
+            )}
+          </CardContent>
+        </Card>
+      )}
+
+      {id && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base">История изменений</CardTitle>
+          </CardHeader>
+          <CardContent>
+            {history.length === 0 ? (
+              <p className="text-sm text-muted-foreground">Изменений пока нет.</p>
+            ) : (
+              <ul className="flex flex-col divide-y">
+                {history.map((entry) => {
+                  const diff = formatDiff(entry.diff)
+                  return (
+                    <li key={entry.id} className="flex flex-col gap-1 py-2.5 first:pt-0 last:pb-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Badge variant="outline">
+                          {CHANGE_TYPE_LABEL[entry.changeType] ?? entry.changeType}
+                        </Badge>
+                        <span className="text-xs text-muted-foreground tabular-nums">
+                          {new Date(entry.createdAt).toLocaleString('ru-RU')}
+                        </span>
+                        {entry.changedBy && (
+                          <span className="text-xs text-muted-foreground">кто: {entry.changedBy}</span>
+                        )}
+                      </div>
+                      {diff && (
+                        <code className="block break-words whitespace-pre-wrap rounded bg-muted px-2 py-1 text-xs text-muted-foreground">
+                          {diff}
+                        </code>
+                      )}
+                    </li>
+                  )
+                })}
+              </ul>
+            )}
+          </CardContent>
+        </Card>
+      )}
 
       {timeline && timeline.events.length > 0 && (
         <Card>
@@ -236,6 +499,9 @@ export default function EmployeeDetailPage() {
       {data?.campaigns.map((campaign) => (
         <CampaignHistoryCard key={campaign.targetId} campaign={campaign} />
       ))}
+      {editOpen && (
+        <EmployeeDialog open={editOpen} onOpenChange={setEditOpen} employee={editEmployee} />
+      )}
     </div>
   )
 }

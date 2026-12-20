@@ -1,80 +1,77 @@
-# Чек-лист выпуска v1.0.0
+# Чек-лист выпуска v1.2.0
 
-Дата: 19.12.2026. Ветка: `feat/recon-application` → PR в `main`.
-Отметка `[x]` — проверено в этой финализации (детали и команды — `FINALIZATION_LOG.md`); `[ ]` — действие владельца/эксплуатации перед production-запуском или после публикации релиза.
+**Дата:** 20.12.2026. **Ветка:** `feat/v1.2` → PR в `main` → тег `v1.2.0`.
+Отметка `[x]` — проверено в этой сессии (детали — `docs/V1.2_FINAL_REPORT.md`, `docs/V1.2_LOG.md`); `[ ]` — действие владельца/эксплуатации или результат, фиксируемый при публикации.
 
 ## 1. Код и тесты
 
-- [x] Backend: `npx tsc --noEmit` — чисто
-- [x] Backend: `npm run lint` — чисто
-- [x] Backend: `npx jest --runInBand` — 209 тестов / 23 сьюта passed
-- [x] Backend e2e (реальный PostgreSQL/pg-boss/SMTP/вебхуки) — 28 сценариев passed
-- [x] Frontend: `npm run build` (`tsc -b && vite build`) — успешно; oxlint — чисто
-- [x] Screenshot-service: `node --test` — 17 тестов passed
-- [x] Миграция `20261219120000_finalization_v1_1` применяется на чистой БД и поверх существующей
-- [x] `docs/openapi.json` перегенерирован (`npm run openapi`, 125 путей), совпадает с API
-- [x] Нет конфликтов/незакоммиченных изменений в ветке (перед PR)
+- [x] Backend: `npm run lint` (`eslint`), `npx tsc --noEmit`, `npm run build` — чисто
+- [x] Backend unit: `npm test -- --runInBand` — 39 suites / 348 tests passed
+- [x] Backend e2e (PostgreSQL + pg-boss + SMTP + webhook): `TEST_DATABASE_URL=…/hmf_e2e node test/e2e.mjs` — 36 сценариев passed (V12-01…V12-06, V12-09/V12-11, маскирование IP аудита)
+- [x] Frontend: `npm run build` (`tsc -b && vite build`) и `npm run lint` (oxlint) — успешно, новых ошибок нет
+- [x] Screenshot-service: `node --check server.js url-policy.js && node --test` — 19 tests passed
+- [x] Shell: `bash -n` всех `scripts/**/*.sh`, `bash tests/scripts/test_prereqlib.sh`, синтетические проверки `verify-backup.sh`/`backup.sh` (валидный/битый/неверный пароль/хук/ротация) — passed
+- [x] Миграция `20261220090000_v1_2_delivery_tracking`: применяется на чистой БД (`hmf_load`) и поверх существующей (`hmf_e2e`), повторный `prisma migrate deploy` идемпотентен
+- [x] `docs/openapi.json` перегенерирован (`npm run openapi`): 143 пути, `info.version=1.2.0`, `/warning/{token}` есть, `/api/warning/` нет; CI проверяет публичные пути и актуальность (`git diff --exit-code`)
+- [x] Версия согласована: `VERSION` = `CHANGELOG.md` = `backend/frontend/screenshot-service package.json` = `1.2.0`
+- [x] `scripts/ci/private_data_scan.sh` — passed
+- [x] gitleaks 8.24.3 (`detect --redact`, вся история) — no leaks; ложная заглушка `link-rewriter.spec.ts` исправлена и подавлена в `.gitleaksignore`
+- [x] `npm audit --omit=dev --audit-level=high` (backend/frontend) — high 0, critical 0 (backend 49 moderate обоснованы R-04; frontend 0); CI-гейт поднят до `high/critical`
+- [x] Compose `config -q`: production caddy/external-proxy, без `SCREENSHOT_INTERNAL_TOKEN` — ошибка; dev OIDC/SMTP-TLS оверрайды — ок
+- [x] Нет конфликтов/незакоммиченных изменений в ветке перед PR
+- [x] Независимое ревью (read-only reviewer по diff `main...HEAD`) — замечания разобраны (см. `docs/V1.2_LOG.md`)
 
-## 2. Docker и стенд
+## 2. Docker, живой стенд и нагрузка
 
-- [x] Собраны образы backend, frontend, screenshot-service
-- [x] `docker compose up -d` (корневой dev-стек) с нуля; `tests/live/compose-smoke.mjs` — 9 сценариев passed
-- [x] `docker compose -f deployment/compose.yml … config -q` для режимов caddy/external-proxy и оверрайдов OIDC/SMTP-TLS
-- [ ] Чистая ОС: `./scripts/install.sh` (включая apt-этап `prerequisites`) на целевой ВМ
-- [x] `install.sh --proxy external` на копии репозитория (build → migrate → seed → healthcheck → proxy → root_helper)
-- [x] `backup.sh` → изменение данных → `restore.sh --force --password-file` → БД, `app-storage` и `.env` восстановлены, `/health` ok
-- [ ] Caddy-режим с реальным публичным доменом: выпуск сертификата (ACME HTTP-01), `internal/tls-ask`, кастомный домен страницы
-- [ ] Проверка restore на копии production-бэкапа (ежемесячный drill)
+- [x] Образы backend, frontend, screenshot-service собираются; свежий dev-стек с нуля (`docker compose down -v && docker compose up -d --build`) — healthy, `/health` = `ok` с `checks.queue`
+- [x] `tests/live/compose-smoke.mjs` — 9 сценариев passed; `tests/live/v11-smoke.mjs` — 7 passed; новые `tests/live/v12-smoke.mjs` — 5 passed
+- [x] Нагрузка `tests/load/analytics-load.mjs` (10 000 сотрудников / 30 000 целей / 100 000 событий): замеры p50/p95/max и RSS зафиксированы в `V1.2_FINAL_REPORT.md` (R-31)
+- [x] Синтетическая проверка `verify-backup.sh`/`backup.sh`/`restore.sh` (формат ключа, offsite-хук, ротация) — passed
+- [ ] **Стенд `192.168.1.107`:** SSH-доступ отсутствует (`Permission denied (publickey,password)`) — обновление до v1.2.0 не выполнялось; процедура и запрос доступа — `V1.2_FINAL_REPORT.md §4`. Владельцу: предоставить доступ/ключ, путь установки и `TLS_MODE`
+- [ ] Реальный restore-drill на отдельном стенде и внешний `BACKUP_OFFSITE_CMD` (по runbook `OPERATIONS.md §3`)
+- [ ] `install.sh` на «голой» ОС (apt-этап `prerequisites`, Caddy-режим с реальным ACME) — по доступу/на целевом хосте
+- [ ] Боевые контуры: реальный OIDC IdP, корпоративный SMTP (SPF/DKIM/DMARC), LDAP/OData, публичный домен — доступы не предоставлены (UNK-02…05)
 
 ## 3. Безопасность и доступ
 
-- [x] OIDC: живой вход через Dex (PKCE, state-cookie, JIT-пользователь VIEWER)
-- [ ] OIDC: параметры реального корпоративного IdP в `deployment/.env` (HTTPS issuer, client_id/secret, redirect_uri); `OIDC_ALLOW_INSECURE` не задан
-- [x] SMTP TLS: живой STARTTLS с доверенным тестовым CA (`ok:true`); самоподписанный сертификат отклонён (`self-signed certificate`)
-- [ ] SMTP: реальный релей пилота, учётная запись, тестовое письмо, SPF/DKIM/DMARC
-- [x] Nonce обязателен для `link_clicked` и `form_submitted` с публичной страницы; `/t/redirect` проверяет подпись цели
-- [x] Throttle логина (`login_attempts`) и rate limit трекинга (`campaign_events`) в PostgreSQL — переживают рестарт
-- [x] SSRF-пиннинг скрапера (`safe-proxy.js`), DNS без кэша, только публичные IP
-- [x] `npm audit --omit=dev`: high 0, critical 0 (moderate 49 обоснованы в `risk-register.md` R-04); frontend — 0
-- [x] `scripts/ci/private_data_scan.sh` — пройден
-- [ ] `gitleaks detect` (на хосте не установлен) или аналогичный сканер в CI
-- [ ] Сменить `SEED_ADMIN_PASSWORD` после первого входа; включить TOTP для ADMIN (`REQUIRE_MFA_FOR_ADMINS=true`)
-- [ ] Проверить, что в `deployment/.env` сгенерированы уникальные `DB_PASSWORD`, `JWT_SECRET`, `APP_MASTER_KEY`, `CREDENTIAL_ENCRYPTION_KEY`, `TRACKING_SECRET`, `SCREENSHOT_INTERNAL_TOKEN`, `METRICS_TOKEN`; `.env` имеет права `600`
-- [ ] Убрать dev-оверрайды (`docker-compose.oidc.yml` с тестовым Dex, `docker-compose.smtp-tls.yml` с тестовым CA/релеем) из production-окружения
-- [ ] Закрыть или ограничить `/api/docs` на reverse-proxy (если требуется политикой)
+- [x] `/lp/:slug` без/с невалидным/чужим токеном → 404; с валидным токеном цели → 200 + скрипт трекинга; ассеты по slug; письмо → `/t/redirect` → landing
+- [x] Скрапер: `SCREENSHOT_INTERNAL_TOKEN` обязателен (fail-closed, `install.sh`/`preflight.sh`), sandbox Chromium по умолчанию, лимиты/read-only/cap_drop/no-new-privileges/отдельная сеть; аудит URL клонирования
+- [x] SSRF OData/webhooks: private/loopback/link-local/CGNAT/metadata/localhost и приватный DNS отклоняются; `nextLink` — только свой origin/allowlist; webhook `redirect: manual` + проверка `Location`; allowlist `INTEGRATIONS_ALLOWED_HOSTS`
+- [x] CSV/XLSX: единый `csvCell` во всех 5 экспортёрах, формульные символы/таб/CR/LF/ведущие пробелы префиксуются `'`; XLSX-ячейки — строки, не формулы
+- [x] Доменный аудит GET-экспортов: `export.campaign_events`, `export.campaign_users`, `export.employees`, `export.campaign_stats`; IP в аудите маскируется для AUDITOR (Q3 IP-2)
+- [x] Тестовая отправка: `@IsEmail`, throttle, подписанные ссылки, вложения, аудит `campaign.test_mail_sent`
+- [ ] Сменить `SEED_ADMIN_PASSWORD` после первого входа; включить TOTP для ADMIN (`REQUIRE_MFA_FOR_ADMINS=true`) на production
+- [ ] Проверить уникальные секреты в `deployment/.env` (`DB_PASSWORD`, `JWT_SECRET`, `APP_MASTER_KEY`, `CREDENTIAL_ENCRYPTION_KEY`, `TRACKING_SECRET`, `SCREENSHOT_INTERNAL_TOKEN`, `METRICS_TOKEN`), `.env` `600`
+- [ ] Убрать dev-оверрайды (`docker-compose.oidc.yml`, `docker-compose.smtp-tls.yml`) из production-окружения
 
 ## 4. Эксплуатация
 
-- [x] `docs/OPERATIONS.md`: обновление, backup/restore, RPO/RTO, мониторинг/алерты, инциденты, секреты, OIDC/SMTP-TLS, HA-рекомендации
-- [x] Обновление/откат root-helper: проверен сценарий сбоя миграции (rolling back кода, БД и сервисов; `report.json` `rolled_back`, `/health` ok)
-- [ ] Успешное обновление через GitHub Releases после публикации релиза (Q-07) — проверить в тестовом окружении
-- [ ] Cron-бэкап настроен, ключ `/root/hmf-backup.key` создан (`600`), копии вывозятся за пределы хоста
-- [ ] Prometheus scrape `/metrics` (с `METRICS_TOKEN`), алерты из `OPERATIONS.md §4` подключены
-- [ ] Логи backend собираются централизованно (journald/vector/loki); проверена ротация диска
-- [ ] Retention в «Настройки → Система» согласован с политикой ИБ (аудит, события, захваченные значения)
-- [ ] Восстановление администратора (`reset-admin-password`) проверено на стенде
+- [x] `docs/OPERATIONS.md`: обновление, backup/restore, автобэкап-таймер/ключ `/var/lib/howmuchisthefish/backup.key`, `verify-backup.sh`, `BACKUP_OFFSITE_CMD`, runbook restore-drill, health 503, RPO/RTO, мониторинг
+- [x] `docs/CONFIGURATION.md` / `INSTALL.md` / `SECURITY.md` / `architecture.md` / `deviations.md` / `feature-matrix.md` / `requirements.md` / `open-questions.md` / `risk-register.md` / `roadmap.md` / `00-README.md` синхронизированы с v1.2
+- [x] ADR-0016…0024; `docs/ARCHITECTURE.md`, `FEATURE_MATRIX.md`, `FUNCTIONAL_GAP_MATRIX.md` перенесены в `docs/archive/`
+- [ ] Автобэкап на целевом хосте: `systemctl list-timers howmuchisthefish-backup.timer`, первый `scheduled-*` архив, `verify-backup.sh`; копия ключа хранится отдельно от бэкапов
+- [ ] Prometheus scrape `/metrics` (с `METRICS_TOKEN`) и алерты из `OPERATIONS.md §4`; централизованные логи/ротация диска
 
 ## 5. UI
 
-- [x] Визуальный прогон всех основных маршрутов (agent-browser, 1280 px) — без ошибок консоли
-- [x] Узкий экран 390 px: обзор, мастер кампании, настройки, страницы — без горизонтального скролла
-- [x] Новые элементы: вкладка «Расширенная аудитория», импорт ZIP страниц, вложения шаблонов, предпросмотр шаблона, лимит SMTP в минуту, окна рассылки
+- [x] agent-browser 1440×900: `/`, `/dashboard/groups`, `/dashboard/users`, `/reports?filter=submitted`, `/campaigns`, `/campaigns/:id`, `/employees` (+диалог), `/pages`, `/audit-logs` — без ошибок консоли, без горизонтального скролла
+- [x] 390×844: те же маршруты — `documentElement.scrollWidth = 390`, без ошибок консоли
+- [x] Роли: ADMIN (полный IP аудита, управление), OPERATOR (управление кампаниями/сотрудниками/страницами, срезы), VIEWER (только чтение, без кнопок управления сотрудниками/страницами), AUDITOR (аудит с маскированным IP, аналитика/срезы без управления)
+- [x] Новые элементы v1.2: PeriodSelector и «Как считается», график `sentSeries`, coverage/responseTime/repeatOffenders, серверные таблицы групп/сотрудников (поиск/сортировка/пагинация), ссылки на срезы, экспорт CSV сводки, кнопки доставок/кампаний/сотрудников/страниц
 - [ ] Ручная проверка в целевом браузере заказчика (Chrome/Edge/Firefox актуальных версий)
 
 ## 6. Документация и выпуск
 
-- [x] `README.md`, `docs/00-README.md`, `INSTALL.md`, `SECURITY.md`, `OPERATIONS.md`
-- [x] `docs/deviations.md` (D-01…D-26), `risk-register.md` (R-01…R-20), `open-questions.md`, `roadmap.md`, `requirements.md`, `feature-matrix.md`, `architecture.md`
-- [x] `docs/finalization-plan.md`, `FINALIZATION_LOG.md`, `FINAL_REPORT.md`, `RELEASE_CHECKLIST.md`
-- [x] ADR-0009 (SAML не в v1.0), ADR-0010 (fingerprint/WYSIWYG), ADR-0011 (финализация v1.0)
-- [x] `CHANGELOG.md` (1.0.0), `HISTORY.md`, `PROJECT.md`
-- [ ] PR `feat/recon-application` → `main` создан и смержен
-- [ ] Тег `v1.0.0` и GitHub Release опубликованы
-- [ ] Образы опубликованы в целевом реестре (Q-07) и/или релизный workflow прошёл
+- [x] `CHANGELOG.md` (1.2.0), `docs/V1.2_LOG.md`, `docs/V1.2_FINAL_REPORT.md`, `docs/V1.2_OWNER_QUESTIONS.md` (итог Q1–Q4), `docs/RELEASE_CHECKLIST.md`
+- [ ] PR `feat/v1.2` → `main` создан и смержен (CI PR зелёный)
+- [ ] Тег `v1.2.0` отправлен; Release workflow дождался зелёного CI и опубликовал GitHub Release
+- [ ] Образы `ghcr.io/calleograph/howmuchisthefish-backend:1.2.0` и `...-frontend:1.2.0` (+ `latest`) опубликованы
+- [ ] `scripts/root-helper/check_update.sh` видит последнюю версию `1.2.0` (GitHub Releases API)
+- [ ] Стенд `192.168.1.107` обновлён до v1.2.0 после бэкапа и проверен (ожидает доступ от владельца)
 
 ## 7. Подпись
 
 | Роль | Дата | Статус |
 |---|---|---|
-| Разработка/финализация | 19.12.2026 | Проверки P0/P1 выполнены; остаточные пункты — действия владельца/эксплуатации (отмечены `[ ]`) |
-| Владелец продукта | — | Ожидает подтверждения пилота (Q-01, Q-03, Q-05, Q-07) |
+| Разработка/финализация | 20.12.2026 | Локальные проверки, живой smoke, UI и нагрузка выполнены; публикация релиза и стенд — см. `V1.2_FINAL_REPORT.md` |
+| Владелец продукта | — | Ожидает доступ к стенду/пилотным контурам (Q4) и подтверждения пилота |

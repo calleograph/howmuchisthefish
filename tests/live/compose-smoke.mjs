@@ -41,6 +41,28 @@ async function api(method, path, { token, body } = {}) {
   return { status: res.status, headers: res.headers, text, body: json };
 }
 
+
+// V12-01/V12-05: ссылка письма переписана на /t/redirect?token=...&to=...&sig=...
+// (to — URL-кодированный лендинг /lp/<slug>?token=<подписанный>); поддержим и прямой вариант.
+function extractLandingToken(html, slug, base) {
+  const cleaned = String(html || '').replace(/&amp;/g, '&');
+  for (const m of cleaned.matchAll(/\/t\/redirect\?[^"'\s<>]+/g)) {
+    try {
+      const u = new URL(m[0], base);
+      const to = u.searchParams.get('to');
+      if (!to) continue;
+      const landing = new URL(to, base);
+      if (landing.pathname === `/lp/${slug}`) {
+        return landing.searchParams.get('token');
+      }
+    } catch {
+      // ignore malformed link
+    }
+  }
+  const direct = new RegExp(`/lp/${slug.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\?token=([^"&\\s<]+)`).exec(cleaned);
+  return direct ? decodeURIComponent(direct[1]) : null;
+}
+
 let passed = 0;
 async function step(name, fn) {
   try {
@@ -140,14 +162,15 @@ async function main() {
     let signedToken = '';
     for (const msg of m.messages || []) {
       const detail = await fetch(`${MAILPIT}/api/v1/message/${msg.ID}`).then((r) => r.json());
-      const match = /\/lp\/demo-login\?token=([^"&\s<]+)/.exec(detail.HTML || '');
-      if (match) {
+      const token = extractLandingToken(detail.HTML || '', 'demo-login', BASE);
+      if (token && (detail.HTML || '').includes('/t/redirect?')) {
         html = detail.HTML;
-        signedToken = decodeURIComponent(match[1]);
+        signedToken = token;
         break;
       }
     }
-    assert.ok(signedToken, 'не найдена ссылка /lp/demo-login в письмах Mailpit');
+    assert.ok(signedToken, 'не найдена переписанная ссылка /t/redirect → /lp/demo-login в письмах Mailpit');
+    assert.match(html, /\/t\/redirect\?.*to=/);
     assert.match(html, /\/t\/pixel\.gif\?token=t1\./);
 
     const pixel = await fetch(`${BASE}/t/pixel.gif?token=${encodeURIComponent(signedToken)}`);
@@ -220,7 +243,10 @@ async function main() {
 
   await step('health и metrics через frontend', async () => {
     const health = await fetch(`${BASE}/health`).then((r) => r.json());
-    assert.deepEqual(health, { status: 'ok', checks: { app: 'ok', database: 'ok' } });
+    assert.deepEqual(health, {
+      status: 'ok',
+      checks: { app: 'ok', database: 'ok', queue: 'ok' },
+    });
     const metrics = await fetch(`${BASE}/metrics`).then((r) => r.text());
     assert.match(metrics, /hmf_dispatches_total\{state="SENT"\}/);
   });

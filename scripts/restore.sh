@@ -2,8 +2,9 @@
 # Восстановление из резервной копии (БД + файловое хранилище + .env).
 # Использование:
 #   ./scripts/restore.sh <архив.tar.gz.enc> [--force] [--password-file FILE]
-# Без --password-file пароль запрашивается интерактивно; для автоматического
-# отката (root-helper) передавайте --password-file (chmod 600, не логируется).
+# Без --password-file/BACKUP_PASSWORD_FILE пароль запрашивается интерактивно;
+# для автоматического отката (root-helper) передавайте --password-file
+# (chmod 600, не логируется).
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -14,7 +15,7 @@ source "$SCRIPT_DIR/lib/composelib.sh"
 
 ARCHIVE=""
 FORCE=0
-PASSWORD_FILE=""
+PASSWORD_FILE="${BACKUP_PASSWORD_FILE:-}"
 while [ $# -gt 0 ]; do
   case "$1" in
     --force) FORCE=1; shift ;;
@@ -78,11 +79,19 @@ if [ ! -f "$WORKDIR/database.dump" ]; then
   exit 1
 fi
 
-# Страховочная копия текущего состояния (пароль — в root-only файле рядом с архивами).
+# Страховочная копия текущего состояния: тем же ключом, что передан для restore
+# (или каноническим root-only ключом), чтобы её можно было расшифровать позже;
+# иначе — разовый пароль в root-only файле рядом с архивами.
 echo "Создаю страховочную копию текущего состояния (pre-restore)..."
 mkdir -p "$PROJECT_ROOT/backups"
-PR_PASS_FILE="$PROJECT_ROOT/backups/.pre-restore.pass"
-(umask 077; openssl rand -base64 24 > "$PR_PASS_FILE")
+if [ -n "$PASSWORD_FILE" ] && [ -r "$PASSWORD_FILE" ]; then
+  PR_PASS_FILE="$PASSWORD_FILE"
+elif [ -s "$HMF_BACKUP_KEY_FILE" ] && [ -r "$HMF_BACKUP_KEY_FILE" ]; then
+  PR_PASS_FILE="$HMF_BACKUP_KEY_FILE"
+else
+  PR_PASS_FILE="$PROJECT_ROOT/backups/.pre-restore.pass"
+  (umask 077; openssl rand -base64 24 > "$PR_PASS_FILE")
+fi
 bash "$SCRIPT_DIR/backup.sh" --label "pre-restore-$(date +%Y%m%d%H%M%S)" --password-file "$PR_PASS_FILE" || {
   echo "Не удалось создать страховочную копию — восстановление остановлено." >&2
   exit 1

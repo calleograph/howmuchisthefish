@@ -4,6 +4,7 @@ import {
   IsArray,
   IsBoolean,
   IsDateString,
+  IsEmail,
   IsEnum,
   IsIn,
   IsInt,
@@ -14,6 +15,7 @@ import {
   Max,
   MaxLength,
   Min,
+  MinLength,
   ValidateNested,
 } from 'class-validator';
 import { Type } from 'class-transformer';
@@ -401,17 +403,27 @@ export class ScheduleCampaignDto {
 }
 
 export class TestSendDto {
-  @ApiProperty()
+  @ApiPropertyOptional({
+    description:
+      'Кампания: берёт её шаблон, SMTP, цель и ссылки (приоритетнее templateId/smtpConfigId)',
+  })
+  @IsOptional()
   @IsUUID()
-  templateId!: string;
+  campaignId?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsUUID()
+  templateId?: string;
 
   @ApiProperty()
-  @IsString()
+  @IsEmail()
   toAddress!: string;
 
-  @ApiProperty()
+  @ApiPropertyOptional()
+  @IsOptional()
   @IsUUID()
-  smtpConfigId!: string;
+  smtpConfigId?: string;
 }
 
 export class BulkTargetsDto {
@@ -487,4 +499,42 @@ export class CreateFollowUpDto {
   @IsString()
   @MaxLength(180)
   name?: string;
+}
+
+export class RetryDispatchesDto {
+  @ApiProperty({
+    description: 'UUID запроса для идемпотентности пакетного повтора',
+  })
+  @IsUUID('4')
+  requestId!: string;
+
+  @ApiPropertyOptional({
+    type: [String],
+    description:
+      'Конкретные dispatchId; если не указано — все FAILED/UNCERTAIN кампании',
+  })
+  @IsOptional()
+  @IsArray()
+  @IsUUID('4', { each: true })
+  dispatchIds?: string[];
+
+  @ApiPropertyOptional({ description: 'Комментарий/основание повтора' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(1000)
+  evidence?: string;
+}
+
+export class ReconcileDispatchDto {
+  @ApiProperty({ enum: ['sent', 'retry'] })
+  @IsIn(['sent', 'retry'])
+  outcome!: 'sent' | 'retry';
+
+  @ApiProperty({
+    description: 'Подтверждение/основание ручной сверки (≥3 символов)',
+  })
+  @IsString()
+  @MinLength(3)
+  @MaxLength(1000)
+  evidence!: string;
 }

@@ -4,6 +4,9 @@
 # Подключается из backup.sh / restore.sh / apply_update.sh, чтобы обновление
 # и восстановление не теряли override-файл и порты/TLS-режим.
 
+# Канонический путь ключа шифрования резервных копий (root-only, chmod 600).
+HMF_BACKUP_KEY_FILE="${HMF_BACKUP_KEY_FILE:-/var/lib/howmuchisthefish/backup.key}"
+
 hmf_tls_mode() {
   local deploy_dir="$1"
   local mode="${TLS_MODE:-}"

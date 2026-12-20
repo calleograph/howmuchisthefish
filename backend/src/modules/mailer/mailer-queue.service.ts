@@ -8,12 +8,16 @@ import { MjmlRenderService } from '../templates/mjml-render.service';
 import { TrackingSignerService } from '../auth/tracking-signer.service';
 import { QueueService } from '../queue/queue.service';
 import { normalizeSendWindowSafe, scheduleSendTimes } from './send-window';
+import { rewriteTrackingLinks } from './link-rewriter';
 import { SettingsService } from '../integrations/settings.service';
 
 export const SEND_QUEUE = 'campaign-send-email';
 export const NOTIFY_QUEUE = 'campaign-post-notify';
 export const RETRY_LIMIT = 3;
+/** pg-boss retryLimit = число повторов ПОСЛЕ первой попытки (итого RETRY_LIMIT попыток). */
+export const QUEUE_RETRY_LIMIT = RETRY_LIMIT - 1;
 const PAUSE_REDELAY_SECONDS = 60;
+const DEFAULT_STALE_MINUTES = 10;
 
 export interface SendJobData {
   campaignId: string;
@@ -44,7 +48,7 @@ export class MailerQueueService implements OnModuleInit {
 
   async onModuleInit() {
     await this.queue.createQueue(SEND_QUEUE, {
-      retryLimit: RETRY_LIMIT,
+      retryLimit: QUEUE_RETRY_LIMIT,
       retryBackoff: true,
     });
     await this.queue.work<SendJobData>(SEND_QUEUE, async ([job]) =>
@@ -59,9 +63,13 @@ export class MailerQueueService implements OnModuleInit {
     );
   }
 
-  private jobOptions(singletonKey: string, startAfter?: number) {
+  private jobOptions(
+    singletonKey: string,
+    startAfter?: number,
+    retryLimit: number = RETRY_LIMIT,
+  ) {
     return {
-      retryLimit: RETRY_LIMIT,
+      retryLimit,
       retryBackoff: true,
       singletonKey,
       ...(startAfter !== undefined ? { startAfter } : {}),
@@ -142,7 +150,11 @@ export class MailerQueueService implements OnModuleInit {
       );
       const jobData: SendJobData = { campaignId, targetId: target.id };
       await this.queue.send(SEND_QUEUE, jobData, {
-        ...this.jobOptions(`dispatch-${dispatch.id}`, startAfter),
+        ...this.jobOptions(
+          `dispatch-${dispatch.id}`,
+          startAfter,
+          QUEUE_RETRY_LIMIT,
+        ),
         singletonKey: `dispatch-${dispatch.id}`,
       });
       await this.prisma.emailDispatch.update({
@@ -173,13 +185,14 @@ export class MailerQueueService implements OnModuleInit {
         outcome: null,
         attemptCount: 0,
         lastError: null,
+        claimedAt: null,
       },
     });
     await this.queue.send(
       SEND_QUEUE,
       { campaignId, targetId: dispatch.targetId } satisfies SendJobData,
       {
-        retryLimit: RETRY_LIMIT,
+        retryLimit: QUEUE_RETRY_LIMIT,
         retryBackoff: true,
         singletonKey: `dispatch-${dispatch.id}-retry-${Date.now()}`,
       },
@@ -223,7 +236,28 @@ export class MailerQueueService implements OnModuleInit {
         },
       });
     }
-    if (dispatch.state === 'SENT' || dispatch.state === 'SKIPPED') return;
+    // Терминальные статусы окончательны: повтор возможен только через явный
+    // ручной retry, который сбрасывает dispatch в QUEUED (ADR-0016). Это
+    // закрывает 4-ю отправку при исчерпании RETRY_LIMIT попыток.
+    if (
+      dispatch.state === 'SENT' ||
+      dispatch.state === 'SKIPPED' ||
+      dispatch.state === 'FAILED' ||
+      dispatch.state === 'UNCERTAIN'
+    ) {
+      return;
+    }
+    if (dispatch.attemptCount >= RETRY_LIMIT) {
+      await this.prisma.emailDispatch.update({
+        where: { id: dispatch.id },
+        data: {
+          state: 'UNCERTAIN',
+          outcome: 'UNKNOWN',
+          lastError: 'retry_limit_reached',
+        },
+      });
+      return;
+    }
 
     // Пауза: не отправляем и не сжигаем попытку — переставляем задачу.
     if (campaign.status === 'PAUSED') {
@@ -231,6 +265,7 @@ export class MailerQueueService implements OnModuleInit {
         ...this.jobOptions(
           `dispatch-${dispatch.id}-paused-${Date.now()}`,
           PAUSE_REDELAY_SECONDS,
+          QUEUE_RETRY_LIMIT,
         ),
       });
       return;
@@ -278,6 +313,7 @@ export class MailerQueueService implements OnModuleInit {
           ...this.jobOptions(
             `dispatch-${dispatch.id}-throttle-${Date.now()}`,
             throttle.retryAfterSeconds,
+            QUEUE_RETRY_LIMIT,
           ),
         });
         return;
@@ -285,12 +321,21 @@ export class MailerQueueService implements OnModuleInit {
     }
 
     const attempt = dispatch.attemptCount + 1;
+    const startedAt = new Date();
+    const attemptRow = await this.prisma.emailDispatchAttempt.create({
+      data: {
+        dispatchId: dispatch.id,
+        attempt,
+        outcome: 'ACTIVE',
+        startedAt,
+      },
+    });
     await this.prisma.emailDispatch.update({
       where: { id: dispatch.id },
       data: {
         state: 'SENDING',
         attemptCount: attempt,
-        claimedAt: new Date(),
+        claimedAt: startedAt,
         lastError: null,
       },
     });
@@ -326,12 +371,36 @@ export class MailerQueueService implements OnModuleInit {
           messageId: info?.messageId ?? null,
         },
       });
+      if (attemptRow?.id) {
+        await this.prisma.emailDispatchAttempt
+          .update({
+            where: { id: attemptRow.id },
+            data: {
+              outcome: 'ACCEPTED',
+              finishedAt: new Date(),
+              error: null,
+            },
+          })
+          .catch(() => undefined);
+      }
     } catch (err: any) {
       const message = String(err?.message ?? err).slice(0, 500);
       const finalAttempt = attempt >= RETRY_LIMIT;
       const outcome = /timeout|ETIMEDOUT|ECONNRESET|EPIPE/i.test(message)
         ? 'UNKNOWN'
         : 'NOT_ACCEPTED';
+      if (attemptRow?.id) {
+        await this.prisma.emailDispatchAttempt
+          .update({
+            where: { id: attemptRow.id },
+            data: {
+              outcome,
+              finishedAt: new Date(),
+              error: message,
+            },
+          })
+          .catch(() => undefined);
+      }
       await this.prisma.emailDispatch.update({
         where: { id: dispatch.id },
         data: {
@@ -346,6 +415,69 @@ export class MailerQueueService implements OnModuleInit {
       });
       throw err;
     }
+  }
+
+  /**
+   * Реконсиляция зависших SENDING (ADR-0016): если воркер/процесс упал после
+   * claim и не завершил попытку, dispatch старше порога переводится в UNCERTAIN
+   * с записью в историю и аудит. Автоматической переотправки нет — решение
+   * принимает оператор (ручной retry/сверка).
+   */
+  async reconcileStaleDispatches(now = new Date()) {
+    const configured = Number(
+      this.config.get<string>(
+        'DELIVERY_STALE_MINUTES',
+        String(DEFAULT_STALE_MINUTES),
+      ),
+    );
+    const minutes =
+      Number.isFinite(configured) && configured > 0
+        ? configured
+        : DEFAULT_STALE_MINUTES;
+    const cutoff = new Date(now.getTime() - minutes * 60_000);
+    const stale = await this.prisma.emailDispatch.findMany({
+      where: { state: 'SENDING', claimedAt: { lt: cutoff } },
+      select: { id: true, campaignId: true },
+      orderBy: { claimedAt: 'asc' },
+      take: 200,
+    });
+    let reconciled = 0;
+    for (const d of stale) {
+      const res = await this.prisma.emailDispatch.updateMany({
+        where: { id: d.id, state: 'SENDING' },
+        data: {
+          state: 'UNCERTAIN',
+          outcome: 'UNKNOWN',
+          lastError: 'stale_timeout',
+        },
+      });
+      if (!res.count) continue;
+      await this.prisma.emailDispatchAttempt.updateMany({
+        where: { dispatchId: d.id, outcome: 'ACTIVE' },
+        data: {
+          outcome: 'UNKNOWN',
+          error: 'stale_timeout',
+          finishedAt: now,
+        },
+      });
+      await this.prisma.auditLog
+        .create({
+          data: {
+            userId: null,
+            action: 'campaign.dispatch_reconciled',
+            entityType: 'EmailDispatch',
+            entityId: d.id,
+            metadata: {
+              campaignId: d.campaignId,
+              outcome: 'stale_timeout',
+              thresholdMinutes: minutes,
+            },
+          },
+        })
+        .catch(() => undefined);
+      reconciled++;
+    }
+    return { reconciled };
   }
 
   /**
@@ -622,13 +754,22 @@ export class MailerQueueService implements OnModuleInit {
     const landingUrl = `${landingBaseUrl}/lp/${page.slug}?token=${encodeURIComponent(signedToken)}`;
     const pixelUrl = `${publicBaseUrl}/t/pixel.gif?token=${encodeURIComponent(signedToken)}`;
     const reportUrl = `${publicBaseUrl}/t/report?token=${encodeURIComponent(signedToken)}`;
-    const htmlWithTracking = html
-      .replace(/\{\{landingPageUrl\}\}/g, landingUrl)
-      .replace(/\{\{reportPhishingUrl\}\}/g, reportUrl)
-      .replace(
-        /<\/body>/i,
-        `<img src="${pixelUrl}" width="1" height="1" alt="" style="display:none" /></body>`,
-      );
+    const htmlWithTracking = rewriteTrackingLinks(
+      html
+        .replace(/\{\{landingPageUrl\}\}/g, landingUrl)
+        .replace(/\{\{reportPhishingUrl\}\}/g, reportUrl)
+        .replace(
+          /<\/body>/i,
+          `<img src="${pixelUrl}" width="1" height="1" alt="" style="display:none" /></body>`,
+        ),
+      {
+        signedToken,
+        rawToken: target.trackingToken,
+        publicBaseUrl,
+        signRedirect: (rawToken, url) =>
+          this.signer.signRedirect(rawToken, url),
+      },
+    );
 
     const storageRoot = this.config.get<string>(
       'STORAGE_ROOT',
