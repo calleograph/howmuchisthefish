@@ -5364,7 +5364,7 @@
   "info": {
     "title": "HowMuchIsTheFish API",
     "description": "REST API платформы учебных фишинговых кампаний",
-    "version": "1.2.1",
+    "version": "1.3.0",
     "contact": {}
   },
   "tags": [],
@@ -5895,6 +5895,10 @@
             "items": {
               "type": "string"
             }
+          },
+          "isArchived": {
+            "type": "boolean",
+            "description": "Архивировать или восстановить шаблон"
           }
         }
       },
@@ -5904,6 +5908,10 @@
           "sampleData": {
             "type": "object",
             "description": "Значения переменных для предпросмотра, например {\"firstName\": \"Иван\"}"
+          },
+          "mjmlSource": {
+            "type": "string",
+            "description": "Несохранённый исходник MJML для предпросмотра"
           }
         }
       },
@@ -6178,6 +6186,10 @@
           },
           "smtpConfigId": {
             "type": "string"
+          },
+          "pageId": {
+            "type": "string",
+            "description": "Страница для тестовой ссылки из мастера (без кампании), открывается без трекинга"
           }
         },
         "required": [

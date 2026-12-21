@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, downloadFile, errorMessage } from "@/lib/api";
 import { Button } from "@/components/ui/button";
@@ -8,6 +8,7 @@ import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   Dialog,
   DialogContent,
@@ -59,14 +60,30 @@ export default function PagesPage() {
   const [replacePage, setReplacePage] = useState<LandingPage | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const replaceInputRef = useRef<HTMLInputElement>(null);
+  const [searchParams, setSearchParams] = useSearchParams();
+  const tab = searchParams.get("tab") === "archived" ? "archived" : "active";
+  function setTab(value: string) {
+    const next = new URLSearchParams(searchParams);
+    if (value === "archived") next.set("tab", "archived");
+    else next.delete("tab");
+    setSearchParams(next, { replace: true });
+  }
 
-  const { data, isLoading } = useQuery({
+  const {
+    data,
+    isLoading,
+    error,
+  } = useQuery({
     queryKey: ["pages"],
     queryFn: () =>
       api
         .get<LandingPage[]>("/pages?includeArchived=true")
         .then((r) => r.data),
   });
+
+  const activePages = (data ?? []).filter((p) => !p.isArchived);
+  const archivedPages = (data ?? []).filter((p) => p.isArchived);
+  const visiblePages = tab === "archived" ? archivedPages : activePages;
 
   const importMutation = useMutation({
     mutationFn: (file: File) => {
@@ -175,11 +192,13 @@ export default function PagesPage() {
         }}
       />
       <PageHeader
-        title="Учебные страницы"
+        title="Страницы для писем"
         description="Страницы, на которые ведут ссылки из писем. По умолчанию сохраняется только факт отправки формы."
         actions={
           <>
             <ReportButton type="pages" label="Отчёт по страницам" />
+            {canManage && (
+            <>
             <Dialog open={importOpen} onOpenChange={setImportOpen}>
               <DialogTrigger
                 render={
@@ -273,18 +292,35 @@ export default function PagesPage() {
               <Plus className="size-4" />
               Новая страница
             </Button>
+            </>
+            )}
           </>
         }
       />
 
+      <Tabs value={tab} onValueChange={setTab}>
+        <TabsList>
+          <TabsTrigger value="active">Активные ({activePages.length})</TabsTrigger>
+          <TabsTrigger value="archived">Архив ({archivedPages.length})</TabsTrigger>
+        </TabsList>
+      </Tabs>
+
+      {error && (
+        <p className="rounded-lg border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive">
+          {errorMessage(error, "Не удалось загрузить страницы")}
+        </p>
+      )}
+
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
         {isLoading && <p className="text-muted-foreground">Загрузка…</p>}
-        {!isLoading && data?.length === 0 && (
+        {!isLoading && !error && visiblePages.length === 0 && (
           <p className="text-muted-foreground">
-            Страниц пока нет — создайте первую.
+            {tab === "archived"
+              ? "В архиве пока нет страниц."
+              : "Активных страниц пока нет — создайте первую или восстановите из архива."}
           </p>
         )}
-        {data?.map((page) => (
+        {!error && visiblePages.map((page) => (
           <Card
             key={page.id}
             className="flex h-full flex-col overflow-hidden transition-colors hover:border-primary/40"
@@ -341,7 +377,7 @@ export default function PagesPage() {
                 )}
               </div>
               <div className="mt-auto flex flex-col gap-2">
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <Link
                     to={`/pages/${page.id}/edit`}
                     className="inline-flex min-h-11 items-center text-sm text-primary hover:underline"
@@ -351,6 +387,7 @@ export default function PagesPage() {
                   <Button
                     variant="ghost"
                     size="sm"
+                    className="min-h-11"
                     onClick={() =>
                       void downloadFile(
                         `/pages/${page.id}/export-archive`,
@@ -368,6 +405,7 @@ export default function PagesPage() {
                     <Button
                       variant="outline"
                       size="sm"
+                      className="min-h-11"
                       disabled={duplicateMutation.isPending}
                       onClick={() => duplicateMutation.mutate(page.id)}
                     >
@@ -376,6 +414,7 @@ export default function PagesPage() {
                     <Button
                       variant="outline"
                       size="sm"
+                      className="min-h-11"
                       disabled={archiveMutation.isPending}
                       onClick={() =>
                         archiveMutation.mutate({
@@ -398,21 +437,20 @@ export default function PagesPage() {
                     <Button
                       variant="outline"
                       size="sm"
+                      className="min-h-11"
                       disabled={replaceArchiveMutation.isPending}
+                      title="Заменить HTML и ассеты из ZIP-архива; страница останется в архиве/активной как сейчас"
                       onClick={() => {
                         setReplacePage(page);
                         replaceInputRef.current?.click();
                       }}
                     >
-                      <Upload className="size-3.5" />{" "}
-                      {page.isArchived
-                        ? "Восстановить из ZIP"
-                        : "Заменить ZIP"}
+                      <Upload className="size-3.5" /> Заменить ZIP
                     </Button>
                     <Button
                       variant="ghost"
                       size="sm"
-                      className="text-destructive hover:text-destructive"
+                      className="min-h-11 text-destructive hover:text-destructive"
                       disabled={deleteMutation.isPending}
                       onClick={() => {
                         if (

@@ -170,6 +170,23 @@ export class EventsService {
     const test = this.parseTestToken(rawToken);
     if (test) {
       if (!opts.allowTest) return null;
+      if (test.campaignId === 'preview') {
+        // Токен тестовой отправки из мастера (до создания кампании):
+        // test:preview:<pageId>, страница должна существовать и быть активной.
+        const page = await this.prisma.landingPage.findUnique({
+          where: { id: test.pageId },
+          select: { id: true, isArchived: true },
+        });
+        if (!page || page.isArchived) return null;
+        return {
+          target: {
+            id: 'test:preview',
+            campaign: { id: 'preview', pageId: page.id },
+          },
+          rawToken,
+          isTest: true,
+        };
+      }
       const campaign = await this.prisma.campaign.findFirst({
         where: { id: test.campaignId, deletedAt: null },
         select: { id: true, pageId: true },

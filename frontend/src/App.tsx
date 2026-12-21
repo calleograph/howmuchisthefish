@@ -60,13 +60,13 @@ export default function App() {
                 <Route path="blocklist" element={<ProtectedRoute permission="campaigns:read"><BlocklistPage /></ProtectedRoute>} />
                 <Route path="templates" element={<ProtectedRoute permission="content:read"><TemplatesPage /></ProtectedRoute>} />
                 <Route path="pages" element={<ProtectedRoute permission="content:read"><PagesPage /></ProtectedRoute>} />
-                <Route path="pages/new" element={<ProtectedRoute permission="content:read"><PageEditorPage /></ProtectedRoute>} />
+                <Route path="pages/new" element={<ProtectedRoute permission="content:manage"><PageEditorPage /></ProtectedRoute>} />
                 <Route path="pages/:id/edit" element={<ProtectedRoute permission="content:read"><PageEditorPage /></ProtectedRoute>} />
                 <Route path="training-courses" element={<ProtectedRoute permission="content:read"><TrainingPage /></ProtectedRoute>} />
                 <Route path="domains" element={<ProtectedRoute permission="domains:read"><DomainsPage /></ProtectedRoute>} />
                 <Route path="campaigns" element={<ProtectedRoute permission="campaigns:read"><CampaignsPage /></ProtectedRoute>} />
-                <Route path="campaigns/new" element={<ProtectedRoute permission="campaigns:read"><CampaignWizardPage /></ProtectedRoute>} />
-                <Route path="campaigns/:id/edit" element={<ProtectedRoute permission="campaigns:read"><CampaignWizardPage /></ProtectedRoute>} />
+                <Route path="campaigns/new" element={<ProtectedRoute permission="campaigns:manage"><CampaignWizardPage /></ProtectedRoute>} />
+                <Route path="campaigns/:id/edit" element={<ProtectedRoute permission="campaigns:manage"><CampaignWizardPage /></ProtectedRoute>} />
                 <Route path="campaigns/:id" element={<ProtectedRoute permission="campaigns:read"><CampaignDetailPage /></ProtectedRoute>} />
                 <Route path="campaigns/:campaignId/participants/:targetId" element={<ProtectedRoute permission="campaigns:read"><ParticipantTimelinePage /></ProtectedRoute>} />
                 <Route path="reports" element={<ProtectedRoute permission="analytics:read"><ReportsPage /></ProtectedRoute>} />

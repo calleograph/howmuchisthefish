@@ -424,6 +424,66 @@ describe('EventsService — подпись, дедупликация, формы
     );
   });
 
+  it('preview-токен test:preview:<pageId> открывает страницу только с allowTest и без nonce/событий', async () => {
+    const previewPage = { id: 'page-preview-1', isArchived: false };
+    prisma.landingPage.findUnique = jest.fn(async ({ where }: any) =>
+      where.id === previewPage.id ? previewPage : null,
+    );
+    const signed = signer.signToken(`test:preview:${previewPage.id}`);
+    expect(await events.resolveTarget(signed)).toBeNull();
+    expect(await events.targetExists(signed)).toBe(false);
+    expect(await events.resolveTarget(signed, { allowTest: true })).toEqual({
+      target: {
+        id: 'test:preview',
+        campaign: { id: 'preview', pageId: previewPage.id },
+      },
+      rawToken: `test:preview:${previewPage.id}`,
+      isTest: true,
+    });
+    expect(await events.createNonceForSignedToken(signed)).toBeNull();
+    expect(
+      await events.record({ signedToken: signed, type: 'email_opened' }),
+    ).toEqual({ recorded: false });
+    expect(prisma.campaignEvent.create).not.toHaveBeenCalled();
+  });
+
+  it('preview-токен отклоняется для отсутствующей или архивной страницы', async () => {
+    prisma.landingPage.findUnique = jest.fn(async ({ where }: any) => {
+      if (where.id === 'page-archived')
+        return { id: 'page-archived', isArchived: true };
+      return null;
+    });
+    expect(
+      await events.resolveTarget(signer.signToken('test:preview:missing'), {
+        allowTest: true,
+      }),
+    ).toBeNull();
+    expect(
+      await events.resolveTarget(
+        signer.signToken('test:preview:page-archived'),
+        {
+          allowTest: true,
+        },
+      ),
+    ).toBeNull();
+  });
+
+  it('обычный тестовый токен test:<campaignId>:<pageId> работает при allowTest', async () => {
+    prisma.campaign = {
+      findFirst: jest.fn(async ({ where }: any) =>
+        where.id === 'c1' ? { id: 'c1', pageId: 'p1' } : null,
+      ),
+    };
+    const signed = signer.signToken('test:c1:p1');
+    expect(await events.resolveTarget(signed)).toBeNull();
+    expect(await events.resolveTarget(signed, { allowTest: true })).toEqual({
+      target: { id: 'test:c1', campaign: { id: 'c1', pageId: 'p1' } },
+      rawToken: 'test:c1:p1',
+      isTest: true,
+    });
+    expect(await events.createNonceForSignedToken(signed)).toBeNull();
+  });
+
   it('V12-01: клик создаёт implicit EMAIL_OPENED один раз, повторный клик дедуплицируется', async () => {
     const signed = signer.signToken('raw-token-1');
     const first = await events.record({

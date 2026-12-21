@@ -1,5 +1,11 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { IsArray, IsOptional, IsString, MaxLength } from 'class-validator';
+import {
+  IsArray,
+  IsBoolean,
+  IsOptional,
+  IsString,
+  MaxLength,
+} from 'class-validator';
 
 export class CreateTemplateDto {
   @ApiProperty()
@@ -14,6 +20,7 @@ export class CreateTemplateDto {
 
   @ApiProperty({ description: 'Исходник в формате MJML' })
   @IsString()
+  @MaxLength(200000)
   mjmlSource!: string;
 
   @ApiPropertyOptional({
@@ -43,6 +50,7 @@ export class UpdateTemplateDto {
   @ApiPropertyOptional()
   @IsOptional()
   @IsString()
+  @MaxLength(200000)
   mjmlSource?: string;
 
   @ApiPropertyOptional({ type: [String] })
@@ -50,6 +58,13 @@ export class UpdateTemplateDto {
   @IsArray()
   @IsString({ each: true })
   variables?: string[];
+
+  @ApiPropertyOptional({
+    description: 'Архивировать или восстановить шаблон',
+  })
+  @IsOptional()
+  @IsBoolean()
+  isArchived?: boolean;
 }
 
 export class PreviewTemplateDto {
@@ -59,4 +74,12 @@ export class PreviewTemplateDto {
   })
   @IsOptional()
   sampleData?: Record<string, string>;
+
+  @ApiPropertyOptional({
+    description: 'Несохранённый исходник MJML для предпросмотра',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(200000)
+  mjmlSource?: string;
 }

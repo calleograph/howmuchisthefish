@@ -24,19 +24,48 @@ import {
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 
-const NAV_ITEMS = [
-  { to: '/', label: 'Обзор', icon: LayoutDashboard, end: true, permission: 'analytics:read' },
-  { to: '/campaigns', label: 'Кампании', icon: Megaphone, permission: 'campaigns:read' },
-  { to: '/employees', label: 'Сотрудники', icon: Users, permission: 'employees:read' },
-  { to: '/blocklist', label: 'Чёрный список', icon: Ban, permission: 'campaigns:read' },
-  { to: '/templates', label: 'Шаблоны писем', icon: Mail, permission: 'content:read' },
-  { to: '/pages', label: 'Учебные страницы', icon: FileText, permission: 'content:read' },
-  { to: '/training-courses', label: 'Обучение', icon: GraduationCap, permission: 'content:read' },
-  { to: '/domains', label: 'Домены', icon: Globe, permission: 'domains:read' },
-  { to: '/reports', label: 'Аналитика', icon: BarChart3, permission: 'analytics:read' },
-  { to: '/users', label: 'Пользователи', icon: UserCog, permission: 'users:read' },
-  { to: '/audit-logs', label: 'Журнал аудита', icon: ScrollText, permission: 'audit:read' },
-  { to: '/settings', label: 'Настройки', icon: Settings, permission: 'settings:read' },
+const NAV_SECTIONS: Array<{
+  title: string
+  items: Array<{
+    to: string
+    label: string
+    icon: typeof LayoutDashboard
+    permission: string
+    end?: boolean
+  }>
+}> = [
+  {
+    title: 'Работа',
+    items: [
+      { to: '/', label: 'Обзор', icon: LayoutDashboard, end: true, permission: 'analytics:read' },
+      { to: '/campaigns', label: 'Кампании', icon: Megaphone, permission: 'campaigns:read' },
+      { to: '/employees', label: 'Сотрудники', icon: Users, permission: 'employees:read' },
+      { to: '/blocklist', label: 'Чёрный список', icon: Ban, permission: 'campaigns:read' },
+    ],
+  },
+  {
+    title: 'Контент',
+    items: [
+      { to: '/templates', label: 'Шаблоны писем', icon: Mail, permission: 'content:read' },
+      { to: '/pages', label: 'Страницы для писем', icon: FileText, permission: 'content:read' },
+      { to: '/training-courses', label: 'Обучение', icon: GraduationCap, permission: 'content:read' },
+      { to: '/domains', label: 'Домены', icon: Globe, permission: 'domains:read' },
+    ],
+  },
+  {
+    title: 'Аналитика',
+    items: [
+      { to: '/reports', label: 'Отчёты и срезы', icon: BarChart3, permission: 'analytics:read' },
+    ],
+  },
+  {
+    title: 'Система',
+    items: [
+      { to: '/users', label: 'Пользователи', icon: UserCog, permission: 'users:read' },
+      { to: '/audit-logs', label: 'Журнал аудита', icon: ScrollText, permission: 'audit:read' },
+      { to: '/settings', label: 'Настройки', icon: Settings, permission: 'settings:read' },
+    ],
+  },
 ]
 
 export function roleLabel(role?: string) {
@@ -66,7 +95,10 @@ export default function AppLayout() {
     document.title = branding.title
   }, [branding.title])
 
-  const items = NAV_ITEMS.filter((item) => hasPermission(user, item.permission))
+  const sections = NAV_SECTIONS.map((section) => ({
+    ...section,
+    items: section.items.filter((item) => hasPermission(user, item.permission)),
+  })).filter((section) => section.items.length > 0)
 
   const navLinkClass = ({ isActive }: { isActive: boolean }) =>
     cn(
@@ -102,6 +134,12 @@ export default function AppLayout() {
 
   return (
     <div className="flex min-h-screen flex-col lg:flex-row">
+      <a
+        href="#main-content"
+        className="sr-only z-50 rounded-md bg-background px-3 py-2 text-sm font-medium shadow focus:not-sr-only focus:fixed focus:top-2 focus:left-2"
+      >
+        Перейти к содержимому
+      </a>
       <header className="sticky top-0 z-30 flex items-center justify-between gap-2 border-b bg-sidebar px-4 py-3 lg:hidden">
         <div className="flex min-w-0 items-center gap-2">
           <ShieldCheck className="size-6 shrink-0 text-sidebar-primary" />
@@ -119,12 +157,19 @@ export default function AppLayout() {
       </header>
 
       {mobileNavOpen && (
-        <nav className="flex flex-col gap-1 border-b bg-sidebar px-4 py-4 lg:hidden">
-          {items.map((item) => (
-            <NavLink key={item.to} to={item.to} end={item.end} onClick={() => setMobileNavOpen(false)} className={navLinkClass}>
-              <item.icon className="size-4" />
-              {item.label}
-            </NavLink>
+        <nav aria-label="Основная навигация" className="flex flex-col gap-4 border-b bg-sidebar px-4 py-4 lg:hidden">
+          {sections.map((section) => (
+            <div key={section.title} className="flex flex-col gap-1">
+              <div className="px-3 pb-1 text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
+                {section.title}
+              </div>
+              {section.items.map((item) => (
+                <NavLink key={item.to} to={item.to} end={item.end} onClick={() => setMobileNavOpen(false)} className={navLinkClass}>
+                  <item.icon className="size-4" />
+                  {item.label}
+                </NavLink>
+              ))}
+            </div>
           ))}
           {userBlock}
         </nav>
@@ -135,18 +180,25 @@ export default function AppLayout() {
           <ShieldCheck className="size-6 text-sidebar-primary" />
           <span className="min-w-0 font-semibold leading-tight break-words">{branding.title}</span>
         </div>
-        <nav className="flex flex-col gap-1">
-          {items.map((item) => (
-            <NavLink key={item.to} to={item.to} end={item.end} className={navLinkClass}>
-              <item.icon className="size-4" />
-              {item.label}
-            </NavLink>
+        <nav aria-label="Основная навигация" className="flex flex-1 flex-col gap-5 overflow-y-auto">
+          {sections.map((section) => (
+            <div key={section.title} className="flex flex-col gap-1">
+              <div className="px-3 pb-1 text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
+                {section.title}
+              </div>
+              {section.items.map((item) => (
+                <NavLink key={item.to} to={item.to} end={item.end} className={navLinkClass}>
+                  <item.icon className="size-4" />
+                  {item.label}
+                </NavLink>
+              ))}
+            </div>
           ))}
         </nav>
-        <div className="mt-auto">{userBlock}</div>
+        <div className="mt-4">{userBlock}</div>
       </aside>
 
-      <main className="min-w-0 flex-1 bg-background p-4 sm:p-6 lg:p-8">
+      <main id="main-content" tabIndex={-1} className="min-w-0 flex-1 bg-background p-4 outline-none sm:p-6 lg:p-8">
         <Outlet />
       </main>
     </div>

@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '@/lib/api'
+import { useAuth } from '@/hooks/use-auth'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -48,6 +49,8 @@ const STATUS_VARIANT: Record<Domain['verificationStatus'], 'default' | 'secondar
 }
 
 export default function DomainsPage() {
+  const { hasPermission } = useAuth()
+  const canManage = hasPermission('domains:manage')
   const queryClient = useQueryClient()
   const [createOpen, setCreateOpen] = useState(false)
   const [hostname, setHostname] = useState('')
@@ -99,6 +102,7 @@ export default function DomainsPage() {
         actions={
           <>
             <ReportButton type="domains" label="Отчёт по доменам" />
+            {canManage && (
             <Dialog open={createOpen} onOpenChange={setCreateOpen}>
               <DialogTrigger
                 render={
@@ -134,6 +138,7 @@ export default function DomainsPage() {
                 </div>
               </DialogContent>
             </Dialog>
+            )}
           </>
         }
       />
@@ -174,21 +179,23 @@ export default function DomainsPage() {
                       Настроить DNS
                     </Button>
                   )}
-                  <Button
-                    variant="ghost"
-                    size="icon-sm"
-                    className="ml-auto text-destructive hover:text-destructive"
-                    onClick={() => {
-                      if (d._count.pages > 0) {
-                        toast.error('Сначала отвяжите страницы от этого домена')
-                        return
-                      }
-                      removeMutation.mutate(d.id)
-                    }}
-                    aria-label="Удалить домен"
-                  >
-                    <Trash2 className="size-4" />
-                  </Button>
+                  {canManage && (
+                    <Button
+                      variant="ghost"
+                      size="icon-sm"
+                      className="ml-auto text-destructive hover:text-destructive"
+                      onClick={() => {
+                        if (d._count.pages > 0) {
+                          toast.error('Сначала отвяжите страницы от этого домена')
+                          return
+                        }
+                        if (confirm(`Удалить домен ${d.hostname}?`)) removeMutation.mutate(d.id)
+                      }}
+                      aria-label="Удалить домен"
+                    >
+                      <Trash2 className="size-4" />
+                    </Button>
+                  )}
                 </div>
               </CardContent>
             </Card>
@@ -196,12 +203,12 @@ export default function DomainsPage() {
         </div>
       )}
 
-      <VerificationDialog domainId={detailId} onClose={() => setDetailId(null)} />
+      <VerificationDialog domainId={detailId} onClose={() => setDetailId(null)} canVerify={canManage} />
     </div>
   )
 }
 
-function VerificationDialog({ domainId, onClose }: { domainId: string | null; onClose: () => void }) {
+function VerificationDialog({ domainId, onClose, canVerify }: { domainId: string | null; onClose: () => void; canVerify: boolean }) {
   const queryClient = useQueryClient()
 
   const { data: instructions } = useQuery({
@@ -251,10 +258,12 @@ function VerificationDialog({ domainId, onClose }: { domainId: string | null; on
               <Field label="Имя" value={instructions.recordName} onCopy={() => copy(instructions.recordName)} />
               <Field label="Значение" value={instructions.recordValue} onCopy={() => copy(instructions.recordValue)} />
             </div>
-            <Button onClick={() => verifyMutation.mutate()} disabled={verifyMutation.isPending}>
-              <RefreshCw className="size-4" />
-              {verifyMutation.isPending ? 'Проверка…' : 'Проверить'}
-            </Button>
+            {canVerify && (
+              <Button onClick={() => verifyMutation.mutate()} disabled={verifyMutation.isPending}>
+                <RefreshCw className="size-4" />
+                {verifyMutation.isPending ? 'Проверка…' : 'Проверить'}
+              </Button>
+            )}
           </div>
         )}
       </DialogContent>

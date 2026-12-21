@@ -1,4 +1,43 @@
-# Чек-лист выпуска v1.2.0 / v1.2.1
+# Чек-лист выпуска v1.3.0
+
+**Дата:** 21.12.2026. **Ветка:** `feat/v1.3-ux` → PR в `main` → тег `v1.3.0`.
+Отметка `[x]` — проверено в этой сессии (детали — `docs/V1.3_LOG.md`, `docs/V1.3_FINAL_REPORT.md`, `docs/V1.3_UX_AUDIT.md`); `[ ]` — действие владельца/эксплуатации или результат, фиксируемый при публикации.
+
+## 1. Код и тесты
+
+- [x] Backend: `npm run lint`, `npx tsc --noEmit`, `npm run build` — чисто
+- [x] Backend unit: `agent-build npm test -- --runInBand` — 40 suites / 354 tests passed
+- [x] Backend e2e (`hmf_e2e`, PostgreSQL + pg-boss + SMTP + webhook): `agent-build node test/e2e.mjs` — 37 сценариев passed (новое: preview несохранённого MJML, архив/восстановление шаблона, тест-отправка из мастера с preview-токеном)
+- [x] Frontend: `npm run build` и `npm run lint` — успешно, новых ошибок нет
+- [x] Screenshot-service: `node --check server.js url-policy.js auth.js && node --test` — 19 tests passed
+- [x] Shell: `bash -n` всех `scripts/**/*.sh`, `tests/scripts/test_prereqlib.sh` — passed
+- [x] `docs/openapi.json` перегенерирован (`npm run openapi`): 143 пути, `info.version=1.3.0`, новые поля `PreviewTemplateDto.mjmlSource`, `TestSendDto.pageId`; публичные пути `/warning/{token}` без `/api` сохранены
+- [x] Версия согласована: `VERSION` = `CHANGELOG.md` = `backend/frontend/screenshot-service package.json` (+ lock) = `1.3.0`
+- [x] `scripts/ci/private_data_scan.sh` — passed
+- [x] gitleaks 8.24.3 (вся история, `--redact`) — no leaks
+- [x] `npm audit --omit=dev --audit-level=high`: backend high 0 / critical 0 (49 moderate, R-04), frontend 0
+- [x] Независимое ревью (read-only reviewer): 2 P2 исправлены (пустой `mjmlSource`, лимит 200k у create/update), повторные unit/e2e/OpenAPI зелёные
+
+## 2. Живой стенд и UI
+
+- [x] Dev-стек пересобран (`agent-build docker compose up -d --build`), `/health` = 200; Mailpit 8025
+- [x] agent-browser, ADMIN: «Обзор» (групповая навигация, CTA «Новая кампания»), «Кампании» (поиск/фильтр/пустое состояние/aria), «Карточка кампании» (участники и события выше, доставка свёрнута → раскрывается), «Шаблоны» (вкладки «Активные/Архив», дубль → архив → восстановление, предпросмотр с несохранённым `UX-UNSAVED-MARKER`), «Страницы» (вкладки, `?tab=archived`, «Заменить ZIP»), «Настройки» (`?tab=`, SMTP редактирование/тест), «Сотрудники» (пагинация, фильтр группы, панель импорта)
+- [x] Мастер кампании 1366×657 и 390×844: кнопка сохранения в кадре; тест-письмо `[ТЕСТ]` доставлено в Mailpit, ссылка `/lp/<slug>?token=t1.test…`, событий сотрудникам нет
+- [x] Диалоги «Шаблоны»/«SMTP», 1366×657 и 390×700: главные кнопки видны, `elementFromPoint` попадает в кнопку; высота ограничена окном
+- [x] VIEWER: действия управления скрыты (обзор, кампании, сотрудники, шаблоны, SMTP, домены), `/campaigns/new` и `/pages/new` → «Доступ запрещён», редактор страницы read-only без «Сохранить»
+- [x] 390×844: 10 маршрутов без горизонтального скролла и ошибок консоли
+- [ ] Ручная проверка в целевом браузере заказчика (Chrome/Edge/Firefox актуальных версий)
+
+## 3. Документация и выпуск
+
+- [x] `docs/V1.3_UX_AUDIT.md`, `docs/V1.3_LOG.md`, `docs/V1.3_FINAL_REPORT.md`, `CHANGELOG.md`, `docs/00-README.md`, `docs/feature-matrix.md`, `docs/roadmap.md`, `docs/RELEASE_CHECKLIST.md`
+- [ ] PR `feat/v1.3-ux` → `main` смержен после зелёного CI
+- [ ] Тег `v1.3.0`, GitHub Release, образы GHCR `1.3.0`, `check_update.sh` видит `1.3.0`
+- [ ] Стенд `192.168.1.107` обновлён до v1.3.0 (бэкап до/после, сборка/запуск, health/UI/backup verify)
+
+---
+
+## Чек-лист выпуска v1.2.0 / v1.2.1 (история)
 
 **Дата:** 20.12.2026. **Ветка:** `feat/v1.2` → PR в `main` → тег `v1.2.0`.
 Отметка `[x]` — проверено в этой сессии (детали — `docs/V1.2_FINAL_REPORT.md`, `docs/V1.2_LOG.md`); `[ ]` — действие владельца/эксплуатации или результат, фиксируемый при публикации.

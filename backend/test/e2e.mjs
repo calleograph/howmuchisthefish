@@ -1165,6 +1165,138 @@ async function main() {
           'доменный аудит тестовой отправки',
         );
 
+        // v1.3.0: предпросмотр несохранённого MJML и архивация/восстановление шаблона.
+        const tempTpl = await api('POST', '/api/templates', {
+          token: operatorToken,
+          body: {
+            name: 'Временный шаблон v13',
+            subject: 'Проверка предпросмотра',
+            mjmlSource:
+              '<mjml><mj-body><mj-section><mj-column><mj-text>ORIGINAL-PREVIEW-TEXT</mj-text></mj-column></mj-section></mj-body></mjml>',
+          },
+        });
+        assert.equal(tempTpl.status, 201, JSON.stringify(tempTpl.body));
+        const tempTplId = tempTpl.body.id;
+        const overrideMjml =
+          '<mjml><mj-body><mj-section><mj-column><mj-text>UNSAVED-PREVIEW-TEXT</mj-text></mj-column></mj-section></mj-body></mjml>';
+        const previewOriginal = await api(
+          'POST',
+          `/api/templates/${tempTplId}/preview`,
+          { token: operatorToken, body: { sampleData: {} } },
+        );
+        assert.equal(
+          previewOriginal.status,
+          201,
+          JSON.stringify(previewOriginal.body),
+        );
+        assert.match(previewOriginal.body.html, /ORIGINAL-PREVIEW-TEXT/);
+        assert.ok(!previewOriginal.body.html.includes('UNSAVED-PREVIEW-TEXT'));
+        const previewOverride = await api(
+          'POST',
+          `/api/templates/${tempTplId}/preview`,
+          {
+            token: operatorToken,
+            body: { sampleData: {}, mjmlSource: overrideMjml },
+          },
+        );
+        assert.equal(
+          previewOverride.status,
+          201,
+          JSON.stringify(previewOverride.body),
+        );
+        assert.match(previewOverride.body.html, /UNSAVED-PREVIEW-TEXT/);
+        assert.ok(!previewOverride.body.html.includes('ORIGINAL-PREVIEW-TEXT'));
+        const tempTplAfter = await api('GET', `/api/templates/${tempTplId}`, {
+          token: operatorToken,
+        });
+        assert.equal(tempTplAfter.body.mjmlSource, tempTpl.body.mjmlSource);
+
+        const archivedTpl = await api('PATCH', `/api/templates/${tempTplId}`, {
+          token: operatorToken,
+          body: { isArchived: true },
+        });
+        assert.equal(
+          archivedTpl.status,
+          200,
+          JSON.stringify(archivedTpl.body),
+        );
+        assert.equal(archivedTpl.body.isArchived, true);
+        const tplListDefault = await api('GET', '/api/templates', {
+          token: operatorToken,
+        });
+        assert.ok(!tplListDefault.body.some((t) => t.id === tempTplId));
+        const tplListAll = await api('GET', '/api/templates?includeArchived=true', {
+          token: operatorToken,
+        });
+        assert.ok(tplListAll.body.some((t) => t.id === tempTplId));
+        const restoredTpl = await api('PATCH', `/api/templates/${tempTplId}`, {
+          token: operatorToken,
+          body: { isArchived: false },
+        });
+        assert.equal(
+          restoredTpl.status,
+          200,
+          JSON.stringify(restoredTpl.body),
+        );
+        assert.equal(restoredTpl.body.isArchived, false);
+        const finalArchivedTpl = await api(
+          'PATCH',
+          `/api/templates/${tempTplId}`,
+          { token: operatorToken, body: { isArchived: true } },
+        );
+        assert.equal(finalArchivedTpl.body.isArchived, true);
+
+        // v1.3.0: тестовая отправка из мастера без кампании (templateId+smtpConfigId+pageId).
+        const beforeWizard = smtpMessages.length;
+        const wizardSend = await api('POST', '/api/campaigns/test/send', {
+          token: operatorToken,
+          body: {
+            templateId,
+            smtpConfigId: smtpId,
+            pageId,
+            toAddress: 'wizard@example.org',
+          },
+        });
+        assert.equal(wizardSend.status, 201, JSON.stringify(wizardSend.body));
+        assert.equal(wizardSend.body.ok, true);
+        assert.match(
+          wizardSend.body.links.landingPageUrl,
+          /\/lp\/e2e-login\?token=t1\.test%3Apreview%3A/,
+        );
+        assert.match(wizardSend.body.links.reportPhishingUrl, /\/t\/report$/);
+        await waitFor(() => smtpMessages.length > beforeWizard, {
+          timeout: 5000,
+          label: 'SMTP тестового письма из мастера',
+        });
+        const rawWizard = smtpMessages[smtpMessages.length - 1]
+          .replace(/=\r?\n/g, '')
+          .replace(/=([0-9A-Fa-f]{2})/g, (_, hex) =>
+            String.fromCharCode(parseInt(hex, 16)),
+          );
+        assert.match(rawWizard, /wizard@example\.org/);
+        assert.match(
+          rawWizard,
+          /\/lp\/e2e-login\?token=t1\.test(%3A|:)preview(%3A|:)/,
+        );
+        assert.match(rawWizard, /\/t\/report/);
+        assert.match(rawWizard, /invoice\.txt/);
+        const wizardUrl = new URL(wizardSend.body.links.landingPageUrl);
+        const wizardPage = await api(
+          'GET',
+          `${wizardUrl.pathname}${wizardUrl.search}`,
+        );
+        assert.equal(wizardPage.status, 200, wizardPage.text);
+        assert.ok(
+          !wizardPage.text.includes('var NONCE'),
+          'preview-ссылка мастера не должна включать скрипт трекинга',
+        );
+        const wizardAudit = await prisma.auditLog.findFirst({
+          where: { action: 'campaign.test_mail_sent' },
+          orderBy: { createdAt: 'desc' },
+        });
+        assert.ok(wizardAudit, 'аудит тестовой отправки из мастера');
+        assert.equal(wizardAudit.metadata.pageId, pageId);
+
         // Дублирование: DRAFT, копия полей/целей, новые токены, без событий/доставок/дат.
         const dup = await api('POST', `/api/campaigns/${id}/duplicate`, {
           token: operatorToken,

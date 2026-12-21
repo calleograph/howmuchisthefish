@@ -193,7 +193,7 @@ export default function EmployeeDetailPage() {
   const queryClient = useQueryClient()
   const [editOpen, setEditOpen] = useState(false)
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, error } = useQuery({
     queryKey: ['employees', id, 'detail'],
     queryFn: () => api.get<EmployeeDetail>(`/reports/employees/${id}/detail`).then((r) => r.data),
     enabled: !!id,
@@ -338,6 +338,12 @@ export default function EmployeeDetailPage() {
           </div>
         )}
       </div>
+
+      {error && (
+        <p className="rounded-lg border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive">
+          {errorMessage(error, 'Не удалось загрузить сотрудника')}
+        </p>
+      )}
 
       {data && (
         <Card>
@@ -499,7 +505,7 @@ export default function EmployeeDetailPage() {
       {data?.campaigns.map((campaign) => (
         <CampaignHistoryCard key={campaign.targetId} campaign={campaign} />
       ))}
-      {editOpen && (
+      {canManage && editOpen && (
         <EmployeeDialog open={editOpen} onOpenChange={setEditOpen} employee={editEmployee} />
       )}
     </div>
