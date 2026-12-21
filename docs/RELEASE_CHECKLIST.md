@@ -31,9 +31,9 @@
 ## 3. Документация и выпуск
 
 - [x] `docs/V1.3_UX_AUDIT.md`, `docs/V1.3_LOG.md`, `docs/V1.3_FINAL_REPORT.md`, `CHANGELOG.md`, `docs/00-README.md`, `docs/feature-matrix.md`, `docs/roadmap.md`, `docs/RELEASE_CHECKLIST.md`
-- [ ] PR `feat/v1.3-ux` → `main` смержен после зелёного CI
-- [ ] Тег `v1.3.0`, GitHub Release, образы GHCR `1.3.0`, `check_update.sh` видит `1.3.0`
-- [ ] Стенд `192.168.1.107` обновлён до v1.3.0 (бэкап до/после, сборка/запуск, health/UI/backup verify)
+- [x] PR [#6](https://github.com/calleograph/howmuchisthefish/pull/6) `feat/v1.3-ux` → `main` смержен (`72e8afd`) после зелёного CI (15/15)
+- [x] Тег `v1.3.0`, GitHub Release (https://github.com/calleograph/howmuchisthefish/releases/tag/v1.3.0), образы GHCR `backend/frontend:1.3.0` + `latest` (manifest ok), `check_update.sh` видит `1.3.0`
+- [x] Стенд `192.168.1.107` обновлён до v1.3.0 (бэкапы `pre-v1.3.0-*` / `post-v1.3.0`, `verify-backup.sh` exit 0, 4 контейнера healthy, `/health` 200, скриншот 200 PNG, UI проверен)
 
 ---
 
