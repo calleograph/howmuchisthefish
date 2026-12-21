@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { api } from '@/lib/api'
+import { api, errorMessage } from '@/lib/api'
+import { useAuth } from '@/hooks/use-auth'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -28,6 +29,8 @@ const TYPE_LABEL: Record<CustomFieldDef['type'], string> = {
 }
 
 export function CustomFieldsTab() {
+  const { hasPermission } = useAuth()
+  const canManage = hasPermission('employees:manage')
   const queryClient = useQueryClient()
   const [open, setOpen] = useState(false)
   const [key, setKey] = useState('')
@@ -67,7 +70,7 @@ export function CustomFieldsTab() {
       setOpen(false)
       resetForm()
     },
-    onError: (err: any) => toast.error(err.response?.data?.message ?? 'Не удалось создать поле'),
+    onError: (err) => toast.error(errorMessage(err, 'Не удалось создать поле')),
   })
 
   const deleteMutation = useMutation({
@@ -76,7 +79,7 @@ export function CustomFieldsTab() {
       queryClient.invalidateQueries({ queryKey: ['custom-fields'] })
       toast.success('Поле удалено')
     },
-    onError: () => toast.error('Не удалось удалить поле'),
+    onError: (err) => toast.error(errorMessage(err, 'Не удалось удалить поле')),
   })
 
   return (
@@ -87,6 +90,7 @@ export function CustomFieldsTab() {
           писем через <code className="rounded bg-muted px-1">{'{{customField.ключ}}'}</code> и для точного таргетинга
           кампаний.
         </p>
+        {canManage && (
         <Dialog
           open={open}
           onOpenChange={(v) => {
@@ -159,6 +163,7 @@ export function CustomFieldsTab() {
             </div>
           </DialogContent>
         </Dialog>
+        )}
       </div>
 
       <Card className="overflow-visible">
@@ -168,20 +173,20 @@ export function CustomFieldsTab() {
               <TableHead>Название</TableHead>
               <TableHead>Ключ</TableHead>
               <TableHead>Тип</TableHead>
-              <TableHead className="text-right">Действия</TableHead>
+              {canManage && <TableHead className="text-right">Действия</TableHead>}
             </TableRow>
           </TableHeader>
           <TableBody>
             {isLoading && (
               <TableRow>
-                <TableCell colSpan={4} className="text-center text-muted-foreground">
+                <TableCell colSpan={canManage ? 4 : 3} className="text-center text-muted-foreground">
                   Загрузка…
                 </TableCell>
               </TableRow>
             )}
             {!isLoading && fields?.length === 0 && (
               <TableRow>
-                <TableCell colSpan={4} className="text-center text-muted-foreground">
+                <TableCell colSpan={canManage ? 4 : 3} className="text-center text-muted-foreground">
                   Доп. полей пока нет
                 </TableCell>
               </TableRow>
@@ -198,17 +203,19 @@ export function CustomFieldsTab() {
                     <span className="ml-2 text-sm text-muted-foreground">{f.options.join(', ')}</span>
                   )}
                 </TableCell>
-                <TableCell className="text-right">
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    className="min-h-[44px] min-w-[44px]"
-                    onClick={() => deleteMutation.mutate(f.id)}
-                    aria-label="Удалить поле"
-                  >
-                    <Trash2 className="size-4 text-destructive" />
-                  </Button>
-                </TableCell>
+                {canManage && (
+                  <TableCell className="text-right">
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      className="min-h-[44px] min-w-[44px]"
+                      onClick={() => deleteMutation.mutate(f.id)}
+                      aria-label="Удалить поле"
+                    >
+                      <Trash2 className="size-4 text-destructive" />
+                    </Button>
+                  </TableCell>
+                )}
               </TableRow>
             ))}
           </TableBody>

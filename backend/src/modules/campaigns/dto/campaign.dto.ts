@@ -424,6 +424,14 @@ export class TestSendDto {
   @IsOptional()
   @IsUUID()
   smtpConfigId?: string;
+
+  @ApiPropertyOptional({
+    description:
+      'Страница для тестовой ссылки из мастера (без кампании), открывается без трекинга',
+  })
+  @IsOptional()
+  @IsUUID()
+  pageId?: string;
 }
 
 export class BulkTargetsDto {

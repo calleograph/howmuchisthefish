@@ -1,10 +1,14 @@
+import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { api } from '@/lib/api'
+import { api, errorMessage } from '@/lib/api'
+import { useAuth } from '@/hooks/use-auth'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Card } from '@/components/ui/card'
+import { Input } from '@/components/ui/input'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
-import { Plus, Play, Pause, Square, Pencil, Copy } from 'lucide-react'
+import { Plus, Play, Pause, Square, Pencil, Copy, Search } from 'lucide-react'
 import { toast } from 'sonner'
 import { Link, useNavigate } from 'react-router-dom'
 import { ReportButton } from '@/components/ReportButton'
@@ -14,6 +18,8 @@ interface Campaign {
   id: string
   name: string
   status: 'DRAFT' | 'SCHEDULED' | 'RUNNING' | 'PAUSED' | 'FINISHED' | 'FAILED'
+  scheduledAt?: string | null
+  createdAt?: string
   _count: { targets: number; events: number }
 }
 
@@ -35,11 +41,25 @@ const STATUS_VARIANT: Record<Campaign['status'], 'default' | 'secondary' | 'dest
   FAILED: 'destructive',
 }
 
+const STATUS_FILTERS: Array<{ value: 'ALL' | Campaign['status']; label: string }> = [
+  { value: 'ALL', label: 'Все статусы' },
+  { value: 'DRAFT', label: 'Черновики' },
+  { value: 'SCHEDULED', label: 'Запланированные' },
+  { value: 'RUNNING', label: 'Выполняются' },
+  { value: 'PAUSED', label: 'На паузе' },
+  { value: 'FINISHED', label: 'Завершённые' },
+  { value: 'FAILED', label: 'С ошибкой' },
+]
+
 export default function CampaignsPage() {
+  const { hasPermission } = useAuth()
+  const canManage = hasPermission('campaigns:manage')
   const queryClient = useQueryClient()
   const navigate = useNavigate()
+  const [search, setSearch] = useState('')
+  const [statusFilter, setStatusFilter] = useState<'ALL' | Campaign['status']>('ALL')
 
-  const { data: campaigns, isLoading } = useQuery({
+  const { data: campaigns, isLoading, isError, error, refetch } = useQuery({
     queryKey: ['campaigns'],
     queryFn: () => api.get<Campaign[]>('/campaigns').then((r) => r.data),
   })
@@ -60,8 +80,17 @@ export default function CampaignsPage() {
       toast.success('Создана копия кампании (черновик)')
       navigate(`/campaigns/${copy.id}`)
     },
-    onError: (err: any) => toast.error(err.response?.data?.message ?? 'Не удалось дублировать кампанию'),
+    onError: (err: any) => toast.error(errorMessage(err, 'Не удалось дублировать кампанию')),
   })
+
+  const query = search.trim().toLowerCase()
+  const filtered = (campaigns ?? []).filter((c) => {
+    if (statusFilter !== 'ALL' && c.status !== statusFilter) return false
+    if (query && !c.name.toLowerCase().includes(query)) return false
+    return true
+  })
+  const hasFilters = !!query || statusFilter !== 'ALL'
+  const total = campaigns?.length ?? 0
 
   return (
     <div className="flex flex-col gap-6">
@@ -71,13 +100,61 @@ export default function CampaignsPage() {
         actions={
           <>
             <ReportButton type="campaigns" label="Отчёт по кампаниям" />
-            <Button nativeButton={false} render={<Link to="/campaigns/new" />}>
-              <Plus className="size-4" />
-              Новая кампания
-            </Button>
+            {canManage && (
+              <Button nativeButton={false} render={<Link to="/campaigns/new" />}>
+                <Plus className="size-4" />
+                Новая кампания
+              </Button>
+            )}
           </>
         }
       />
+
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex flex-1 flex-col gap-2 sm:flex-row sm:items-center">
+          <div className="relative w-full sm:max-w-xs">
+            <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
+            <Input
+              placeholder="Поиск по названию…"
+              aria-label="Поиск кампаний по названию"
+              className="min-h-11 pl-9"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
+          </div>
+          <Select value={statusFilter} onValueChange={(v) => setStatusFilter((v as typeof statusFilter) ?? 'ALL')}>
+            <SelectTrigger className="w-full sm:w-[200px]" aria-label="Фильтр по статусу кампании">
+              <SelectValue>
+                {(v: string) => STATUS_FILTERS.find((f) => f.value === v)?.label ?? 'Все статусы'}
+              </SelectValue>
+            </SelectTrigger>
+            <SelectContent>
+              {STATUS_FILTERS.map((f) => (
+                <SelectItem key={f.value} value={f.value}>
+                  {f.label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          {hasFilters && (
+            <Button
+              variant="ghost"
+              className="min-h-11 w-fit"
+              onClick={() => {
+                setSearch('')
+                setStatusFilter('ALL')
+              }}
+            >
+              Сбросить фильтры
+            </Button>
+          )}
+        </div>
+        {!isLoading && !isError && total > 0 && (
+          <span className="text-sm text-muted-foreground">
+            Показано: {filtered.length} из {total}
+          </span>
+        )}
+      </div>
 
       <Card className="overflow-visible">
         <Table className="min-w-[640px]">
@@ -86,18 +163,47 @@ export default function CampaignsPage() {
               <TableHead>Название</TableHead>
               <TableHead>Статус</TableHead>
               <TableHead>Получателей</TableHead>
-              <TableHead className="text-right">Действия</TableHead>
+              {canManage && <TableHead className="text-right">Действия</TableHead>}
             </TableRow>
           </TableHeader>
           <TableBody>
             {isLoading && (
               <TableRow>
-                <TableCell colSpan={4} className="text-center text-muted-foreground">
+                <TableCell colSpan={canManage ? 4 : 3} className="py-8 text-center text-muted-foreground">
                   Загрузка…
                 </TableCell>
               </TableRow>
             )}
-            {campaigns?.map((c) => (
+            {isError && !isLoading && (
+              <TableRow>
+                <TableCell colSpan={canManage ? 4 : 3} className="py-8 text-center text-destructive">
+                  {errorMessage(error, 'Не удалось загрузить кампании')}{' '}
+                  <button type="button" className="underline" onClick={() => void refetch()}>
+                    Повторить
+                  </button>
+                </TableCell>
+              </TableRow>
+            )}
+            {!isLoading && !isError && total === 0 && (
+              <TableRow>
+                <TableCell colSpan={canManage ? 4 : 3} className="py-10 text-center text-muted-foreground">
+                  <p>Кампаний пока нет.</p>
+                  {canManage && (
+                    <Button className="mt-3" nativeButton={false} render={<Link to="/campaigns/new" />}>
+                      <Plus className="size-4" /> Создать первую кампанию
+                    </Button>
+                  )}
+                </TableCell>
+              </TableRow>
+            )}
+            {!isLoading && !isError && total > 0 && filtered.length === 0 && (
+              <TableRow>
+                <TableCell colSpan={canManage ? 4 : 3} className="py-8 text-center text-muted-foreground">
+                  Нет кампаний по выбранным условиям
+                </TableCell>
+              </TableRow>
+            )}
+            {filtered.map((c) => (
               <TableRow key={c.id}>
                 <TableCell>
                   <Link to={`/campaigns/${c.id}`} className="font-medium hover:underline">
@@ -106,80 +212,89 @@ export default function CampaignsPage() {
                 </TableCell>
                 <TableCell>
                   <Badge variant={STATUS_VARIANT[c.status]}>{STATUS_LABEL[c.status]}</Badge>
+                  {c.status === 'SCHEDULED' && c.scheduledAt && (
+                    <div className="mt-1 text-xs text-muted-foreground">
+                      {new Date(c.scheduledAt).toLocaleString('ru-RU')}
+                    </div>
+                  )}
                 </TableCell>
                 <TableCell>{c._count.targets}</TableCell>
-                <TableCell className="text-right">
-                  <div className="flex justify-end gap-1">
-                    {c.status === 'DRAFT' && (
-                      <>
+                {canManage && (
+                  <TableCell className="text-right">
+                    <div className="flex flex-wrap justify-end gap-1">
+                      {c.status === 'DRAFT' && (
+                        <>
+                          <Button
+                            variant="outline"
+                            className="min-h-[44px]"
+                            nativeButton={false}
+                            render={<Link to={`/campaigns/${c.id}/edit`} />}
+                          >
+                            <Pencil className="size-3.5" />
+                            Редактировать
+                          </Button>
+                          <Button
+                            variant="outline"
+                            className="min-h-[44px]"
+                            onClick={() => actionMutation.mutate({ id: c.id, action: 'start' })}
+                          >
+                            <Play className="size-3.5" />
+                            Запустить
+                          </Button>
+                        </>
+                      )}
+                      {c.status === 'SCHEDULED' && (
                         <Button
                           variant="outline"
                           className="min-h-[44px]"
-                          nativeButton={false}
-                          render={<Link to={`/campaigns/${c.id}/edit`} />}
+                          onClick={() => actionMutation.mutate({ id: c.id, action: 'draft' })}
                         >
-                          <Pencil className="size-3.5" />
-                          Редактировать
+                          Отменить расписание
                         </Button>
+                      )}
+                      <Button
+                        variant="outline"
+                        className="min-h-[44px]"
+                        onClick={() => duplicateMutation.mutate(c.id)}
+                        disabled={duplicateMutation.isPending}
+                      >
+                        <Copy className="size-3.5" />
+                        Дублировать
+                      </Button>
+                      {c.status === 'RUNNING' && (
+                        <>
+                          <Button
+                            variant="outline"
+                            className="min-h-[44px]"
+                            aria-label="Приостановить кампанию"
+                            title="Приостановить"
+                            onClick={() => actionMutation.mutate({ id: c.id, action: 'pause' })}
+                          >
+                            <Pause className="size-3.5" />
+                          </Button>
+                          <Button
+                            variant="outline"
+                            className="min-h-[44px]"
+                            onClick={() => actionMutation.mutate({ id: c.id, action: 'finish' })}
+                          >
+                            <Square className="size-3.5" />
+                            Завершить
+                          </Button>
+                        </>
+                      )}
+                      {c.status === 'PAUSED' && (
                         <Button
                           variant="outline"
                           className="min-h-[44px]"
-                          onClick={() => actionMutation.mutate({ id: c.id, action: 'start' })}
+                          onClick={() => actionMutation.mutate({ id: c.id, action: 'resume' })}
                         >
                           <Play className="size-3.5" />
-                          Запустить
+                          Продолжить
                         </Button>
-                      </>
-                    )}
-                    {c.status === 'SCHEDULED' && (
-                      <Button
-                        variant="outline"
-                        className="min-h-[44px]"
-                        onClick={() => actionMutation.mutate({ id: c.id, action: 'draft' })}
-                      >
-                        Отменить расписание
-                      </Button>
-                    )}
-                    <Button
-                      variant="outline"
-                      className="min-h-[44px]"
-                      onClick={() => duplicateMutation.mutate(c.id)}
-                      disabled={duplicateMutation.isPending}
-                    >
-                      <Copy className="size-3.5" />
-                      Дублировать
-                    </Button>
-                    {c.status === 'RUNNING' && (
-                      <>
-                        <Button
-                          variant="outline"
-                          className="min-h-[44px]"
-                          onClick={() => actionMutation.mutate({ id: c.id, action: 'pause' })}
-                        >
-                          <Pause className="size-3.5" />
-                        </Button>
-                        <Button
-                          variant="outline"
-                          className="min-h-[44px]"
-                          onClick={() => actionMutation.mutate({ id: c.id, action: 'finish' })}
-                        >
-                          <Square className="size-3.5" />
-                          Завершить
-                        </Button>
-                      </>
-                    )}
-                    {c.status === 'PAUSED' && (
-                      <Button
-                        variant="outline"
-                        className="min-h-[44px]"
-                        onClick={() => actionMutation.mutate({ id: c.id, action: 'resume' })}
-                      >
-                        <Play className="size-3.5" />
-                        Продолжить
-                      </Button>
-                    )}
-                  </div>
-                </TableCell>
+                      )}
+                    </div>
+                  </TableCell>
+                )}
               </TableRow>
             ))}
           </TableBody>

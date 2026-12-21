@@ -12,7 +12,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from 
 import { Label } from '@/components/ui/label'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { Upload, Download, Search, Plus, UsersRound, Users, UserX, UserCheck, Pencil } from 'lucide-react'
+import { Upload, Download, Search, Plus, UsersRound, Users, UserX, UserCheck, Pencil, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { Link } from 'react-router-dom'
 import { CustomFieldsTab } from './employees/CustomFieldsTab'
@@ -49,23 +49,47 @@ interface Group {
   _count: { members: number }
 }
 
+const PAGE_SIZE = 25
+
 export default function EmployeesPage() {
   const { hasPermission } = useAuth()
   const canManage = hasPermission('employees:manage')
   const [search, setSearch] = useState('')
+  const [groupId, setGroupId] = useState('')
+  const [page, setPage] = useState(1)
   const [selectedIds, setSelectedIds] = useState<string[]>([])
   const [dialogOpen, setDialogOpen] = useState(false)
   const [editingEmployee, setEditingEmployee] = useState<EmployeeFormValues | null>(null)
+  const [importResult, setImportResult] = useState<ImportResult | null>(null)
   const fileInput = useRef<HTMLInputElement>(null)
   const queryClient = useQueryClient()
 
-  const { data, isLoading } = useQuery({
-    queryKey: ['employees', search],
+  const { data: groups = [] } = useQuery({
+    queryKey: ['groups'],
+    queryFn: () => api.get<Group[]>('/groups').then((r) => r.data),
+  })
+
+  const {
+    data,
+    isLoading,
+    error,
+  } = useQuery({
+    queryKey: ['employees', { search, groupId, page, pageSize: PAGE_SIZE }],
     queryFn: () =>
       api
-        .get<{ items: Employee[]; total: number }>('/employees', { params: { search, pageSize: 50 } })
+        .get<{ items: Employee[]; total: number; page: number; pageSize: number }>('/employees', {
+          params: { search: search || undefined, groupId: groupId || undefined, page, pageSize: PAGE_SIZE },
+        })
         .then((r) => r.data),
   })
+
+  const total = data?.total ?? 0
+  const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE))
+
+  function resetView() {
+    setPage(1)
+    setSelectedIds([])
+  }
 
   const importMutation = useMutation({
     mutationFn: (file: File) => {
@@ -75,16 +99,16 @@ export default function EmployeesPage() {
     },
     onSuccess: (result) => {
       queryClient.invalidateQueries({ queryKey: ['employees'] })
+      setImportResult(result)
       if (result.errors.length > 0) {
         toast.warning(
-          `Импортировано: ${result.created} создано, ${result.updated} обновлено. Пропущено ${result.skipped} строк — см. детали.`,
+          `Импортировано: ${result.created} создано, ${result.updated} обновлено. Пропущено ${result.skipped} строк — подробности на странице.`,
         )
-        console.table(result.errors)
       } else {
         toast.success(`Импортировано: ${result.created} создано, ${result.updated} обновлено`)
       }
     },
-    onError: () => toast.error('Не удалось импортировать файл'),
+    onError: (err) => toast.error(errorMessage(err, 'Не удалось импортировать файл')),
   })
 
   const bulkDeactivateMutation = useMutation({
@@ -167,14 +191,60 @@ export default function EmployeesPage() {
               Экспорт CSV
             </Button>
             <ReportButton type="employees" label="Отчёт по сотрудникам (XLSX)" />
-            <input ref={fileInput} type="file" accept=".csv" hidden onChange={handleFileChange} />
-            <Button onClick={() => fileInput.current?.click()} disabled={importMutation.isPending}>
-              <Upload className="size-4" />
-              {importMutation.isPending ? 'Импорт…' : 'Импорт из CSV'}
-            </Button>
+            {canManage && (
+              <>
+                <input ref={fileInput} type="file" accept=".csv" hidden onChange={handleFileChange} />
+                <Button variant="outline" onClick={() => fileInput.current?.click()} disabled={importMutation.isPending}>
+                  <Upload className="size-4" />
+                  {importMutation.isPending ? 'Импорт…' : 'Импорт из CSV'}
+                </Button>
+              </>
+            )}
           </>
         }
       />
+
+      {importResult && (
+        <Card className="p-4">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div>
+              <div className="font-medium">Результат импорта CSV</div>
+              <p className="mt-1 text-sm text-muted-foreground">
+                Всего строк: {importResult.totalRows} · создано: {importResult.created} · обновлено:{' '}
+                {importResult.updated} · пропущено: {importResult.skipped}
+              </p>
+            </div>
+            <Button variant="ghost" size="sm" className="min-h-11" onClick={() => setImportResult(null)}>
+              Закрыть
+            </Button>
+          </div>
+          {importResult.errors.length > 0 && (
+            <div className="mt-3 max-h-64 overflow-auto rounded-lg border">
+              <Table className="min-w-[480px]">
+                <TableHeader>
+                  <TableRow>
+                    <TableHead className="w-20">Строка</TableHead>
+                    <TableHead>Email</TableHead>
+                    <TableHead>Причина</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {importResult.errors.map((e, idx) => (
+                    <TableRow key={`${e.row}-${idx}`}>
+                      <TableCell className="tabular-nums">{e.row}</TableCell>
+                      <TableCell>{e.email || '—'}</TableCell>
+                      <TableCell className="text-destructive">{e.reason}</TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </div>
+          )}
+          {importResult.errors.length === 0 && (
+            <p className="mt-2 text-sm text-muted-foreground">Ошибок нет.</p>
+          )}
+        </Card>
+      )}
 
       <Tabs defaultValue="employees">
         <TabsList>
@@ -185,22 +255,50 @@ export default function EmployeesPage() {
 
         <TabsContent value="employees" className="flex flex-col gap-4">
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-            <div className="relative max-w-[320px]">
-              <Search className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
-              <Input
-                placeholder="Поиск по email или имени…"
-                className="pl-8"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-              />
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+              <div className="relative max-w-[320px]">
+                <Search className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+                <Input
+                  placeholder="Поиск по email или имени…"
+                  className="pl-8"
+                  value={search}
+                  onChange={(e) => {
+                    setSearch(e.target.value)
+                    resetView()
+                  }}
+                />
+              </div>
+              <Select
+                value={groupId || 'all'}
+                onValueChange={(v) => {
+                  setGroupId(!v || v === 'all' ? '' : String(v))
+                  resetView()
+                }}
+              >
+                <SelectTrigger className="w-full sm:w-[220px]" aria-label="Фильтр по группе">
+                  <SelectValue placeholder="Все группы">
+                    {(v: string) =>
+                      v === 'all' || !v ? 'Все группы' : (groups.find((g) => g.id === v)?.name ?? 'Все группы')
+                    }
+                  </SelectValue>
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">Все группы</SelectItem>
+                  {groups.map((g) => (
+                    <SelectItem key={g.id} value={g.id}>
+                      {g.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
             </div>
-            {selectedIds.length > 0 && (
-              <div className="flex items-center gap-2 rounded-lg border bg-muted/30 px-3 py-2">
+            {canManage && selectedIds.length > 0 && (
+              <div className="flex flex-wrap items-center gap-2 rounded-lg border bg-muted/30 px-3 py-2">
                 <span className="text-sm text-muted-foreground">Выбрано: {selectedIds.length}</span>
                 <Button
                   variant="outline"
                   size="sm"
-                  className="text-destructive hover:text-destructive"
+                  className="min-h-11 text-destructive hover:text-destructive"
                   disabled={bulkDeactivateMutation.isPending}
                   onClick={() => {
                     if (
@@ -225,11 +323,13 @@ export default function EmployeesPage() {
             <Table className="min-w-[640px]">
               <TableHeader>
                 <TableRow>
-                  <TableHead className="w-10">
-                    <label className="flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center">
-                      <Checkbox checked={allVisibleSelected} onCheckedChange={(c) => toggleSelectAll(!!c)} />
-                    </label>
-                  </TableHead>
+                  {canManage && (
+                    <TableHead className="w-10">
+                      <label className="flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center">
+                        <Checkbox checked={allVisibleSelected} onCheckedChange={(c) => toggleSelectAll(!!c)} />
+                      </label>
+                    </TableHead>
+                  )}
                   <TableHead>Сотрудник</TableHead>
                   <TableHead>Отдел</TableHead>
                   <TableHead>Группы</TableHead>
@@ -240,28 +340,39 @@ export default function EmployeesPage() {
               <TableBody>
                 {isLoading && (
                   <TableRow>
-                    <TableCell colSpan={canManage ? 6 : 5} className="text-center text-muted-foreground">
+                    <TableCell colSpan={canManage ? 6 : 4} className="text-center text-muted-foreground">
                       Загрузка…
                     </TableCell>
                   </TableRow>
                 )}
-                {!isLoading && data?.items.length === 0 && (
+                {error && (
                   <TableRow>
-                    <TableCell colSpan={canManage ? 6 : 5} className="text-center text-muted-foreground">
-                      Сотрудники не найдены. Импортируйте список из CSV.
+                    <TableCell colSpan={canManage ? 6 : 4} className="text-center text-destructive">
+                      {errorMessage(error, 'Не удалось загрузить сотрудников')}
+                    </TableCell>
+                  </TableRow>
+                )}
+                {!isLoading && !error && data?.items.length === 0 && (
+                  <TableRow>
+                    <TableCell colSpan={canManage ? 6 : 4} className="text-center text-muted-foreground">
+                      {search || groupId
+                        ? 'Сотрудники не найдены — измените поиск или фильтр.'
+                        : 'Сотрудники не найдены. Импортируйте список из CSV.'}
                     </TableCell>
                   </TableRow>
                 )}
                 {data?.items.map((emp) => (
                   <TableRow key={emp.id}>
-                    <TableCell>
-                      <label className="flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center">
-                        <Checkbox
-                          checked={selectedIds.includes(emp.id)}
-                          onCheckedChange={(c) => toggleSelected(emp.id, !!c)}
-                        />
-                      </label>
-                    </TableCell>
+                    {canManage && (
+                      <TableCell>
+                        <label className="flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center">
+                          <Checkbox
+                            checked={selectedIds.includes(emp.id)}
+                            onCheckedChange={(c) => toggleSelected(emp.id, !!c)}
+                          />
+                        </label>
+                      </TableCell>
+                    )}
                     <TableCell>
                       <Link to={`/employees/${emp.id}`} className="font-medium hover:underline">
                         {emp.firstName} {emp.lastName}
@@ -331,6 +442,41 @@ export default function EmployeesPage() {
               </TableBody>
             </Table>
           </Card>
+
+          <div className="flex flex-col-reverse gap-2 sm:flex-row sm:items-center sm:justify-between">
+            <p className="text-sm text-muted-foreground">
+              {total > 0
+                ? `Показано ${(page - 1) * PAGE_SIZE + 1}–${Math.min(page * PAGE_SIZE, total)} из ${total}`
+                : 'Всего: 0'}
+            </p>
+            <div className="flex items-center gap-2">
+              <Button
+                variant="outline"
+                className="min-h-11"
+                disabled={page <= 1}
+                onClick={() => {
+                  setPage((p) => Math.max(1, p - 1))
+                  setSelectedIds([])
+                }}
+              >
+                Назад
+              </Button>
+              <span className="text-sm text-muted-foreground tabular-nums">
+                {page} / {totalPages}
+              </span>
+              <Button
+                variant="outline"
+                className="min-h-11"
+                disabled={page >= totalPages}
+                onClick={() => {
+                  setPage((p) => Math.min(totalPages, p + 1))
+                  setSelectedIds([])
+                }}
+              >
+                Вперёд
+              </Button>
+            </div>
+          </div>
         </TabsContent>
 
         <TabsContent value="groups">
@@ -349,6 +495,8 @@ export default function EmployeesPage() {
 }
 
 function GroupsTab() {
+  const { hasPermission } = useAuth()
+  const canManage = hasPermission('employees:manage')
   const queryClient = useQueryClient()
   const [open, setOpen] = useState(false)
   const [editingId, setEditingId] = useState<string | null>(null)
@@ -387,7 +535,20 @@ function GroupsTab() {
       setOpen(false)
       resetForm()
     },
-    onError: (err: any) => toast.error(err.response?.data?.message ?? 'Не удалось сохранить группу'),
+    onError: (err) => toast.error(errorMessage(err, 'Не удалось сохранить группу')),
+  })
+
+  const deleteMutation = useMutation({
+    mutationFn: (id: string) => api.delete(`/groups/${id}`),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['groups'] })
+      queryClient.invalidateQueries({ queryKey: ['employees'] })
+      toast.success('Группа удалена')
+    },
+    onError: (err) =>
+      toast.error(
+        errorMessage(err, 'Не удалось удалить группу — возможно, она используется в кампаниях или содержит участников'),
+      ),
   })
 
   // Кандидаты в родители — сама группа и её потомки исключены (цикл всё
@@ -398,6 +559,7 @@ function GroupsTab() {
     <div className="flex flex-col gap-4">
       <div className="flex justify-end gap-2">
         <ReportButton type="groups" label="Отчёт по группам" />
+        {canManage && (
         <Dialog
           open={open}
           onOpenChange={(v) => {
@@ -453,6 +615,7 @@ function GroupsTab() {
             </div>
           </DialogContent>
         </Dialog>
+        )}
       </div>
 
       <Card className="overflow-visible">
@@ -463,27 +626,31 @@ function GroupsTab() {
               <TableHead>Родитель</TableHead>
               <TableHead>Прямых участников</TableHead>
               <TableHead>Всего (с вложенными)</TableHead>
-              <TableHead className="text-right">Действия</TableHead>
+              {canManage && <TableHead className="text-right">Действия</TableHead>}
             </TableRow>
           </TableHeader>
           <TableBody>
             {isLoading && (
               <TableRow>
-                <TableCell colSpan={5} className="text-center text-muted-foreground">
+                <TableCell colSpan={canManage ? 5 : 4} className="text-center text-muted-foreground">
                   Загрузка…
                 </TableCell>
               </TableRow>
             )}
             {!isLoading && groups?.length === 0 && (
               <TableRow>
-                <TableCell colSpan={5} className="text-center text-muted-foreground">
+                <TableCell colSpan={canManage ? 5 : 4} className="text-center text-muted-foreground">
                   <Users className="mx-auto mb-2 size-6 text-muted-foreground" />
                   Групп пока нет
                 </TableCell>
               </TableRow>
             )}
             {groups?.map((g) => (
-              <TableRow key={g.id} className="cursor-pointer" onClick={() => openEdit(g)}>
+              <TableRow
+                key={g.id}
+                className={canManage ? 'cursor-pointer' : undefined}
+                onClick={canManage ? () => openEdit(g) : undefined}
+              >
                 <TableCell className="font-medium">{g.name}</TableCell>
                 <TableCell className="text-muted-foreground">
                   {groups.find((p) => p.id === g.parentGroupId)?.name ?? '—'}
@@ -496,11 +663,38 @@ function GroupsTab() {
                     g.totalMemberCount
                   )}
                 </TableCell>
-                <TableCell className="text-right">
-                  <Button variant="ghost" size="sm" onClick={(e) => { e.stopPropagation(); openEdit(g) }}>
-                    Изменить
-                  </Button>
-                </TableCell>
+                {canManage && (
+                  <TableCell className="text-right">
+                    <div className="flex items-center justify-end gap-1">
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        className="min-h-11"
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          openEdit(g)
+                        }}
+                      >
+                        Изменить
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        className="min-h-11 text-destructive hover:text-destructive"
+                        disabled={deleteMutation.isPending}
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          if (confirm(`Удалить группу «${g.name}»? Участники останутся, но потеряют членство в ней.`)) {
+                            deleteMutation.mutate(g.id)
+                          }
+                        }}
+                      >
+                        <Trash2 className="size-3.5" />
+                        Удалить
+                      </Button>
+                    </div>
+                  </TableCell>
+                )}
               </TableRow>
             ))}
           </TableBody>

@@ -130,11 +130,11 @@ export function EmployeeDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-[560px]">
-        <DialogHeader>
+      <DialogContent className="flex max-h-[85vh] flex-col gap-3 overflow-hidden sm:max-w-[560px]">
+        <DialogHeader className="shrink-0 pr-8">
           <DialogTitle>{employee ? 'Изменить сотрудника' : 'Новый сотрудник'}</DialogTitle>
         </DialogHeader>
-        <div className="flex flex-col gap-3">
+        <div className="-mx-4 flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-4">
           <div className="flex flex-col gap-2">
             <Label htmlFor="emp-email">Email</Label>
             <Input
@@ -250,19 +250,19 @@ export function EmployeeDialog({
             </div>
           )}
 
-          <div className="flex justify-end gap-2">
-            <Button variant="outline" onClick={() => onOpenChange(false)} disabled={saveMutation.isPending}>
-              Отмена
-            </Button>
-            <Button
-              onClick={handleSave}
-              disabled={
-                !email.trim() || !firstName.trim() || !lastName.trim() || saveMutation.isPending
-              }
-            >
-              {saveMutation.isPending ? 'Сохранение…' : employee ? 'Сохранить' : 'Создать'}
-            </Button>
-          </div>
+        </div>
+        <div className="-mx-4 -mb-4 flex shrink-0 justify-end gap-2 rounded-b-xl border-t bg-muted/50 p-4">
+          <Button variant="outline" onClick={() => onOpenChange(false)} disabled={saveMutation.isPending}>
+            Отмена
+          </Button>
+          <Button
+            onClick={handleSave}
+            disabled={
+              !email.trim() || !firstName.trim() || !lastName.trim() || saveMutation.isPending
+            }
+          >
+            {saveMutation.isPending ? 'Сохранение…' : employee ? 'Сохранить' : 'Создать'}
+          </Button>
         </div>
       </DialogContent>
     </Dialog>

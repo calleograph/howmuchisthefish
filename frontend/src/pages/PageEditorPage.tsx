@@ -30,6 +30,7 @@ import {
   Smartphone,
 } from "lucide-react";
 import { PageHeader } from "@/components/PageHeader";
+import { useAuth } from "@/hooks/use-auth";
 import { toast } from "sonner";
 
 interface LandingPage {
@@ -75,6 +76,9 @@ export default function PageEditorPage() {
   const isNew = !id;
   const navigate = useNavigate();
   const queryClient = useQueryClient();
+  const { hasPermission } = useAuth();
+  const canManage = hasPermission("content:manage");
+  const readOnly = !canManage;
 
   const [name, setName] = useState("");
   const [slug, setSlug] = useState("");
@@ -211,7 +215,7 @@ export default function PageEditorPage() {
         <PageHeader
           title={
             <span className="block truncate">
-              {isNew ? "Новая учебная страница" : name || "Учебная страница"}
+              {isNew ? "Новая страница для письма" : name || "Страница для письма"}
             </span>
           }
           description={
@@ -220,6 +224,7 @@ export default function PageEditorPage() {
             ) : undefined
           }
           actions={
+            !readOnly ? (
             <>
               <Dialog open={cloneOpen} onOpenChange={setCloneOpen}>
                 <DialogTrigger
@@ -269,16 +274,27 @@ export default function PageEditorPage() {
                 {saveMutation.isPending ? "Сохранение…" : "Сохранить"}
               </Button>
             </>
+            ) : undefined
           }
         />
       </div>
+
+      {readOnly && (
+        <p className="rounded-lg border border-warning/40 bg-warning/5 px-3 py-2 text-sm">
+          Только просмотр: нет права content:manage
+        </p>
+      )}
 
       <div className="grid min-h-0 flex-1 grid-cols-1 gap-4 lg:grid-cols-[320px_1fr]">
         {/* Настройки — слева на десктопе, сверху на узких экранах. */}
         <div className="flex flex-col gap-4 overflow-y-auto lg:order-1">
           <div className="flex flex-col gap-2">
             <Label className="flex h-11 items-center">Название</Label>
-            <Input value={name} onChange={(e) => setName(e.target.value)} />
+            <Input
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              disabled={readOnly}
+            />
           </div>
           <Field
             label={`Адрес (slug) — страница доступна по ссылке из письма (/lp/{slug}?token=…)`}
@@ -287,6 +303,7 @@ export default function PageEditorPage() {
               value={slug}
               onChange={(e) => setSlug(e.target.value.toLowerCase())}
               placeholder="owa-password-update"
+              disabled={readOnly}
             />
           </Field>
           {verifiedDomains.length > 0 && (
@@ -294,8 +311,9 @@ export default function PageEditorPage() {
               <Select
                 value={domainId}
                 onValueChange={(v) => setDomainId(v ?? "")}
+                disabled={readOnly}
               >
-                <SelectTrigger>
+                <SelectTrigger disabled={readOnly}>
                   <SelectValue placeholder="Общий адрес системы">
                     {(v: string) =>
                       verifiedDomains.find((d) => d.id === v)?.hostname ??
@@ -318,6 +336,7 @@ export default function PageEditorPage() {
               id="pg-form"
               checked={formEnabled}
               onCheckedChange={setFormEnabled}
+              disabled={readOnly}
             />
             <Label htmlFor="pg-form">Отслеживать отправку формы</Label>
           </div>
@@ -328,6 +347,7 @@ export default function PageEditorPage() {
                   id="pg-capture"
                   checked={capturesCredentials}
                   onCheckedChange={setCapturesCredentials}
+                  disabled={readOnly}
                 />
                 <Label
                   htmlFor="pg-capture"
@@ -368,6 +388,7 @@ export default function PageEditorPage() {
               className="min-h-[400px] flex-1 font-mono text-sm"
               value={htmlSource}
               onChange={(e) => setHtmlSource(e.target.value)}
+              readOnly={readOnly}
             />
           </div>
           <div className="flex min-h-0 flex-col gap-2">
@@ -396,7 +417,7 @@ export default function PageEditorPage() {
             </div>
             <div className="flex min-h-[400px] flex-1 items-start justify-center overflow-auto rounded-lg border bg-muted/30 p-3">
               <iframe
-                title="Предпросмотр учебной страницы"
+                title="Предпросмотр страницы для письма"
                 srcDoc={previewHtml}
                 // allow-same-origin сознательно опущен вместе с
                 // allow-scripts — предпросматриваемый HTML может быть

@@ -113,6 +113,21 @@ export class TestSendController {
         ? `https://${campaign.page.domain.hostname}`
         : publicBaseUrl;
       landingUrl = `${landingBase}/lp/${campaign.page.slug}?token=${encodeURIComponent(testToken)}`;
+    } else if (dto.pageId) {
+      // Из мастера кампании: страница ещё не привязана к кампании, поэтому
+      // preview-токен test:preview:<pageId> открывает её только на просмотр.
+      const page = await this.prisma.landingPage.findUnique({
+        where: { id: dto.pageId },
+        include: { domain: true },
+      });
+      if (!page || page.isArchived) {
+        throw new NotFoundException('Страница не найдена');
+      }
+      const testToken = this.signer.signToken(`test:preview:${page.id}`);
+      const landingBase = page.domain
+        ? `https://${page.domain.hostname}`
+        : publicBaseUrl;
+      landingUrl = `${landingBase}/lp/${page.slug}?token=${encodeURIComponent(testToken)}`;
     }
 
     const { html } = await this.mjml.renderWithData(template.mjmlSource, data);
@@ -160,6 +175,9 @@ export class TestSendController {
         templateId,
         toAddress: dto.toAddress,
         attachments: attachments.length,
+        ...(campaign?.pageId || dto.pageId
+          ? { pageId: campaign?.pageId ?? dto.pageId }
+          : {}),
       },
       req.ip,
     );

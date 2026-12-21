@@ -1,6 +1,8 @@
-import { useState } from 'react'
+import { useState, type ReactElement } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { api } from '@/lib/api'
+import { api, errorMessage } from '@/lib/api'
+import { useAuth } from '@/hooks/use-auth'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -10,7 +12,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from 
 import { Badge } from '@/components/ui/badge'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { Plus, Server, CheckCircle2, XCircle, Trash2 } from 'lucide-react'
+import { Plus, Server, CheckCircle2, XCircle, Trash2, Pencil } from 'lucide-react'
 import { toast } from 'sonner'
 import { UpdateTab } from './settings/UpdateTab'
 import { SystemTab } from './settings/SystemTab'
@@ -19,12 +21,16 @@ import { LearningTab } from './settings/LearningTab'
 import { ReportButton } from '@/components/ReportButton'
 import { PageHeader } from '@/components/PageHeader'
 
+const SETTINGS_TABS = ['system', 'smtp', 'integrations', 'maintenance', 'update', 'learning'] as const
+type SettingsTab = (typeof SETTINGS_TABS)[number]
+
 interface SmtpConfig {
   id: string
   name: string
   host: string
   port: number
   secure: boolean
+  username: string | null
   fromAddress: string
   maxPerMinute: number | null
   hasPassword: boolean
@@ -33,40 +39,28 @@ interface SmtpConfig {
 
 export default function SettingsPage() {
   const queryClient = useQueryClient()
-  const [tab, setTab] = useState('smtp')
-  const [open, setOpen] = useState(false)
-  const [name, setName] = useState('')
-  const [host, setHost] = useState('')
-  const [port, setPort] = useState('587')
-  const [secure, setSecure] = useState(true)
-  const [username, setUsername] = useState('')
-  const [password, setPassword] = useState('')
-  const [fromAddress, setFromAddress] = useState('')
-  const [maxPerMinute, setMaxPerMinute] = useState('')
+  const { hasPermission } = useAuth()
+  const canManageSmtp = hasPermission('smtp:manage')
+  const [searchParams, setSearchParams] = useSearchParams()
+  const rawTab = searchParams.get('tab')
+  const tab: SettingsTab = (SETTINGS_TABS as readonly string[]).includes(rawTab ?? '')
+    ? (rawTab as SettingsTab)
+    : 'system'
 
-  const { data: smtps } = useQuery({
+  function setTab(next: string) {
+    setSearchParams(
+      (prev) => {
+        const q = new URLSearchParams(prev)
+        q.set('tab', next)
+        return q
+      },
+      { replace: true },
+    )
+  }
+
+  const { data: smtps, isLoading: smtpsLoading } = useQuery({
     queryKey: ['smtps'],
     queryFn: () => api.get<SmtpConfig[]>('/smtps').then((r) => r.data),
-  })
-
-  const createMutation = useMutation({
-    mutationFn: () =>
-      api.post('/smtps', {
-        name,
-        host,
-        port: Number(port),
-        secure,
-        username: username || undefined,
-        password: password || undefined,
-        fromAddress,
-        maxPerMinute: maxPerMinute ? Number(maxPerMinute) : undefined,
-      }),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['smtps'] })
-      toast.success('SMTP-подключение добавлено')
-      setOpen(false)
-    },
-    onError: (err: any) => toast.error(err.response?.data?.message ?? 'Не удалось сохранить'),
   })
 
   const testMutation = useMutation({
@@ -77,6 +71,16 @@ export default function SettingsPage() {
       if (result.ok) toast.success(`Тестовое письмо отправлено на ${vars.toAddress}`)
       else toast.error(`Ошибка подключения: ${result.error}`)
     },
+    onError: (err) => toast.error(errorMessage(err, 'Не удалось отправить тестовое письмо')),
+  })
+
+  const deleteMutation = useMutation({
+    mutationFn: (id: string) => api.delete(`/smtps/${id}`),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['smtps'] })
+      toast.success('SMTP-подключение удалено')
+    },
+    onError: (err) => toast.error(errorMessage(err, 'Не удалось удалить SMTP-подключение')),
   })
 
   return (
@@ -88,56 +92,22 @@ export default function SettingsPage() {
           tab === 'smtp' ? (
             <>
               <ReportButton type="smtp" label="Отчёт по SMTP" />
-              <Dialog open={open} onOpenChange={setOpen}>
-                <DialogTrigger
-                  render={
+              {canManageSmtp && (
+                <SmtpDialog
+                  trigger={
                     <Button>
                       <Plus className="size-4" />
                       Новое подключение
                     </Button>
                   }
                 />
-                <DialogContent className="sm:max-w-[460px]">
-                  <DialogHeader>
-                    <DialogTitle>Новое SMTP-подключение</DialogTitle>
-                  </DialogHeader>
-                  <div className="flex flex-col gap-4">
-                    <Field label="Название" value={name} onChange={setName} />
-                    <Field label="Хост" value={host} onChange={setHost} placeholder="smtp.example.com" />
-                    <Field label="Порт" value={port} onChange={setPort} />
-                    <div className="flex items-center gap-2">
-                      <Switch checked={secure} onCheckedChange={setSecure} />
-                      <Label>TLS/STARTTLS</Label>
-                    </div>
-                    <Field label="Пользователь (опционально)" value={username} onChange={setUsername} />
-                    <Field label="Пароль (опционально)" value={password} onChange={setPassword} type="password" />
-                    <Field
-                      label="Адрес отправителя"
-                      value={fromAddress}
-                      onChange={setFromAddress}
-                      placeholder="security-training@example.local"
-                    />
-                    <Field
-                      label="Лимит писем в минуту через профиль (опционально)"
-                      value={maxPerMinute}
-                      onChange={setMaxPerMinute}
-                      placeholder="например 60"
-                    />
-                    <Button
-                      onClick={() => createMutation.mutate()}
-                      disabled={!name || !host || !fromAddress || createMutation.isPending}
-                    >
-                      {createMutation.isPending ? 'Сохранение…' : 'Сохранить'}
-                    </Button>
-                  </div>
-                </DialogContent>
-              </Dialog>
+              )}
             </>
           ) : undefined
         }
       />
 
-      <Tabs value={tab} onValueChange={(v) => setTab(v ?? 'smtp')}>
+      <Tabs value={tab} onValueChange={(v) => setTab(v ?? 'system')}>
         <TabsList className="flex-wrap">
           <TabsTrigger value="system">Система</TabsTrigger>
           <TabsTrigger value="smtp">SMTP</TabsTrigger>
@@ -156,6 +126,14 @@ export default function SettingsPage() {
         </TabsContent>
 
         <TabsContent value="smtp" className="flex flex-col gap-4">
+          {smtpsLoading && <p className="text-sm text-muted-foreground">Загрузка…</p>}
+          {!smtpsLoading && smtps?.length === 0 && (
+            <p className="text-sm text-muted-foreground">
+              {canManageSmtp
+                ? 'SMTP-подключений пока нет — добавьте первое.'
+                : 'SMTP-подключений пока нет.'}
+            </p>
+          )}
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             {smtps?.map((smtp) => (
               <Card key={smtp.id} className="h-full">
@@ -175,12 +153,35 @@ export default function SettingsPage() {
                   {smtp.maxPerMinute ? (
                     <p className="text-sm text-muted-foreground">Лимит профиля: {smtp.maxPerMinute} писем/мин</p>
                   ) : null}
-                  <div className="mt-auto pt-1">
-                    <TestButton
-                      smtpId={smtp.id}
-                      onTest={(toAddress) => testMutation.mutate({ id: smtp.id, toAddress })}
-                    />
-                  </div>
+                  {canManageSmtp && (
+                    <div className="mt-auto flex flex-col gap-2 pt-1">
+                      <TestButton
+                        pending={testMutation.isPending && testMutation.variables?.id === smtp.id}
+                        onTest={(toAddress) => testMutation.mutate({ id: smtp.id, toAddress })}
+                      />
+                      <div className="flex flex-wrap gap-2">
+                        <SmtpDialog
+                          smtp={smtp}
+                          trigger={
+                            <Button variant="outline" size="sm">
+                              <Pencil className="size-3.5" /> Изменить
+                            </Button>
+                          }
+                        />
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          disabled={deleteMutation.isPending && deleteMutation.variables === smtp.id}
+                          onClick={() => {
+                            if (!window.confirm(`Удалить SMTP-подключение «${smtp.name}»?`)) return
+                            deleteMutation.mutate(smtp.id)
+                          }}
+                        >
+                          <Trash2 className="size-4 text-destructive" /> Удалить
+                        </Button>
+                      </div>
+                    </div>
+                  )}
                 </CardContent>
               </Card>
             ))}
@@ -200,6 +201,105 @@ export default function SettingsPage() {
         </TabsContent>
       </Tabs>
     </div>
+  )
+}
+
+function SmtpDialog({ smtp, trigger }: { smtp?: SmtpConfig; trigger: ReactElement }) {
+  const queryClient = useQueryClient()
+  const [open, setOpen] = useState(false)
+  const [name, setName] = useState(smtp?.name ?? '')
+  const [host, setHost] = useState(smtp?.host ?? '')
+  const [port, setPort] = useState(String(smtp?.port ?? 587))
+  const [secure, setSecure] = useState(smtp?.secure ?? true)
+  const [username, setUsername] = useState(smtp?.username ?? '')
+  const [password, setPassword] = useState('')
+  const [fromAddress, setFromAddress] = useState(smtp?.fromAddress ?? '')
+  const [maxPerMinute, setMaxPerMinute] = useState(smtp?.maxPerMinute ? String(smtp.maxPerMinute) : '')
+
+  function resetForm() {
+    setName(smtp?.name ?? '')
+    setHost(smtp?.host ?? '')
+    setPort(String(smtp?.port ?? 587))
+    setSecure(smtp?.secure ?? true)
+    setUsername(smtp?.username ?? '')
+    setPassword('')
+    setFromAddress(smtp?.fromAddress ?? '')
+    setMaxPerMinute(smtp?.maxPerMinute ? String(smtp.maxPerMinute) : '')
+  }
+
+  function handleOpenChange(next: boolean) {
+    resetForm()
+    setOpen(next)
+  }
+
+  const saveMutation = useMutation({
+    mutationFn: () => {
+      const payload = {
+        name,
+        host,
+        port: Number(port),
+        secure,
+        username: smtp ? username.trim() : username.trim() || undefined,
+        fromAddress,
+        maxPerMinute: maxPerMinute.trim() ? Number(maxPerMinute) : undefined,
+        ...(password ? { password } : {}),
+      }
+      return smtp ? api.patch(`/smtps/${smtp.id}`, payload) : api.post('/smtps', payload)
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['smtps'] })
+      toast.success(smtp ? 'SMTP-подключение обновлено' : 'SMTP-подключение добавлено')
+      resetForm()
+      setOpen(false)
+    },
+    onError: (err) => toast.error(errorMessage(err, 'Не удалось сохранить')),
+  })
+
+  return (
+    <Dialog open={open} onOpenChange={handleOpenChange}>
+      <DialogTrigger render={trigger} />
+      <DialogContent className="flex max-h-[calc(100dvh-2rem)] flex-col overflow-hidden sm:max-w-[460px]">
+        <DialogHeader className="flex-none pr-8">
+          <DialogTitle>{smtp ? 'Редактирование SMTP-подключения' : 'Новое SMTP-подключение'}</DialogTitle>
+        </DialogHeader>
+        <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto">
+          <Field label="Название" value={name} onChange={setName} />
+          <Field label="Хост" value={host} onChange={setHost} placeholder="smtp.example.com" />
+          <Field label="Порт" value={port} onChange={setPort} />
+          <div className="flex items-center gap-2">
+            <Switch checked={secure} onCheckedChange={setSecure} />
+            <Label>TLS/STARTTLS</Label>
+          </div>
+          <Field label="Пользователь (опционально)" value={username} onChange={setUsername} />
+          <Field
+            label={smtp ? 'Пароль (оставьте пустым, чтобы не менять)' : 'Пароль (опционально)'}
+            value={password}
+            onChange={setPassword}
+            type="password"
+          />
+          <Field
+            label="Адрес отправителя"
+            value={fromAddress}
+            onChange={setFromAddress}
+            placeholder="security-training@example.local"
+          />
+          <Field
+            label="Лимит писем в минуту через профиль (опционально)"
+            value={maxPerMinute}
+            onChange={setMaxPerMinute}
+            placeholder="например 60"
+          />
+        </div>
+        <div className="flex flex-none flex-wrap items-center justify-end gap-2 border-t pt-3">
+          <Button
+            onClick={() => saveMutation.mutate()}
+            disabled={!name || !host || !fromAddress || saveMutation.isPending}
+          >
+            {saveMutation.isPending ? 'Сохранение…' : 'Сохранить'}
+          </Button>
+        </div>
+      </DialogContent>
+    </Dialog>
   )
 }
 
@@ -327,24 +427,37 @@ function Field({
   return (
     <div className="flex flex-col gap-2">
       <Label>{label}</Label>
-      <Input type={type} value={value} onChange={(e) => onChange(e.target.value)} placeholder={placeholder} />
+      <Input
+        type={type}
+        aria-label={label}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        placeholder={placeholder}
+      />
     </div>
   )
 }
 
-function TestButton({ onTest }: { smtpId: string; onTest: (toAddress: string) => void }) {
+function TestButton({ onTest, pending }: { onTest: (toAddress: string) => void; pending?: boolean }) {
   const [toAddress, setToAddress] = useState('')
+  const trimmed = toAddress.trim()
+  const valid = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed)
   return (
-    <div className="flex gap-2">
-      <Input
-        placeholder="test@example.local"
-        value={toAddress}
-        onChange={(e) => setToAddress(e.target.value)}
-        className="min-h-11"
-      />
-      <Button size="sm" variant="outline" disabled={!toAddress} onClick={() => onTest(toAddress)}>
-        Тест
-      </Button>
+    <div className="flex flex-col gap-1">
+      <div className="flex gap-2">
+        <Input
+          placeholder="test@example.local"
+          aria-label="Email для тестового письма SMTP"
+          value={toAddress}
+          onChange={(e) => setToAddress(e.target.value)}
+          className="min-h-11"
+          aria-invalid={trimmed !== '' && !valid}
+        />
+        <Button size="sm" variant="outline" disabled={!valid || pending} onClick={() => onTest(trimmed)}>
+          {pending ? 'Отправка…' : 'Тест'}
+        </Button>
+      </div>
+      {trimmed !== '' && !valid && <p className="text-xs text-destructive">Укажите корректный email</p>}
     </div>
   )
 }

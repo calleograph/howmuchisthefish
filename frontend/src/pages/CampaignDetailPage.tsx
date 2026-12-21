@@ -146,6 +146,7 @@ export default function CampaignDetailPage() {
   const [testOpen, setTestOpen] = useState(false);
   const [testEmail, setTestEmail] = useState("");
   const [onlyCaught, setOnlyCaught] = useState(false);
+  const [dispatchOpen, setDispatchOpen] = useState(false);
 
   const { data: campaign } = useQuery({
     queryKey: ["campaigns", id],
@@ -496,6 +497,8 @@ export default function CampaignDetailPage() {
   )
     ? campaign.postActions
     : [];
+  const dispatchHasProblems = (stats?.failedDispatches ?? 0) > 0;
+  const dispatchVisible = dispatchOpen || dispatchHasProblems;
 
   return (
     <div className="flex flex-col gap-6">
@@ -803,7 +806,7 @@ export default function CampaignDetailPage() {
         }
       />
 
-      <div className="grid grid-cols-2 gap-4 sm:grid-cols-3">
+      <div className="order-1 grid grid-cols-2 gap-4 sm:grid-cols-3">
         <RingMetric label="Получателей" value={stats?.totalTargets} plain />
         <RingMetric label="Отправлено" value={stats?.sent} total={total} />
         <RingMetric label="Открыто" value={stats?.opened} total={total} />
@@ -822,7 +825,7 @@ export default function CampaignDetailPage() {
         />
       </div>
 
-      <div className="flex flex-wrap gap-2">
+      <div className="order-2 flex flex-wrap gap-2">
         <Button
           variant="outline"
           onClick={() =>
@@ -847,13 +850,15 @@ export default function CampaignDetailPage() {
         </Button>
       </div>
 
-      <CampaignAnalyticsSection
-        campaignId={id ?? ""}
-        analytics={analytics}
-        loading={analyticsLoading}
-      />
+      <div className="order-5">
+        <CampaignAnalyticsSection
+          campaignId={id ?? ""}
+          analytics={analytics}
+          loading={analyticsLoading}
+        />
+      </div>
 
-      <Card>
+      <Card className="order-6">
         <CardHeader className="flex flex-col gap-1 sm:flex-row sm:items-start sm:justify-between">
           <div className="flex flex-col gap-1">
             <CardTitle className="flex items-center gap-2 text-base">
@@ -899,7 +904,7 @@ export default function CampaignDetailPage() {
       </Card>
 
       {postActions.length > 0 && (
-        <Card>
+        <Card className="order-7">
           <CardHeader className="pb-2">
             <CardTitle className="text-base">Post-actions</CardTitle>
           </CardHeader>
@@ -918,20 +923,32 @@ export default function CampaignDetailPage() {
         </Card>
       )}
 
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-base">
-            Доставка писем · восстановление отправки
-          </CardTitle>
-          <CardDescription>
-            Durable-статусы: ошибки и неопределённые отправки можно повторить
-            или сверить вручную (с подтверждением и аудитом)
-            {stats &&
-            (stats.failedDispatches > 0 || stats.pendingDispatches > 0)
-              ? ` · в очереди: ${stats.pendingDispatches}, с ошибкой: ${stats.failedDispatches}`
-              : ""}
-          </CardDescription>
+      <Card className="order-9">
+        <CardHeader className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
+          <div className="flex flex-col gap-1">
+            <CardTitle className="text-base">
+              Доставка писем · восстановление отправки
+            </CardTitle>
+            <CardDescription>
+              Ошибки и неопределённые отправки можно повторить или сверить
+              вручную (с подтверждением и аудитом)
+              {stats &&
+              (stats.failedDispatches > 0 || stats.pendingDispatches > 0)
+                ? ` · в очереди: ${stats.pendingDispatches}, с ошибкой: ${stats.failedDispatches}`
+                : ""}
+            </CardDescription>
+          </div>
+          <Button
+            variant="outline"
+            size="sm"
+            className="min-h-11 shrink-0"
+            aria-expanded={dispatchVisible}
+            onClick={() => setDispatchOpen((v) => !v)}
+          >
+            {dispatchVisible ? "Скрыть" : "Показать"}
+          </Button>
         </CardHeader>
+        {dispatchVisible && (
         <CardContent className="flex flex-col gap-4">
           <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
             <Select
@@ -1143,6 +1160,7 @@ export default function CampaignDetailPage() {
             </div>
           </div>
         </CardContent>
+        )}
       </Card>
 
       <Dialog
@@ -1192,7 +1210,7 @@ export default function CampaignDetailPage() {
         </DialogContent>
       </Dialog>
 
-      <Card>
+      <Card className="order-8">
         <CardHeader>
           <CardTitle className="text-base">Follow-up цепочки</CardTitle>
           <CardDescription>
@@ -1303,7 +1321,7 @@ export default function CampaignDetailPage() {
         </CardContent>
       </Card>
 
-      <Card>
+      <Card className="order-3">
         <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
           <div className="flex flex-col gap-1">
             <CardTitle className="text-base">Участники и активность</CardTitle>
@@ -1439,7 +1457,7 @@ export default function CampaignDetailPage() {
         </CardContent>
       </Card>
 
-      <Card>
+      <Card className="order-4">
         <CardHeader>
           <CardTitle className="text-base">Последние события</CardTitle>
         </CardHeader>

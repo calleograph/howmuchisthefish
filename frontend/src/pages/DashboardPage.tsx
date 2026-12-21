@@ -2,6 +2,7 @@ import { Link } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { cn } from 'cn'
 import { api } from '@/lib/api'
+import { useAuth } from '@/hooks/use-auth'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -24,6 +25,7 @@ import {
   Megaphone,
   ShieldCheck,
   KeyRound,
+  Plus,
 } from 'lucide-react'
 
 interface Overview {
@@ -69,6 +71,8 @@ function formatMinutes(minutes: number) {
 }
 
 export default function DashboardPage() {
+  const { hasPermission } = useAuth()
+  const canManageCampaigns = hasPermission('campaigns:manage')
   const { from, to, setPeriod } = usePeriodParams()
   const periodParams = { from: from || undefined, to: to || undefined }
 
@@ -103,9 +107,46 @@ export default function DashboardPage() {
           <>
             <MethodologyDialog />
             <ReportButton type="overview" label="Отчёт по обзору" />
+            {canManageCampaigns && (
+              <Button nativeButton={false} render={<Link to="/campaigns/new" />}>
+                <Plus className="size-4" />
+                Новая кампания
+              </Button>
+            )}
           </>
         }
       />
+
+      {canManageCampaigns && !isLoading && data && data.totalCampaigns === 0 && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base">С чего начать</CardTitle>
+            <CardDescription>Четыре шага до первой учебной кампании — можно идти по порядку</CardDescription>
+          </CardHeader>
+          <CardContent className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
+            {[
+              { n: 1, title: 'Сотрудники', hint: 'Добавьте или импортируйте получателей', to: '/employees' },
+              { n: 2, title: 'Шаблон письма', hint: 'Текст письма и ссылки', to: '/templates' },
+              { n: 3, title: 'Учебная страница', hint: 'Куда ведёт ссылка из письма', to: '/pages' },
+              { n: 4, title: 'Кампания', hint: 'Соберите и запустите рассылку', to: '/campaigns/new' },
+            ].map((step) => (
+              <Link
+                key={step.n}
+                to={step.to}
+                className="flex min-h-[64px] items-start gap-3 rounded-lg border p-3 transition-colors hover:border-primary/50 hover:bg-muted/40"
+              >
+                <span className="flex size-7 shrink-0 items-center justify-center rounded-full bg-primary/10 text-sm font-semibold text-primary">
+                  {step.n}
+                </span>
+                <span className="min-w-0">
+                  <span className="block font-medium">{step.title}</span>
+                  <span className="block text-xs text-muted-foreground">{step.hint}</span>
+                </span>
+              </Link>
+            ))}
+          </CardContent>
+        </Card>
+      )}
 
       <div className="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
         <PeriodSelector className="min-w-0 flex-1" value={{ from, to }} onChange={setPeriod} allowAll />

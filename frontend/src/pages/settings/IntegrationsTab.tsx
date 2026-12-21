@@ -269,6 +269,15 @@ function WebhooksSection() {
     onError: (err) => toast.error(errorMessage(err)),
   })
 
+  const toggle = useMutation({
+    mutationFn: ({ id, isActive }: { id: string; isActive: boolean }) => api.patch(`/webhooks/${id}`, { isActive }),
+    onSuccess: (_data, vars) => {
+      queryClient.invalidateQueries({ queryKey: ['webhooks'] })
+      toast.success(vars.isActive ? 'Вебхук включён' : 'Вебхук выключен')
+    },
+    onError: (err) => toast.error(errorMessage(err, 'Не удалось изменить вебхук')),
+  })
+
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -316,9 +325,19 @@ function WebhooksSection() {
                 </div>
               </div>
               {canManage && (
-                <Button variant="ghost" size="sm" onClick={() => remove.mutate(e.id)}>
-                  <Trash2 className="size-4 text-destructive" />
-                </Button>
+                <div className="flex gap-1">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => toggle.mutate({ id: e.id, isActive: !e.isActive })}
+                    disabled={toggle.isPending && toggle.variables?.id === e.id}
+                  >
+                    {e.isActive ? 'Выключить' : 'Включить'}
+                  </Button>
+                  <Button variant="ghost" size="sm" onClick={() => remove.mutate(e.id)} aria-label="Удалить вебхук">
+                    <Trash2 className="size-4 text-destructive" />
+                  </Button>
+                </div>
               )}
             </CardContent>
           </Card>
@@ -398,6 +417,16 @@ function SyncSection() {
     onError: (err) => toast.error(errorMessage(err)),
   })
 
+  const toggle = useMutation({
+    mutationFn: ({ id, isActive }: { id: string; isActive: boolean }) =>
+      api.patch(`/sync-sources/${id}`, { isActive }),
+    onSuccess: (_data, vars) => {
+      queryClient.invalidateQueries({ queryKey: ['sync-sources'] })
+      toast.success(vars.isActive ? 'Источник включён' : 'Источник выключен')
+    },
+    onError: (err) => toast.error(errorMessage(err, 'Не удалось изменить источник')),
+  })
+
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -453,6 +482,7 @@ function SyncSection() {
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="font-medium">{s.name}</span>
                   <Badge variant="outline">{s.type}</Badge>
+                  {!s.isActive && <Badge variant="outline">Выключен</Badge>}
                   {s.lastStatus && <Badge variant={s.lastStatus === 'SUCCESS' ? 'secondary' : 'outline'}>{s.lastStatus}</Badge>}
                 </div>
                 <div className="text-xs text-muted-foreground">
@@ -461,12 +491,20 @@ function SyncSection() {
                 {s.lastError && <div className="text-xs text-destructive">{s.lastError}</div>}
               </div>
               {canManage && (
-                <div className="flex gap-1">
+                <div className="flex flex-wrap gap-1">
                   <Button variant="outline" size="sm" onClick={() => run.mutate(s.id)} disabled={run.isPending}>
                     {run.isPending && run.variables === s.id ? <RefreshCw className="size-4 animate-spin" /> : <Play className="size-4" />}
                     Запустить
                   </Button>
-                  <Button variant="ghost" size="sm" onClick={() => remove.mutate(s.id)}>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => toggle.mutate({ id: s.id, isActive: !s.isActive })}
+                    disabled={toggle.isPending && toggle.variables?.id === s.id}
+                  >
+                    {s.isActive ? 'Выключить' : 'Включить'}
+                  </Button>
+                  <Button variant="ghost" size="sm" onClick={() => remove.mutate(s.id)} aria-label="Удалить источник">
                     <Trash2 className="size-4 text-destructive" />
                   </Button>
                 </div>

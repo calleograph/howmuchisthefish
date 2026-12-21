@@ -75,7 +75,7 @@ export class TemplatesController {
   @Post(':id/preview')
   @Permissions('content:read')
   preview(@Param('id') id: string, @Body() dto: PreviewTemplateDto) {
-    return this.templates.preview(id, dto.sampleData);
+    return this.templates.preview(id, dto.sampleData, dto.mjmlSource);
   }
 
   @Permissions('content:read')

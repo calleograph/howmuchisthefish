@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { api } from '@/lib/api'
+import { api, errorMessage } from '@/lib/api'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -44,7 +44,7 @@ const STEPS = [
   { key: 'basics', label: 'Основная информация' },
   { key: 'recipients', label: 'Получатели' },
   { key: 'template', label: 'Почтовый шаблон' },
-  { key: 'page', label: 'Учебная страница' },
+  { key: 'page', label: 'Страница для письма' },
   { key: 'smtp', label: 'SMTP-подключение' },
   { key: 'schedule', label: 'Расписание' },
   { key: 'review', label: 'Проверка и запуск' },
@@ -84,6 +84,7 @@ export default function CampaignWizardPage() {
   const [postCampaignAudience, setPostCampaignAudience] = useState<'SUBMITTED' | 'CLICKED'>('SUBMITTED')
   const [sendRateLimit, setSendRateLimit] = useState('10')
   const [scheduledAt, setScheduledAt] = useState('')
+  const [testEmail, setTestEmail] = useState('')
   const [audienceMode, setAudienceMode] = useState<'selected' | 'all'>('selected')
   const [audienceGroups, setAudienceGroups] = useState<string[]>([])
   const [excludedGroups, setExcludedGroups] = useState<string[]>([])
@@ -237,6 +238,29 @@ export default function CampaignWizardPage() {
     onError: (err: any) => toast.error(err.response?.data?.message ?? (isEdit ? 'Не удалось сохранить кампанию' : 'Не удалось создать кампанию')),
   })
 
+  const testSendMutation = useMutation({
+    mutationFn: () => {
+      const body: Record<string, unknown> = { toAddress: testEmail.trim() }
+      if (isEdit) body.campaignId = id
+      else {
+        body.templateId = templateId
+        body.smtpConfigId = smtpConfigId
+        if (pageId) body.pageId = pageId
+      }
+      return api.post<{ ok: boolean; attachments: number }>('/campaigns/test/send', body).then((r) => r.data)
+    },
+    onSuccess: (res) => {
+      toast.success(
+        `Тестовое письмо отправлено${res.attachments ? ` (вложений: ${res.attachments})` : ''} — проверьте почту и ссылки`,
+      )
+    },
+    onError: (err) => toast.error(errorMessage(err, 'Не удалось отправить тестовое письмо')),
+  })
+
+  useEffect(() => {
+    window.scrollTo(0, 0)
+  }, [stepIndex])
+
   const previewMutation = useMutation({
     mutationFn: () =>
       api
@@ -318,6 +342,7 @@ export default function CampaignWizardPage() {
             key={s.key}
             type="button"
             disabled={i > stepIndex}
+            aria-current={i === stepIndex ? 'step' : undefined}
             onClick={() => i <= stepIndex && setStepIndex(i)}
             className={`flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-2 text-[13px] font-medium whitespace-nowrap transition-colors ${
               i === stepIndex
@@ -496,7 +521,7 @@ export default function CampaignWizardPage() {
 
           {step.key === 'page' && (
             <div className="flex flex-col gap-3">
-              <SelectField label="Учебная страница" value={pageId} onChange={setPageId} options={pages} />
+              <SelectField label="Страница для письма" value={pageId} onChange={setPageId} options={pages} />
               {selectedPage && (
                 <p className="text-sm text-muted-foreground">
                   Адрес: <code>/lp/{selectedPage.slug}</code>
@@ -677,7 +702,7 @@ export default function CampaignWizardPage() {
               />
               <SummaryRow label="Почтовый шаблон" value={templates?.find((t) => t.id === templateId)?.name ?? '—'} />
               <SummaryRow
-                label="Учебная страница"
+                label="Страница для письма"
                 value={`${selectedPage?.name ?? '—'} (/lp/${selectedPage?.slug ?? ''}${selectedPageDomain ? `, домен ${selectedPageDomain.hostname}` : ''})`}
               />
               <SummaryRow label="SMTP" value={smtps?.find((s) => s.id === smtpConfigId)?.name ?? '—'} />
@@ -706,22 +731,53 @@ export default function CampaignWizardPage() {
                     : 'Без ограничения'
                 }
               />
+              <div className="mt-2 flex flex-col gap-2 rounded-lg border p-3">
+                <div className="font-medium">Проверочное письмо</div>
+                <p className="text-xs text-muted-foreground">
+                  Отправит письмо с текущим шаблоном, вложениями и тестовыми ссылками. События сотрудникам не
+                  записываются.
+                </p>
+                <div className="flex flex-col gap-2 sm:flex-row">
+                  <Input
+                    type="email"
+                    value={testEmail}
+                    onChange={(e) => setTestEmail(e.target.value)}
+                    placeholder="you@example.org"
+                    aria-label="Email для тестового письма"
+                    className="min-h-11 sm:max-w-xs"
+                  />
+                  <Button
+                    type="button"
+                    variant="outline"
+                    className="min-h-11"
+                    onClick={() => testSendMutation.mutate()}
+                    disabled={
+                      !testEmail.trim() ||
+                      !templateId ||
+                      !smtpConfigId ||
+                      testSendMutation.isPending
+                    }
+                  >
+                    {testSendMutation.isPending ? 'Отправка…' : 'Отправить тестовое письмо'}
+                  </Button>
+                </div>
+              </div>
             </div>
           )}
         </CardContent>
       </Card>
 
-      <div className="flex justify-between">
-        <Button variant="outline" onClick={goBack}>
+      <div className="sticky bottom-0 z-10 flex flex-wrap items-center justify-between gap-2 border-t bg-background/95 py-3 backdrop-blur">
+        <Button variant="outline" className="min-h-11" onClick={goBack}>
           <ArrowLeft className="size-4" />
           {stepIndex === 0 ? 'Отмена' : 'Назад'}
         </Button>
         {step.key === 'review' ? (
-          <Button onClick={() => createMutation.mutate()} disabled={createMutation.isPending}>
+          <Button className="min-h-11" onClick={() => createMutation.mutate()} disabled={createMutation.isPending}>
             {createMutation.isPending ? (isEdit ? 'Сохранение…' : 'Создание…') : isEdit ? 'Сохранить изменения' : 'Создать кампанию'}
           </Button>
         ) : (
-          <Button onClick={goNext}>
+          <Button className="min-h-11" onClick={goNext}>
             Далее
             <ArrowRight className="size-4" />
           </Button>

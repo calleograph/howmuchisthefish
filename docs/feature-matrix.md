@@ -1,6 +1,6 @@
 # Матрица функций: StopPhish → HowMuchIsTheFish
 
-Актуально для v1.2 (20.12.2026). Статусы: **есть** — реализовано и покрыто тестами; **есть (базово)** — реализовано, покрытие/проверка на пилоте частичные; **отложено** — сознательно вне v1.x; **drop** — осознанный отказ. Детали требований — `requirements.md`, отклонения — `deviations.md`.
+Актуально для v1.3 (21.12.2026); история v1.2 — в `V1.2_LOG.md`. Статусы: **есть** — реализовано и покрыто тестами; **есть (базово)** — реализовано, покрытие/проверка на пилоте частичные; **отложено** — сознательно вне v1.x; **drop** — осознанный отказ. Детали требований — `requirements.md`, отклонения — `deviations.md`.
 
 | Домен | Функция StopPhish | У нас | Решение / где |
 |---|---|---|---|
@@ -90,6 +90,16 @@
 | V12-09 | SSRF-guard OData/вебхуков, единый CSV formula guard, аудит GET-экспортов | `common/outbound-url.ts`, `common/csv.ts`, модули-экспортеры |
 | V12-10 | Graceful shutdown, `/health` 503 при degraded, расширенный retention | `main.ts`, `health.controller.ts`, `maintenance.service.ts`, compose |
 | V12-11 | Период `from/to`, серверные срезы групп/сотрудников (`group-stats`/`user-stats`), rate/доля/Δ, `sentSeries`/`responseTime`/`repeatOffenders`/`coverage`, методика «Как считается», `exportStats` за период | `analytics/*`, `reports/*`, `DashboardPage`/`ReportsPage` |
+
+### UX-релиз v1.3
+
+| ID | Изменение | Где |
+|---|---|---|
+| V13-01 | Групповая навигация, skip-link, role-aware скрытие действий (`*:manage`), guard-маршруты создания/редактирования | `AppLayout.tsx`, `App.tsx`, страницы |
+| V13-02 | «Обзор»: CTA «Новая кампания», онбординг «С чего начать» при 0 кампаний; «Кампании»: поиск, фильтр статуса, счётчик, пустые состояния/ошибки, aria-подписи | `DashboardPage.tsx`, `CampaignsPage.tsx` |
+| V13-03 | Мастер: закреплённый футер, скролл к шагу, тест-письмо на шаге проверки с `pageId` (preview-токен без событий); карточка кампании: участники/события выше, сворачиваемая доставка | `CampaignWizardPage.tsx`, `CampaignDetailPage.tsx`, `test-send.controller.ts`, `events.service.ts` |
+| V13-04 | Сотрудники: пагинация 25/стр, фильтр по группе, видимая панель ошибок импорта, удаление групп; шаблоны: preview несохранённого MJML, дубль/архив/восстановление, вкладки; страницы: вкладки «Активные/Архив», «Заменить ZIP», read-only редактор | `EmployeesPage.tsx`, `TemplatesPage.tsx`, `PagesPage.tsx`, `PageEditorPage.tsx`, `templates.service.ts` |
+| V13-05 | Настройки: `?tab=`, дефолт «Система», SMTP edit/delete, переключатели вебхуков/sync; домены: гейтинг и подтверждение удаления | `SettingsPage.tsx`, `IntegrationsTab.tsx`, `DomainsPage.tsx` |
 
 ## Не реализовано в v1.x (честно)
 

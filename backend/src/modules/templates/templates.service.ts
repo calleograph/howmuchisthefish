@@ -73,13 +73,14 @@ export class TemplatesService {
 
   async update(id: string, dto: UpdateTemplateDto) {
     const existing = await this.get(id);
-    const mjmlSource = dto.mjmlSource ?? existing.mjmlSource;
-    const htmlCache = dto.mjmlSource
+    const hasMjml = dto.mjmlSource !== undefined;
+    const mjmlSource = hasMjml ? dto.mjmlSource! : existing.mjmlSource;
+    const htmlCache = hasMjml
       ? await this.mjml.compileOrThrow(mjmlSource)
       : existing.htmlCache;
     const variables =
       dto.variables ??
-      (dto.mjmlSource ? this.mjml.extractVariables(mjmlSource) : undefined);
+      (hasMjml ? this.mjml.extractVariables(mjmlSource) : undefined);
 
     return this.prisma.mailTemplate.update({
       where: { id },
@@ -89,6 +90,7 @@ export class TemplatesService {
         mjmlSource: dto.mjmlSource,
         htmlCache,
         ...(variables ? { variables } : {}),
+        ...(dto.isArchived !== undefined ? { isArchived: dto.isArchived } : {}),
       },
     });
   }
@@ -152,9 +154,16 @@ export class TemplatesService {
     });
   }
 
-  async preview(id: string, sampleData: Record<string, string> = {}) {
+  async preview(
+    id: string,
+    sampleData: Record<string, string> = {},
+    mjmlSourceOverride?: string,
+  ) {
     const template = await this.get(id);
-    return this.mjml.renderWithData(template.mjmlSource, sampleData);
+    return this.mjml.renderWithData(
+      mjmlSourceOverride ?? template.mjmlSource,
+      sampleData,
+    );
   }
 
   // ---------- Вложения шаблонов (ADR-0011) ----------
