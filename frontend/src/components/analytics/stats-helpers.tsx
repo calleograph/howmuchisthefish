@@ -24,6 +24,7 @@ export function SortableHead({
   sortDir,
   onSort,
   className,
+  title,
 }: {
   label: string
   column: string
@@ -31,6 +32,7 @@ export function SortableHead({
   sortDir: 'asc' | 'desc'
   onSort: (column: string) => void
   className?: string
+  title?: string
 }) {
   const active = sortBy === column
   const Icon = !active ? ArrowUpDown : sortDir === 'asc' ? ArrowUp : ArrowDown
@@ -41,6 +43,7 @@ export function SortableHead({
         className="min-h-11 gap-1 px-2 font-medium text-muted-foreground hover:text-foreground"
         onClick={() => onSort(column)}
         aria-label={`Сортировать по «${label}»`}
+        title={title}
       >
         {label}
         <Icon className={cn('size-3.5', !active && 'opacity-50')} />

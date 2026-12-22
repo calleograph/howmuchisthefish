@@ -8,6 +8,7 @@ import { GroupStatsTable } from '@/components/analytics/GroupStatsTable'
 
 export default function DashboardGroupsPage() {
   const { from, to, setPeriod } = usePeriodParams({ defaultDays: 30 })
+  const all = !from && !to
 
   return (
     <div className="flex flex-col gap-6">
@@ -29,9 +30,9 @@ export default function DashboardGroupsPage() {
         }
       />
 
-      <PeriodSelector value={{ from, to }} onChange={setPeriod} />
+      <PeriodSelector value={{ from, to }} onChange={setPeriod} allowAll />
 
-      <GroupStatsTable key={`${from}|${to}`} from={from} to={to} />
+      <GroupStatsTable from={from} to={to} all={all} />
     </div>
   )
 }

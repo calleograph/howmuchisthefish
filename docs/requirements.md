@@ -158,3 +158,11 @@
 | V12-11 | есть (v1.2) | Период `from/to` в аналитике/отчётах, серверные срезы `/api/reports/group-stats` и `/api/reports/user-stats`, rate/доля/Δ к равному предыдущему периоду, `sentSeries`/`responseTime`/`repeatOffenders`/`coverage`, методика «Как считается», `exportStats` (`GET /api/campaigns/export/stats`) за период |
 
 Актуальные результаты прогонов и ограничения v1.2 — `docs/V1.2_LOG.md`; решения владельца — `docs/V1.2_OWNER_QUESTIONS.md`.
+
+## 11. UX- и производительность-релизы v1.3–v1.4 (сводно)
+
+| Задача | Статус | Реализация / где |
+|---|---|---|
+| V13-UX | есть | UX-аудит от лица пользователя: групповая навигация, role-aware UI, CTA/онбординг, поиск/фильтры/пустые состояния, закреплённые футеры, тест-письмо в мастере, preview несохранённых шаблонов, вкладки/архив, SMTP edit/delete, `?tab=` (`V1.3_UX_AUDIT.md`, `V1.3_LOG.md`) |
+| V14-PERF | есть (v1.4) | SQL-агрегации `user-stats`/`group-stats`/`timeline`/`compare-campaigns`, индексы PostgreSQL, ограниченный кэш с in-flight, лёгкие выборки кампании (`includeTargets=false`, `/targets`, `events?limit`), `exportStatsCsv` через `groupBy`; p95 `user-stats` 5160 → 857 мс, RSS 2178 → 1647 МБ (`V1.4_SELF_ANALYSIS.md`, `V1.4_FINAL_REPORT.md`) |
+| V14-DATA | есть (v1.4) | Единый период `all=1`/«Всё время», результативность кампаний, серверные участники, чистка дублей и технических кодов, журнал аудита с датами/деталями/отчётом (audit:read + маска IP), история sync/ошибки вебхуков |

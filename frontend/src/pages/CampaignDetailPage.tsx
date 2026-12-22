@@ -1,6 +1,11 @@
-import { useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  keepPreviousData,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { api, downloadFile, errorMessage } from "@/lib/api";
 import { useAuth } from "@/hooks/use-auth";
 import {
@@ -28,8 +33,14 @@ import {
   DialogContent,
   DialogHeader,
   DialogTitle,
-  DialogTrigger,
 } from "@/components/ui/dialog";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import {
   Select,
   SelectContent,
@@ -58,6 +69,8 @@ import {
   Copy,
   CalendarClock,
   Mail,
+  Search,
+  MoreHorizontal,
 } from "lucide-react";
 import { toast } from "sonner";
 
@@ -75,7 +88,65 @@ interface Stats {
   reportedPhishing: number;
   failedDispatches: number;
   pendingDispatches: number;
+  totalDispatches: number;
 }
+
+interface CampaignTargetItem {
+  id: string;
+  reviewStatus?: string | null;
+  notifiedAt?: string | null;
+  createdAt?: string;
+  employee?: {
+    id: string;
+    email: string;
+    firstName: string;
+    lastName: string;
+    department?: string | null;
+    position?: string | null;
+  } | null;
+  activity?: {
+    opened: boolean;
+    clicked: boolean;
+    submitted: boolean;
+    reported: boolean;
+  };
+}
+
+interface CampaignTargetsResponse {
+  items: CampaignTargetItem[];
+  total: number;
+  page: number;
+  pageSize: number;
+  caughtTotal: number;
+}
+
+const TARGETS_PAGE_SIZE = 25;
+
+const DISPATCH_STATE_LABEL: Record<string, string> = {
+  PENDING: "Ожидает отправки",
+  QUEUED: "В очереди",
+  SENDING: "Отправляется",
+  SENT: "Отправлено",
+  SKIPPED: "Пропущено",
+  FAILED: "Ошибка",
+  UNCERTAIN: "Неопределённый результат",
+};
+
+const ATTEMPT_OUTCOME_LABEL: Record<string, string> = {
+  ACTIVE: "Выполняется",
+  ACCEPTED: "Принято сервером",
+  NOT_ACCEPTED: "Отклонено сервером",
+  UNKNOWN: "Неизвестный результат",
+  MANUAL_SENT: "Отмечено вручную",
+  SKIPPED: "Пропущено",
+};
+
+const FOLLOW_UP_STATUS_LABEL: Record<string, string> = {
+  PENDING: "Ожидает",
+  DONE: "Выполнено",
+  CANCELLED: "Отменено",
+  FAILED: "Ошибка",
+};
 
 const STATUS_LABEL: Record<string, string> = {
   DRAFT: "Черновик",
@@ -147,10 +218,25 @@ export default function CampaignDetailPage() {
   const [testEmail, setTestEmail] = useState("");
   const [onlyCaught, setOnlyCaught] = useState(false);
   const [dispatchOpen, setDispatchOpen] = useState(false);
+  const [targetSearch, setTargetSearch] = useState("");
+  const [targetDebouncedSearch, setTargetDebouncedSearch] = useState("");
+  const [targetPage, setTargetPage] = useState(1);
+  const [eventsExpanded, setEventsExpanded] = useState(false);
+
+  useEffect(() => {
+    const next = targetSearch.trim();
+    if (next === targetDebouncedSearch) return;
+    const timer = window.setTimeout(() => {
+      setTargetDebouncedSearch(next);
+      setTargetPage(1);
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [targetSearch, targetDebouncedSearch]);
 
   const { data: campaign } = useQuery({
     queryKey: ["campaigns", id],
-    queryFn: () => api.get(`/campaigns/${id}`).then((r) => r.data),
+    queryFn: () =>
+      api.get(`/campaigns/${id}?includeTargets=false`).then((r) => r.data),
   });
   const { data: stats } = useQuery({
     queryKey: ["campaigns", id, "stats"],
@@ -178,9 +264,40 @@ export default function CampaignDetailPage() {
         })
         .then((r) => r.data),
   });
+  const {
+    data: targetsData,
+    isLoading: targetsLoading,
+    isError: targetsError,
+    error: targetsErrorValue,
+  } = useQuery({
+    queryKey: [
+      "campaigns",
+      id,
+      "targets",
+      targetDebouncedSearch,
+      onlyCaught,
+      targetPage,
+    ],
+    queryFn: () =>
+      api
+        .get<CampaignTargetsResponse>(`/campaigns/${id}/targets`, {
+          params: {
+            search: targetDebouncedSearch || undefined,
+            onlyCaught: onlyCaught ? "true" : undefined,
+            page: targetPage,
+            pageSize: TARGETS_PAGE_SIZE,
+          },
+        })
+        .then((r) => r.data),
+    enabled: !!id,
+    placeholderData: keepPreviousData,
+  });
   const { data: events } = useQuery({
     queryKey: ["campaigns", id, "events"],
-    queryFn: () => api.get(`/campaigns/${id}/events`).then((r) => r.data),
+    queryFn: () =>
+      api
+        .get(`/campaigns/${id}/events`, { params: { limit: 50 } })
+        .then((r) => r.data),
   });
   const { data: courses } = useQuery({
     queryKey: ["training-courses"],
@@ -212,34 +329,20 @@ export default function CampaignDetailPage() {
     enabled: !!id,
   });
 
-  // Кто именно перешёл по ссылке и кто ввёл данные: статусы по targetId из
-  // событий кампании (у каждого письма/ссылки персональный подписанный токен).
-  const eventsByTarget = useMemo(() => {
-    const map = new Map<string, Set<string>>();
-    for (const ev of (events ?? []) as Array<{
-      targetId?: string;
-      type?: string;
-    }>) {
-      if (!ev.targetId || !ev.type) continue;
-      const set = map.get(ev.targetId) ?? new Set<string>();
-      set.add(ev.type);
-      map.set(ev.targetId, set);
-    }
-    return map;
-  }, [events]);
-  const allTargets: Array<any> = campaign?.targets ?? [];
-  const isCaught = (targetId: string) => {
-    const set = eventsByTarget.get(targetId);
-    return !!set && (set.has("FORM_SUBMITTED") || set.has("LINK_CLICKED"));
-  };
-  const caughtCount = allTargets.filter((t) => isCaught(t.id)).length;
-  const visibleTargets = onlyCaught
-    ? allTargets.filter((t) => isCaught(t.id))
-    : allTargets;
+  const targetItems = targetsData?.items ?? [];
+  const caughtTotal = targetsData?.caughtTotal ?? 0;
+  const targetsTotal = targetsData?.total ?? 0;
+  const targetsPageSize = targetsData?.pageSize ?? TARGETS_PAGE_SIZE;
+  const currentTargetPage = targetsData?.page ?? targetPage;
+  const eventsList: any[] = Array.isArray(events) ? events : [];
+  const visibleEvents = eventsExpanded ? eventsList : eventsList.slice(0, 10);
 
   const invalidate = () => {
     queryClient.invalidateQueries({ queryKey: ["campaigns"] });
     queryClient.invalidateQueries({ queryKey: ["campaigns", id] });
+    queryClient.invalidateQueries({
+      queryKey: ["campaigns", id, "targets"],
+    });
     queryClient.invalidateQueries({ queryKey: ["analytics"] });
   };
 
@@ -350,7 +453,7 @@ export default function CampaignDetailPage() {
     onSuccess: () => {
       setSettingsOpen(false);
       invalidate();
-      toast.success("Post-actions сохранены");
+      toast.success("Действия после кампании сохранены");
     },
     onError: (err) =>
       toast.error(
@@ -386,7 +489,7 @@ export default function CampaignDetailPage() {
       }),
     onSuccess: () => {
       invalidate();
-      toast.success("Правило follow-up создано");
+      toast.success("Правило последующей кампании создано");
     },
     onError: (err) => toast.error(errorMessage(err)),
   });
@@ -516,7 +619,7 @@ export default function CampaignDetailPage() {
         }
         description={
           campaign
-            ? `Получателей: ${campaign.targets?.length ?? 0} · Шаблон: ${campaign.template?.name} · Страница: ${campaign.page?.name}`
+            ? `Получателей: ${campaign.targetsCount ?? stats?.totalTargets ?? 0} · Шаблон: ${campaign.template?.name} · Страница: ${campaign.page?.name}`
             : undefined
         }
         actions={
@@ -567,26 +670,6 @@ export default function CampaignDetailPage() {
                 </Button>
               </>
             )}
-            {canManage && campaign && (
-              <>
-                <Button
-                  variant="outline"
-                  onClick={() => duplicateCampaign.mutate()}
-                  disabled={duplicateCampaign.isPending}
-                >
-                  <Copy className="size-4" /> Дублировать
-                </Button>
-                <Button
-                  variant="outline"
-                  onClick={() => {
-                    setTestEmail("");
-                    setTestOpen(true);
-                  }}
-                >
-                  <Mail className="size-4" /> Тестовая отправка
-                </Button>
-              </>
-            )}
             {canManage && status === "RUNNING" && (
               <Button
                 variant="outline"
@@ -629,17 +712,9 @@ export default function CampaignDetailPage() {
                   o ? openSettings() : setSettingsOpen(false)
                 }
               >
-                <DialogTrigger
-                  render={
-                    <Button variant="outline">
-                      <Settings2 className="size-4" />
-                      Post-actions
-                    </Button>
-                  }
-                />
                 <DialogContent className="sm:max-w-[520px]">
                   <DialogHeader>
-                    <DialogTitle>Post-actions кампании</DialogTitle>
+                    <DialogTitle>Действия после кампании</DialogTitle>
                   </DialogHeader>
                   <div className="flex flex-col gap-3">
                     <div className="flex flex-col gap-2">
@@ -787,21 +862,64 @@ export default function CampaignDetailPage() {
                 </DialogContent>
               </Dialog>
             )}
-            {canManage &&
-              ["DRAFT", "SCHEDULED", "FAILED", "FINISHED"].includes(
-                status ?? "",
-              ) && (
-                <Button
-                  variant="ghost"
-                  aria-label="Удалить кампанию"
-                  onClick={() => {
-                    if (confirm("Удалить кампанию (мягко)?"))
-                      removeCampaign.mutate();
-                  }}
-                >
-                  <Trash2 className="size-4 text-destructive" />
-                </Button>
-              )}
+            {canManage && campaign && (
+              <DropdownMenu>
+                <DropdownMenuTrigger
+                  render={
+                    <Button
+                      variant="outline"
+                      size="icon"
+                      aria-label="Дополнительные действия"
+                      title="Ещё"
+                    >
+                      <MoreHorizontal className="size-4" />
+                    </Button>
+                  }
+                />
+                <DropdownMenuContent align="end">
+                  <DropdownMenuItem
+                    onClick={() => duplicateCampaign.mutate()}
+                    disabled={duplicateCampaign.isPending}
+                  >
+                    <Copy className="size-4" /> Дублировать
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    onClick={() => {
+                      setTestEmail("");
+                      setTestOpen(true);
+                    }}
+                    disabled={testSend.isPending}
+                  >
+                    <Mail className="size-4" /> Тестовая отправка
+                  </DropdownMenuItem>
+                  {status === "DRAFT" && (
+                    <DropdownMenuItem
+                      onClick={() => openSettings()}
+                      disabled={saveSettings.isPending}
+                    >
+                      <Settings2 className="size-4" /> Действия после кампании
+                    </DropdownMenuItem>
+                  )}
+                  {["DRAFT", "SCHEDULED", "FAILED", "FINISHED"].includes(
+                    status ?? "",
+                  ) && (
+                    <>
+                      <DropdownMenuSeparator />
+                      <DropdownMenuItem
+                        variant="destructive"
+                        onClick={() => {
+                          if (confirm("Удалить кампанию (мягко)?"))
+                            removeCampaign.mutate();
+                        }}
+                        disabled={removeCampaign.isPending}
+                      >
+                        <Trash2 className="size-4" /> Удалить
+                      </DropdownMenuItem>
+                    </>
+                  )}
+                </DropdownMenuContent>
+              </DropdownMenu>
+            )}
           </>
         }
       />
@@ -862,7 +980,7 @@ export default function CampaignDetailPage() {
         <CardHeader className="flex flex-col gap-1 sm:flex-row sm:items-start sm:justify-between">
           <div className="flex flex-col gap-1">
             <CardTitle className="flex items-center gap-2 text-base">
-              <Send className="size-4" /> Пост-кампанийные уведомления
+              <Send className="size-4" /> Уведомления после кампании
             </CardTitle>
             <CardDescription>
               Письмо «вы попали на фишинг» со ссылкой на курс — сотрудникам,
@@ -906,7 +1024,9 @@ export default function CampaignDetailPage() {
       {postActions.length > 0 && (
         <Card className="order-7">
           <CardHeader className="pb-2">
-            <CardTitle className="text-base">Post-actions</CardTitle>
+            <CardTitle className="text-base">
+              Действия после кампании
+            </CardTitle>
           </CardHeader>
           <CardContent className="flex flex-wrap gap-2">
             {postActions.map((a, i) => (
@@ -926,15 +1046,19 @@ export default function CampaignDetailPage() {
       <Card className="order-9">
         <CardHeader className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
           <div className="flex flex-col gap-1">
-            <CardTitle className="text-base">
+            <CardTitle className="flex flex-wrap items-center gap-2 text-base">
               Доставка писем · восстановление отправки
+              {stats && stats.pendingDispatches > 0 && (
+                <Badge variant="secondary">
+                  В очереди: {stats.pendingDispatches}
+                </Badge>
+              )}
             </CardTitle>
             <CardDescription>
               Ошибки и неопределённые отправки можно повторить или сверить
               вручную (с подтверждением и аудитом)
-              {stats &&
-              (stats.failedDispatches > 0 || stats.pendingDispatches > 0)
-                ? ` · в очереди: ${stats.pendingDispatches}, с ошибкой: ${stats.failedDispatches}`
+              {stats
+                ? ` · всего: ${stats.totalDispatches} · в очереди: ${stats.pendingDispatches} · ошибки: ${stats.failedDispatches}`
                 : ""}
             </CardDescription>
           </div>
@@ -963,17 +1087,21 @@ export default function CampaignDetailPage() {
                 className="w-full sm:w-[190px]"
                 aria-label="Фильтр статуса доставки"
               >
-                <SelectValue />
+                <SelectValue>
+                  {(v: string) =>
+                    v === "ALL"
+                      ? "Все статусы"
+                      : (DISPATCH_STATE_LABEL[v] ?? v)
+                  }
+                </SelectValue>
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="ALL">Все статусы</SelectItem>
-                <SelectItem value="FAILED">FAILED</SelectItem>
-                <SelectItem value="UNCERTAIN">UNCERTAIN</SelectItem>
-                <SelectItem value="SENT">SENT</SelectItem>
-                <SelectItem value="SKIPPED">SKIPPED</SelectItem>
-                <SelectItem value="PENDING">PENDING</SelectItem>
-                <SelectItem value="QUEUED">QUEUED</SelectItem>
-                <SelectItem value="SENDING">SENDING</SelectItem>
+                {Object.entries(DISPATCH_STATE_LABEL).map(([value, label]) => (
+                  <SelectItem key={value} value={value}>
+                    {label}
+                  </SelectItem>
+                ))}
               </SelectContent>
             </Select>
             <Input
@@ -1055,15 +1183,20 @@ export default function CampaignDetailPage() {
                                 ? "destructive"
                                 : "outline"
                           }
+                          title={d.state}
                         >
-                          {d.state}
+                          {DISPATCH_STATE_LABEL[d.state] ?? d.state}
                         </Badge>
                       </TableCell>
                       <TableCell>
                         <span className="tabular-nums">{d.attemptCount}</span>
                         {lastAttempt && (
-                          <span className="block text-[11px] text-muted-foreground">
-                            {lastAttempt.outcome}
+                          <span
+                            className="block text-[11px] text-muted-foreground"
+                            title={lastAttempt.outcome}
+                          >
+                            {ATTEMPT_OUTCOME_LABEL[lastAttempt.outcome] ??
+                              lastAttempt.outcome}
                             {lastAttempt.comment
                               ? `: ${lastAttempt.comment}`
                               : ""}
@@ -1212,7 +1345,9 @@ export default function CampaignDetailPage() {
 
       <Card className="order-8">
         <CardHeader>
-          <CardTitle className="text-base">Follow-up цепочки</CardTitle>
+          <CardTitle className="text-base">
+            Цепочки последующих кампаний
+          </CardTitle>
           <CardDescription>
             Автоматическая дочерняя кампания по результатам этой кампании
           </CardDescription>
@@ -1286,7 +1421,9 @@ export default function CampaignDetailPage() {
                     · через {r.delayHours} ч ·{" "}
                     {r.autoStart ? "автозапуск" : "без автозапуска"} ·{" "}
                   </span>
-                  <Badge variant="outline">{r.status}</Badge>
+                  <Badge variant="outline" title={r.status}>
+                    {FOLLOW_UP_STATUS_LABEL[r.status] ?? r.status}
+                  </Badge>
                   {r.lastError && (
                     <div className="text-xs text-destructive">
                       {r.lastError}
@@ -1314,7 +1451,7 @@ export default function CampaignDetailPage() {
             ))}
             {campaign?.followUps?.length === 0 && (
               <p className="text-sm text-muted-foreground">
-                Правил follow-up нет.
+                Правил последующих кампаний нет.
               </p>
             )}
           </div>
@@ -1322,7 +1459,7 @@ export default function CampaignDetailPage() {
       </Card>
 
       <Card className="order-3">
-        <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+        <CardHeader className="flex flex-col gap-3">
           <div className="flex flex-col gap-1">
             <CardTitle className="text-base">Участники и активность</CardTitle>
             <CardDescription>
@@ -1330,15 +1467,30 @@ export default function CampaignDetailPage() {
               участника: время, гео, IP, введённые поля.
             </CardDescription>
           </div>
-          <Button
-            variant={onlyCaught ? "default" : "outline"}
-            size="sm"
-            className="min-h-11 shrink-0"
-            aria-pressed={onlyCaught}
-            onClick={() => setOnlyCaught((v) => !v)}
-          >
-            Только попавшиеся: {caughtCount}
-          </Button>
+          <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
+            <div className="relative w-full sm:max-w-xs">
+              <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
+              <Input
+                value={targetSearch}
+                onChange={(e) => setTargetSearch(e.target.value)}
+                placeholder="Поиск по имени или email"
+                aria-label="Поиск участников по имени или email"
+                className="min-h-11 pl-9"
+              />
+            </div>
+            <Button
+              variant={onlyCaught ? "default" : "outline"}
+              size="sm"
+              className="min-h-11 w-full shrink-0 sm:w-auto"
+              aria-pressed={onlyCaught}
+              onClick={() => {
+                setOnlyCaught((v) => !v);
+                setTargetPage(1);
+              }}
+            >
+              Только попавшиеся: {caughtTotal}
+            </Button>
+          </div>
         </CardHeader>
         <CardContent>
           <Table>
@@ -1353,12 +1505,34 @@ export default function CampaignDetailPage() {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {visibleTargets.map((t: any) => {
-                const types = eventsByTarget.get(t.id) ?? new Set<string>();
-                const submitted = types.has("FORM_SUBMITTED");
-                const clicked = types.has("LINK_CLICKED");
-                const opened = types.has("EMAIL_OPENED");
-                const reported = types.has("REPORTED_PHISHING");
+              {targetsLoading ? (
+                <TableRow>
+                  <TableCell
+                    colSpan={6}
+                    className="text-center text-muted-foreground"
+                  >
+                    Загрузка участников…
+                  </TableCell>
+                </TableRow>
+              ) : targetsError ? (
+                <TableRow>
+                  <TableCell
+                    colSpan={6}
+                    className="text-center text-destructive"
+                  >
+                    {errorMessage(
+                      targetsErrorValue,
+                      "Не удалось загрузить участников",
+                    )}
+                  </TableCell>
+                </TableRow>
+              ) : (
+                <>
+              {targetItems.map((t) => {
+                const submitted = !!t.activity?.submitted;
+                const clicked = !!t.activity?.clicked;
+                const opened = !!t.activity?.opened;
+                const reported = !!t.activity?.reported;
                 return (
                   <TableRow
                     key={t.id}
@@ -1440,20 +1614,53 @@ export default function CampaignDetailPage() {
                   </TableRow>
                 );
               })}
-              {visibleTargets.length === 0 && (
+              {targetItems.length === 0 && (
                 <TableRow>
                   <TableCell
                     colSpan={6}
                     className="text-center text-muted-foreground"
                   >
-                    {onlyCaught && allTargets.length > 0
-                      ? "Пока никто не перешёл по ссылке и не ввёл данные"
-                      : "Участников нет"}
+                    {targetSearch.trim()
+                      ? "Ничего не найдено"
+                      : onlyCaught
+                        ? "Пока никто не перешёл по ссылке и не ввёл данные"
+                        : "Участников нет"}
                   </TableCell>
                 </TableRow>
               )}
+                </>
+              )}
             </TableBody>
           </Table>
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+            <span>
+              {targetsTotal > 0 && targetItems.length > 0
+                ? `Показаны ${(currentTargetPage - 1) * targetsPageSize + 1}–${(currentTargetPage - 1) * targetsPageSize + targetItems.length} из ${targetsTotal}`
+                : `Всего: ${targetsTotal}`}
+            </span>
+            <div className="flex gap-2">
+              <Button
+                variant="outline"
+                size="sm"
+                className="min-h-11"
+                aria-label="Предыдущая страница участников"
+                disabled={targetPage <= 1}
+                onClick={() => setTargetPage((p) => Math.max(1, p - 1))}
+              >
+                Назад
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                className="min-h-11"
+                aria-label="Следующая страница участников"
+                disabled={targetPage * targetsPageSize >= targetsTotal}
+                onClick={() => setTargetPage((p) => p + 1)}
+              >
+                Вперёд
+              </Button>
+            </div>
+          </div>
         </CardContent>
       </Card>
 
@@ -1475,7 +1682,7 @@ export default function CampaignDetailPage() {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {events?.slice(0, 50).map((e: any) => (
+              {visibleEvents.map((e: any) => (
                 <TableRow key={e.id}>
                   <TableCell>
                     {EVENT_LABEL[e.type] ?? e.type}
@@ -1526,7 +1733,7 @@ export default function CampaignDetailPage() {
                   </TableCell>
                 </TableRow>
               ))}
-              {events?.length === 0 && (
+              {Array.isArray(events) && events.length === 0 && (
                 <TableRow>
                   <TableCell
                     colSpan={7}
@@ -1538,6 +1745,27 @@ export default function CampaignDetailPage() {
               )}
             </TableBody>
           </Table>
+          {eventsList.length > 0 && (
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+              <span>
+                Показаны последние {visibleEvents.length} из{" "}
+                {eventsList.length} загруженных событий
+              </span>
+              {eventsList.length > 10 && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="min-h-11"
+                  aria-expanded={eventsExpanded}
+                  onClick={() => setEventsExpanded((v) => !v)}
+                >
+                  {eventsExpanded
+                    ? "Свернуть"
+                    : `Показать ещё ${eventsList.length - 10}`}
+                </Button>
+              )}
+            </div>
+          )}
         </CardContent>
       </Card>
 

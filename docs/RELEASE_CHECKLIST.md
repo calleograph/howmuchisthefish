@@ -1,4 +1,34 @@
-# Чек-лист выпуска v1.3.0
+# Чек-лист выпуска v1.4.0
+
+**Дата:** 22.12.2026. **Ветка:** `feat/v1.4` → PR в `main` → тег `v1.4.0`.
+Отметка `[x]` — проверено в этой сессии (детали — `docs/V1.4_LOG.md`, `docs/V1.4_FINAL_REPORT.md`, `docs/V1.4_SELF_ANALYSIS.md`); `[ ]` — результат, фиксируемый при публикации/на стенде.
+
+## 1. Код, тесты и проверки
+
+- [x] Независимый самоанализ (3 read-only разбора + нагрузочный baseline) — `docs/V1.4_SELF_ANALYSIS.md`
+- [x] Реализация разделена между 5 исполнителями (2 backend, 3 frontend), проверка и ревью — отдельными агентами
+- [x] Backend: `npx tsc --noEmit`, `npm run lint`, `npm run build` — чисто
+- [x] Backend unit: `agent-build npm test -- --runInBand` — 40 suites / 379 tests passed
+- [x] Backend e2e (`hmf_e2e`, PostgreSQL + pg-boss + SMTP + webhook): **37 сценариев passed**, добавлены проверки all=1, compare-campaigns (удалённые исключены), targets (ФИО/404 после удаления), events limit, отчёт по журналу (403 viewer, фильтр action, маска IP)
+- [x] Frontend: `npm run build` и `npm run lint` — успешно; `WorldMap` отдельным чанком (131.4 КБ, ленивый)
+- [x] Screenshot-service: 19 tests passed; shell: `bash -n`, `test_prereqlib.sh` — passed
+- [x] Миграция `20261222090000_v1_4_perf_indexes`: применена на `hmf_e2e_a/b/c`, `hmf_load`, dev-БД; 7/7 индексов реально созданы
+- [x] `docs/openapi.json` перегенерирован: `info.version=1.4.0`, 143 пути, добавлены `all`, `/api/campaigns/{id}/targets`, `includeTargets`, `limit`
+- [x] Версия согласована: `VERSION` = `CHANGELOG.md` = `backend/frontend/screenshot-service package.json` + lock = `1.4.0`
+- [x] `scripts/ci/private_data_scan.sh` — passed; gitleaks 8.24.3 — no leaks; npm audit high/critical — 0 (backend 49 moderate, R-04; frontend 0)
+- [x] Независимая проверка (verifier): PASS по backend/frontend/контрактам; замечания P2 закрыты (отчёт аудита, e2e-пробелы), повторная проверка — см. `V1.4_LOG.md`
+- [x] Независимое ревью (reviewer): P1 (IP в отчёте аудита для AUDITOR) и P2 (фильтры отчёта) исправлены; повторное ревью — см. `V1.4_LOG.md`
+- [x] Нагрузочный замер (10 000 сотрудников / 30 000 целей / 100 000 событий, 12 прогонов): p95 `user-stats` 5160 → 857 мс, `timeline` 1408 → 148 мс, `group-stats` 791 → 389 мс, `export/stats` 870 → 53 мс; RSS 2178 → 1647 МБ (пик 1654) — `V1.4_SELF_ANALYSIS.md`
+
+## 2. Живой UI и стенд
+
+- [x] Dev-стек пересобран, `/health` 200; agent-browser (ADMIN) 1440×900: «Обзор» (без дубля доната, «Всё время», ссылки `?all=1&filter=…`), «Аналитика» (`?tab=`, чип только на сотрудниках, история отчётов), «Кампании» (колонки результативности), карточка кампании (меню «Ещё», диалоги «Действия после кампании»/«Тестовая отправка», поиск/«Только попавшиеся»/пагинация участников, «Показать ещё» в событиях), «Сотрудники» (действия только на своей вкладке), карточка сотрудника (лента сворачивается/листается), «Журнал аудита» (даты/сброс/детали/отчёт), «Настройки → Обслуживание» (без отчёта по журналу)
+- [x] 390×844: `/`, `/reports?all=1`, `/campaigns`, карточка кампании, `/employees`, карточка сотрудника, `/audit-logs`, `/settings?tab=integrations` — без горизонтального скролла и ошибок консоли
+- [x] Отчёт по журналу аудита (живой API dev): AUDITOR preview/create/download 200/201, IP маскирован, фильтр action применён; VIEWER preview/create/download → 403
+- [ ] PR `feat/v1.4` → `main` смержен после зелёного CI; тег `v1.4.0`, Release, GHCR, `check_update.sh`
+- [ ] Стенд `192.168.1.107` обновлён до v1.4.0 (бэкап до/после, миграция индексов, health/UI/скриншот/verify-backup)
+
+## Чек-лист выпуска v1.3.0 (история)
 
 **Дата:** 21.12.2026. **Ветка:** `feat/v1.3-ux` → PR в `main` → тег `v1.3.0`.
 Отметка `[x]` — проверено в этой сессии (детали — `docs/V1.3_LOG.md`, `docs/V1.3_FINAL_REPORT.md`, `docs/V1.3_UX_AUDIT.md`); `[ ]` — действие владельца/эксплуатации или результат, фиксируемый при публикации.

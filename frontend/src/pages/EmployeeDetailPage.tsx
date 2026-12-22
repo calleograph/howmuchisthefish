@@ -23,6 +23,8 @@ import {
   Pencil,
   UserX,
   UserCheck,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react'
 import { toast } from 'sonner'
 
@@ -170,6 +172,8 @@ interface EmployeeTimelineEvent {
 interface EmployeeTimelineResponse {
   events: EmployeeTimelineEvent[]
   total: number
+  page?: number
+  pageSize?: number
   campaigns: {
     targetId: string
     campaignId: string
@@ -192,19 +196,39 @@ export default function EmployeeDetailPage() {
   const canManage = hasPermission('employees:manage')
   const queryClient = useQueryClient()
   const [editOpen, setEditOpen] = useState(false)
+  const [timelineState, setTimelineState] = useState<{ id?: string; open: boolean; page: number }>({
+    open: false,
+    page: 1,
+  })
+  const timelineOpen = !!id && timelineState.id === id && timelineState.open
+  const timelinePage = timelineState.id === id ? timelineState.page : 1
+
+  function toggleTimeline() {
+    setTimelineState({ id, open: !timelineOpen, page: 1 })
+  }
+
+  function changeTimelinePage(next: number) {
+    setTimelineState({ id, open: true, page: Math.max(1, next) })
+  }
 
   const { data, isLoading, error } = useQuery({
     queryKey: ['employees', id, 'detail'],
     queryFn: () => api.get<EmployeeDetail>(`/reports/employees/${id}/detail`).then((r) => r.data),
     enabled: !!id,
   })
-  const { data: timeline } = useQuery({
-    queryKey: ['employees', id, 'timeline'],
+  const {
+    data: timeline,
+    isLoading: timelineLoading,
+    error: timelineError,
+  } = useQuery({
+    queryKey: ['employees', id, 'timeline', timelinePage],
     queryFn: () =>
       api
-        .get<EmployeeTimelineResponse>(`/employees/${id}/timeline`, { params: { pageSize: 50 } })
+        .get<EmployeeTimelineResponse>(`/employees/${id}/timeline`, {
+          params: { page: timelinePage, pageSize: 25 },
+        })
         .then((r) => r.data),
-    enabled: !!id,
+    enabled: !!id && timelineOpen,
   })
   const { data: fieldDefs = [] } = useQuery({
     queryKey: ['custom-fields'],
@@ -215,6 +239,24 @@ export default function EmployeeDetailPage() {
     queryFn: () => api.get<EmployeeHistoryEntry[]>(`/employees/${id}/history`).then((r) => r.data),
     enabled: !!id,
   })
+
+  const canReadUsers = hasPermission('users:read')
+  const { data: users = [] } = useQuery({
+    queryKey: ['users'],
+    queryFn: () =>
+      api
+        .get<{ id: string; email: string; firstName: string; lastName: string }[]>('/users')
+        .then((r) => r.data),
+    enabled: canReadUsers && history.some((h) => !!h.changedBy),
+  })
+  const userNameById = useMemo(() => {
+    const map = new Map<string, string>()
+    for (const u of users) {
+      const name = `${u.firstName} ${u.lastName}`.trim()
+      map.set(u.id, name ? `${name} (${u.email})` : u.email)
+    }
+    return map
+  }, [users])
 
   const deactivateMutation = useMutation({
     mutationFn: () => api.post(`/employees/${id}/deactivate`),
@@ -233,6 +275,11 @@ export default function EmployeeDetailPage() {
     },
     onError: (err) => toast.error(errorMessage(err, 'Не удалось активировать сотрудника')),
   })
+
+  const timelineCurrentPage = timeline?.page ?? timelinePage
+  const timelinePageSize = timeline?.pageSize ?? 25
+  const timelineFrom = timeline ? (timelineCurrentPage - 1) * timelinePageSize + 1 : 0
+  const timelineTo = timeline ? Math.min(timelineCurrentPage * timelinePageSize, timeline.total) : 0
 
   const editEmployee = useMemo<EmployeeFormValues | null>(() => {
     if (!data) return null
@@ -350,15 +397,7 @@ export default function EmployeeDetailPage() {
           <CardHeader>
             <CardTitle className="text-base">Профиль</CardTitle>
           </CardHeader>
-          <CardContent className="grid gap-3 sm:grid-cols-2">
-            <div>
-              <div className="text-xs text-muted-foreground">Статус</div>
-              <div className="mt-1">
-                <Badge variant={data.isActive ? 'default' : 'outline'}>
-                  {data.isActive ? 'Активен' : 'Неактивен'}
-                </Badge>
-              </div>
-            </div>
+          <CardContent className="grid gap-3 sm:grid-cols-3">
             <div>
               <div className="text-xs text-muted-foreground">Источник</div>
               <div className="mt-1 text-sm">
@@ -425,9 +464,10 @@ export default function EmployeeDetailPage() {
                         <span className="text-xs text-muted-foreground tabular-nums">
                           {new Date(entry.createdAt).toLocaleString('ru-RU')}
                         </span>
-                        {entry.changedBy && (
-                          <span className="text-xs text-muted-foreground">кто: {entry.changedBy}</span>
-                        )}
+                        {(() => {
+                          const actor = entry.changedBy ? userNameById.get(entry.changedBy) : undefined
+                          return actor ? <span className="text-xs text-muted-foreground">кто: {actor}</span> : null
+                        })()}
                       </div>
                       {diff && (
                         <code className="block break-words whitespace-pre-wrap rounded bg-muted px-2 py-1 text-xs text-muted-foreground">
@@ -443,58 +483,106 @@ export default function EmployeeDetailPage() {
         </Card>
       )}
 
-      {timeline && timeline.events.length > 0 && (
+      {id && (
         <Card>
           <CardHeader>
-            <CardTitle className="text-base">Лента активности по всем кампаниям</CardTitle>
+            <button
+              type="button"
+              className="flex w-full min-h-11 items-center justify-between gap-2 text-left"
+              aria-expanded={timelineOpen}
+              onClick={toggleTimeline}
+            >
+              <CardTitle className="text-base">Лента активности по всем кампаниям</CardTitle>
+              {timelineOpen ? (
+                <ChevronUp className="size-4 shrink-0 text-muted-foreground" />
+              ) : (
+                <ChevronDown className="size-4 shrink-0 text-muted-foreground" />
+              )}
+            </button>
           </CardHeader>
-          <CardContent>
-            <ul className="flex flex-col divide-y">
-              {timeline.events.slice(0, 50).map((ev) => (
-                <li
-                  key={ev.id}
-                  className="flex flex-col gap-1 py-2.5 first:pt-0 last:pb-0 sm:flex-row sm:items-center sm:justify-between"
-                >
-                  <div className="flex min-w-0 flex-wrap items-center gap-2">
-                    <span className="text-sm font-medium">
-                      {ACTION_LABEL[ev.type as ActionType] ?? ev.type}
-                    </span>
-                    <Link
-                      to={`/campaigns/${ev.campaignId}`}
-                      className="max-w-[260px] truncate text-xs text-muted-foreground hover:underline"
-                    >
-                      {ev.campaignName}
-                    </Link>
-                    {ev.credentials.length > 0 && (
-                      <Badge variant="outline">
-                        полей: {ev.credentials.map((c) => c.fieldName).join(', ')}
-                      </Badge>
-                    )}
-                  </div>
-                  <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
-                    <span className="tabular-nums">{new Date(ev.createdAt).toLocaleString('ru-RU')}</span>
-                    <span>
-                      {ev.geo.internal
-                        ? 'Внутренняя сеть'
-                        : [ev.geo.city, ev.geo.country].filter(Boolean).join(', ') || 'Гео нет'}
-                    </span>
-                    {ev.ip && <span className="tabular-nums">{ev.ip}</span>}
-                    <Link
-                      to={`/campaigns/${ev.campaignId}/participants/${ev.targetId}`}
-                      className="text-primary hover:underline"
-                    >
-                      Активность
-                    </Link>
-                  </div>
-                </li>
-              ))}
-            </ul>
-            {timeline.total > timeline.events.length && (
-              <p className="mt-3 text-xs text-muted-foreground">
-                Показаны последние {timeline.events.length} из {timeline.total} событий.
-              </p>
-            )}
-          </CardContent>
+          {timelineOpen && (
+            <CardContent>
+              {timelineLoading && <p className="text-sm text-muted-foreground">Загрузка…</p>}
+              {timelineError && (
+                <p className="text-sm text-destructive">
+                  {errorMessage(timelineError, 'Не удалось загрузить ленту активности')}
+                </p>
+              )}
+              {!timelineLoading && !timelineError && timeline && (
+                <>
+                  {timeline.total === 0 ? (
+                    <p className="text-sm text-muted-foreground">Активности пока нет.</p>
+                  ) : (
+                    <ul className="flex flex-col divide-y">
+                      {timeline.events.map((ev) => (
+                        <li
+                          key={ev.id}
+                          className="flex flex-col gap-1 py-2.5 first:pt-0 last:pb-0 sm:flex-row sm:items-center sm:justify-between"
+                        >
+                          <div className="flex min-w-0 flex-wrap items-center gap-2">
+                            <span className="text-sm font-medium">
+                              {ACTION_LABEL[ev.type as ActionType] ?? ev.type}
+                            </span>
+                            <Link
+                              to={`/campaigns/${ev.campaignId}`}
+                              className="max-w-[260px] truncate text-xs text-muted-foreground hover:underline"
+                            >
+                              {ev.campaignName}
+                            </Link>
+                            {ev.credentials.length > 0 && (
+                              <Badge variant="outline">
+                                полей: {ev.credentials.map((c) => c.fieldName).join(', ')}
+                              </Badge>
+                            )}
+                          </div>
+                          <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
+                            <span className="tabular-nums">{new Date(ev.createdAt).toLocaleString('ru-RU')}</span>
+                            <span>
+                              {ev.geo.internal
+                                ? 'Внутренняя сеть'
+                                : [ev.geo.city, ev.geo.country].filter(Boolean).join(', ') || 'Гео нет'}
+                            </span>
+                            {ev.ip && <span className="tabular-nums">{ev.ip}</span>}
+                            <Link
+                              to={`/campaigns/${ev.campaignId}/participants/${ev.targetId}`}
+                              className="text-primary hover:underline"
+                            >
+                              Активность
+                            </Link>
+                          </div>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  {timeline.total > 0 && (
+                    <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+                      <span className="tabular-nums">
+                        Показаны {timelineFrom}–{timelineTo} из {timeline.total}
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          disabled={timelineCurrentPage <= 1}
+                          onClick={() => changeTimelinePage(timelineCurrentPage - 1)}
+                        >
+                          Назад
+                        </Button>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          disabled={timelineTo >= timeline.total}
+                          onClick={() => changeTimelinePage(timelineCurrentPage + 1)}
+                        >
+                          Вперёд
+                        </Button>
+                      </div>
+                    </div>
+                  )}
+                </>
+              )}
+            </CardContent>
+          )}
         </Card>
       )}
 

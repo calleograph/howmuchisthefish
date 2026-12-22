@@ -31,6 +31,7 @@ interface PeriodExtras {
 }
 
 const CACHE_TTL_MS = 30_000;
+const CACHE_MAX_ENTRIES = 200;
 const STAGE_ORDER = [
   'course',
   'submitted',
@@ -47,19 +48,46 @@ const STAGE_ORDER = [
 @Injectable()
 export class AnalyticsService {
   private readonly cache = new Map<string, Cached<unknown>>();
+  private readonly inFlight = new Map<string, Promise<unknown>>();
 
   constructor(private readonly prisma: PrismaService) {}
 
   clearCache() {
     this.cache.clear();
+    this.inFlight.clear();
   }
 
   private async cached<T>(key: string, loader: () => Promise<T>): Promise<T> {
+    const now = Date.now();
     const hit = this.cache.get(key) as Cached<T> | undefined;
-    if (hit && hit.expires > Date.now()) return hit.value;
-    const value = await loader();
-    this.cache.set(key, { expires: Date.now() + CACHE_TTL_MS, value });
-    return value;
+    if (hit && hit.expires > now) return hit.value;
+    if (hit) this.cache.delete(key);
+    const pending = this.inFlight.get(key);
+    if (pending) return pending as Promise<T>;
+    const promise = (async () => {
+      try {
+        // Явный yield, чтобы promise попал в inFlight до вызова loader.
+        const value = await Promise.resolve().then(loader);
+        const insertNow = Date.now();
+        for (const [k, entry] of this.cache) {
+          if (entry.expires <= insertNow) this.cache.delete(k);
+        }
+        this.cache.delete(key);
+        if (this.cache.size >= CACHE_MAX_ENTRIES) {
+          const oldestKey = this.cache.keys().next().value;
+          if (oldestKey !== undefined) this.cache.delete(oldestKey);
+        }
+        this.cache.set(key, {
+          expires: insertNow + CACHE_TTL_MS,
+          value,
+        });
+        return value;
+      } finally {
+        if (this.inFlight.get(key) === promise) this.inFlight.delete(key);
+      }
+    })();
+    this.inFlight.set(key, promise);
+    return promise;
   }
 
   async campaignDashboard(campaignId: string) {
@@ -138,7 +166,7 @@ export class AnalyticsService {
         },
         events: {
           ...(periodWhere ? { where: periodWhere } : {}),
-          orderBy: { createdAt: 'asc' },
+          orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
           select: {
             id: true,
             type: true,

@@ -73,3 +73,14 @@ describe('parsePeriodQuery', () => {
     expect(parsePeriodQuery(undefined, '2026-12-01').previous).toBeNull();
   });
 });
+
+describe('parsePeriodQuery — защита от повторяющихся query-параметров', () => {
+  it('массивы from/to не приводят к 500 и трактуются как отсутствие периода', () => {
+    const p = parsePeriodQuery(
+      ['2026-01-01', '2026-01-02'] as unknown as string,
+      ['2026-01-03'] as unknown as string,
+    );
+    expect(p.from).toBeNull();
+    expect(p.to).toBeNull();
+  });
+});

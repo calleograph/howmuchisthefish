@@ -55,14 +55,37 @@ export class CampaignsController {
 
   @Permissions('campaigns:read')
   @Get(':id')
-  get(@Param('id') id: string) {
-    return this.campaigns.get(id);
+  get(
+    @Param('id') id: string,
+    @Query('includeTargets') includeTargets?: string,
+  ) {
+    return this.campaigns.get(
+      id,
+      includeTargets !== 'false' && includeTargets !== '0',
+    );
   }
 
   @Permissions('campaigns:read')
   @Get(':id/stats')
   stats(@Param('id') id: string) {
     return this.campaigns.stats(id);
+  }
+
+  @Permissions('campaigns:read')
+  @Get(':id/targets')
+  targets(
+    @Param('id') id: string,
+    @Query('search') search?: string,
+    @Query('onlyCaught') onlyCaught?: string,
+    @Query('page') page?: string,
+    @Query('pageSize') pageSize?: string,
+  ) {
+    return this.campaigns.listTargets(id, {
+      search,
+      onlyCaught,
+      page,
+      pageSize,
+    });
   }
 
   @Permissions('campaigns:read')

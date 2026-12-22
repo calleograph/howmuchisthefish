@@ -334,9 +334,8 @@ function MaintenanceTab() {
 
   return (
     <Card>
-      <CardHeader className="flex flex-row items-center justify-between gap-2">
+      <CardHeader>
         <CardTitle className="text-base">Очистка старых записей журнала</CardTitle>
-        <ReportButton type="audit-log" label="Отчёт по журналу" />
       </CardHeader>
       <CardContent className="flex flex-col gap-4">
         <p className="text-sm text-muted-foreground">

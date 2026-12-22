@@ -1,14 +1,14 @@
 import { Link } from 'react-router-dom'
 import { PageHeader } from '@/components/PageHeader'
-import { buildPeriodQuery } from '@/components/analytics/period'
+import { buildPeriodQuery, usePeriodParams } from '@/components/analytics/period'
 import { Button } from '@/components/ui/button'
 import { MethodologyDialog } from '@/components/analytics/MethodologyDialog'
 import { PeriodSelector } from '@/components/analytics/PeriodSelector'
-import { usePeriodParams } from '@/components/analytics/period'
 import { UserStatsTable } from '@/components/analytics/UserStatsTable'
 
 export default function DashboardUsersPage() {
   const { from, to, setPeriod } = usePeriodParams({ defaultDays: 30 })
+  const all = !from && !to
 
   return (
     <div className="flex flex-col gap-6">
@@ -30,9 +30,9 @@ export default function DashboardUsersPage() {
         }
       />
 
-      <PeriodSelector value={{ from, to }} onChange={setPeriod} />
+      <PeriodSelector value={{ from, to }} onChange={setPeriod} allowAll />
 
-      <UserStatsTable key={`${from}|${to}`} from={from} to={to} />
+      <UserStatsTable from={from} to={to} all={all} />
     </div>
   )
 }

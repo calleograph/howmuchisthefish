@@ -60,35 +60,10 @@ describe('ReportsService CSV-экспорты (V12-09)', () => {
 
 describe('ReportsService — срезы group-stats и user-stats (V12-11)', () => {
   const period = { from: '2026-12-01', to: '2026-12-31' };
-  const prevStart = new Date('2026-10-31T00:00:00.000Z').getTime();
-
-  const incident = (
-    targetId: string,
-    campaignId: string,
-    employeeId: string | null,
-    type = 'LINK_CLICKED',
-  ) => ({
-    type,
-    targetId,
-    campaignId,
-    target: { employeeId },
-  });
 
   describe('group-stats', () => {
     let prisma: any;
     let service: ReportsService;
-    const currentEvents = [
-      incident('t1', 'c1', 'e1', 'LINK_CLICKED'),
-      incident('t1', 'c1', 'e1', 'FORM_SUBMITTED'),
-      incident('t2', 'c1', 'e2', 'FORM_SUBMITTED'),
-      incident('t3', 'c1', 'e3', 'LINK_CLICKED'),
-      incident('t4', 'c2', 'e4', 'LINK_CLICKED'),
-      incident('t5', 'c2', null, 'LINK_CLICKED'),
-    ];
-    const previousEvents = [
-      incident('t1', 'c1', 'e1', 'LINK_CLICKED'),
-      incident('t4', 'c2', 'e4', 'LINK_CLICKED'),
-    ];
 
     beforeEach(() => {
       prisma = {
@@ -109,14 +84,27 @@ describe('ReportsService — срезы group-stats и user-stats (V12-11)', () 
             { id: 'e5', isActive: true, groups: [] },
           ]),
         },
-        campaignEvent: {
-          findMany: jest.fn().mockImplementation(({ where }: any) => {
-            const gte = where?.createdAt?.gte?.getTime?.();
-            return Promise.resolve(
-              gte === prevStart ? previousEvents : currentEvents,
-            );
-          }),
-        },
+        $queryRaw: jest.fn().mockImplementation((query: any) => {
+          const sql: string = query.sql;
+          if (sql.includes('"incidentTargets"')) {
+            return Promise.resolve([
+              { employeeId: 'e1', incidents: 1n, incidentTargets: 1n },
+              { employeeId: 'e2', incidents: 1n, incidentTargets: 1n },
+              { employeeId: 'e3', incidents: 1n, incidentTargets: 1n },
+              { employeeId: 'e4', incidents: 1n, incidentTargets: 1n },
+            ]);
+          }
+          if (sql.includes('"prevTargetIds"')) {
+            return Promise.resolve([
+              { employeeId: 'e1', prevTargetIds: 1n },
+              { employeeId: 'e4', prevTargetIds: 1n },
+            ]);
+          }
+          if (sql.includes('AS "total"')) {
+            return Promise.resolve([{ total: 5n }]);
+          }
+          return Promise.reject(new Error(`unexpected query: ${sql}`));
+        }),
       };
       service = new ReportsService(prisma);
     });
@@ -169,6 +157,31 @@ describe('ReportsService — срезы group-stats и user-stats (V12-11)', () 
         delta: 0,
         share: 20,
       });
+      expect(prisma.$queryRaw).toHaveBeenCalledTimes(3);
+      expect(prisma.campaignEvent).toBeUndefined();
+    });
+
+    it('all=1: all-time период, без previous, delta=0', async () => {
+      const res = await service.groupStats({ all: '1' });
+      expect(res.period).toEqual({ from: null, to: null });
+      expect(res.totalIncidents).toBe(5);
+      const root = res.items.find((r: any) => r.groupId === 'g1');
+      expect(root).toMatchObject({
+        activeMembers: 2,
+        incidentTargets: 3,
+        incidents: 3,
+        rate: 150,
+        prevRate: 0,
+        delta: 0,
+        share: 60,
+      });
+      expect(prisma.$queryRaw).toHaveBeenCalledTimes(2);
+      for (const [query] of prisma.$queryRaw.mock.calls) {
+        expect(query.sql).not.toContain('"prevTargetIds"');
+        expect(query.sql).not.toContain('"createdAt"');
+      }
+      const resTrue = await service.groupStats({ all: 'true' });
+      expect(resTrue.period).toEqual({ from: null, to: null });
     });
 
     it('поиск, сортировка и пагинация', async () => {
@@ -219,121 +232,85 @@ describe('ReportsService — срезы group-stats и user-stats (V12-11)', () 
   describe('user-stats', () => {
     let prisma: any;
     let service: ReportsService;
-    const currentEvents = [
+
+    const employeeRows = [
       {
-        type: 'EMAIL_SENT',
-        targetId: 't1',
-        campaignId: 'c1',
-        target: { employeeId: 'e1' },
+        id: 'e1',
+        email: 'a@example.org',
+        firstName: 'Анна',
+        lastName: 'Иванова',
+        department: 'Продажи',
+        position: 'Менеджер',
+        isActive: true,
       },
       {
-        type: 'EMAIL_OPENED',
-        targetId: 't1',
-        campaignId: 'c1',
-        target: { employeeId: 'e1' },
+        id: 'e2',
+        email: 'b@example.org',
+        firstName: 'Борис',
+        lastName: 'Петров',
+        department: 'ИТ',
+        position: 'Инженер',
+        isActive: true,
       },
       {
-        type: 'LINK_CLICKED',
-        targetId: 't1',
-        campaignId: 'c1',
-        target: { employeeId: 'e1' },
-      },
-      {
-        type: 'FORM_SUBMITTED',
-        targetId: 't1',
-        campaignId: 'c1',
-        target: { employeeId: 'e1' },
-      },
-      {
-        type: 'EMAIL_SENT',
-        targetId: 't2',
-        campaignId: 'c2',
-        target: { employeeId: 'e1' },
-      },
-      {
-        type: 'LINK_CLICKED',
-        targetId: 't2',
-        campaignId: 'c2',
-        target: { employeeId: 'e1' },
-      },
-      {
-        type: 'EMAIL_SENT',
-        targetId: 't3',
-        campaignId: 'c1',
-        target: { employeeId: 'e2' },
-      },
-      {
-        type: 'REPORTED_PHISHING',
-        targetId: 't3',
-        campaignId: 'c1',
-        target: { employeeId: 'e2' },
-      },
-      {
-        type: 'LINK_CLICKED',
-        targetId: 't3',
-        campaignId: 'c1',
-        target: { employeeId: 'e2' },
-      },
-      {
-        type: 'LINK_CLICKED',
-        targetId: 't9',
-        campaignId: 'c3',
-        target: { employeeId: null },
-      },
-    ];
-    const previousEvents = [
-      {
-        type: 'LINK_CLICKED',
-        targetId: 't1',
-        campaignId: 'c1',
-        target: { employeeId: 'e1' },
+        id: 'e3',
+        email: 'c@example.org',
+        firstName: 'Вера',
+        lastName: 'Сидорова',
+        department: null,
+        position: null,
+        isActive: false,
       },
     ];
 
     beforeEach(() => {
       prisma = {
         employee: {
-          findMany: jest.fn().mockResolvedValue([
-            {
-              id: 'e1',
-              email: 'a@example.org',
-              firstName: 'Анна',
-              lastName: 'Иванова',
-              department: 'Продажи',
-              position: 'Менеджер',
-              isActive: true,
-              groups: [{ group: { name: 'G1' } }],
-            },
-            {
-              id: 'e2',
-              email: 'b@example.org',
-              firstName: 'Борис',
-              lastName: 'Петров',
-              department: 'ИТ',
-              position: 'Инженер',
-              isActive: true,
-              groups: [],
-            },
-            {
-              id: 'e3',
-              email: 'c@example.org',
-              firstName: 'Вера',
-              lastName: 'Сидорова',
-              department: null,
-              position: null,
-              isActive: false,
-              groups: [],
-            },
-          ]),
+          findMany: jest.fn().mockResolvedValue(employeeRows),
         },
-        campaignEvent: {
+        employeeGroup: {
           findMany: jest.fn().mockImplementation(({ where }: any) => {
-            const gte = where?.createdAt?.gte?.getTime?.();
+            const ids: string[] = where?.employeeId?.in ?? [];
+            const rows = [{ employeeId: 'e1', group: { name: 'G1' } }];
             return Promise.resolve(
-              gte === prevStart ? previousEvents : currentEvents,
+              rows.filter((row) => ids.includes(row.employeeId)),
             );
           }),
         },
+        $queryRaw: jest.fn().mockImplementation((query: any) => {
+          const sql: string = query.sql;
+          if (sql.includes('"sentCampaigns"')) {
+            return Promise.resolve([
+              {
+                employeeId: 'e1',
+                sent: 2n,
+                opened: 1n,
+                clicked: 2n,
+                submitted: 1n,
+                reportedPhishing: 0n,
+                incidents: 2n,
+                sentCampaigns: 2n,
+              },
+              {
+                employeeId: 'e2',
+                sent: 1n,
+                opened: 0n,
+                clicked: 1n,
+                submitted: 0n,
+                reportedPhishing: 1n,
+                incidents: 1n,
+                sentCampaigns: 1n,
+              },
+            ]);
+          }
+          if (sql.includes('"prevIncidents"')) {
+            return Promise.resolve([{ employeeId: 'e1', prevIncidents: 1n }]);
+          }
+          if (sql.includes('AS "total"')) {
+            return Promise.resolve([{ total: 4n }]);
+          }
+          return Promise.reject(new Error(`unexpected query: ${sql}`));
+        }),
       };
       service = new ReportsService(prisma);
     });
@@ -390,6 +367,40 @@ describe('ReportsService — срезы group-stats и user-stats (V12-11)', () 
         share: 0,
         rate: 0,
       });
+      expect(prisma.$queryRaw).toHaveBeenCalledTimes(3);
+    });
+
+    it('all=1: all-time, без previous, delta=0, группы только для страницы', async () => {
+      const res = await service.userStats({
+        all: '1',
+        page: '1',
+        pageSize: '1',
+      });
+      expect(res.period).toEqual({ from: null, to: null });
+      expect(res.total).toBe(3);
+      expect(res.totalIncidents).toBe(4);
+      expect(res.items).toHaveLength(1);
+      expect(res.items[0]).toMatchObject({
+        employeeId: 'e1',
+        groups: ['G1'],
+        sent: 2,
+        opened: 1,
+        incidents: 2,
+        prevIncidents: 0,
+        delta: 0,
+        share: 50,
+        rate: 100,
+        campaignsReceived: 2,
+      });
+      expect(prisma.employeeGroup.findMany).toHaveBeenCalledWith({
+        where: { employeeId: { in: ['e1'] } },
+        select: { employeeId: true, group: { select: { name: true } } },
+      });
+      expect(prisma.$queryRaw).toHaveBeenCalledTimes(2);
+      for (const [query] of prisma.$queryRaw.mock.calls) {
+        expect(query.sql).not.toContain('"prevIncidents"');
+        expect(query.sql).not.toContain('"createdAt"');
+      }
     });
 
     it('filter, поиск, сортировка и пагинация', async () => {
@@ -430,6 +441,10 @@ describe('ReportsService — срезы group-stats и user-stats (V12-11)', () 
       });
       expect(page2.total).toBe(3);
       expect(page2.items.map((r: any) => r.employeeId)).toEqual(['e2']);
+      expect(prisma.employeeGroup.findMany).toHaveBeenLastCalledWith({
+        where: { employeeId: { in: ['e2'] } },
+        select: { employeeId: true, group: { select: { name: true } } },
+      });
     });
 
     it('валидирует filter и sortBy', async () => {
@@ -439,6 +454,155 @@ describe('ReportsService — срезы group-stats и user-stats (V12-11)', () 
       await expect(
         service.userStats({ ...period, sortBy: 'oops' }),
       ).rejects.toThrow('sortBy');
+    });
+  });
+
+  describe('timeline', () => {
+    it('агрегирует по дням через SQL и возвращает числа по возрастанию дат', async () => {
+      const prisma: any = {
+        campaign: {
+          findFirst: jest.fn().mockResolvedValue({
+            createdAt: new Date('2026-12-01T00:00:00Z'),
+          }),
+        },
+        $queryRaw: jest.fn().mockResolvedValue([
+          {
+            date: '2026-12-02',
+            sent: 2n,
+            opened: 1n,
+            clicked: 1n,
+            submitted: 0n,
+            reportedPhishing: 1n,
+          },
+          {
+            date: '2026-12-01',
+            sent: 1n,
+            opened: 0n,
+            clicked: 0n,
+            submitted: 0n,
+            reportedPhishing: 0n,
+          },
+        ]),
+      };
+      const service = new ReportsService(prisma);
+      const res = await service.timeline();
+      expect(res).toEqual([
+        {
+          date: '2026-12-01',
+          sent: 1,
+          opened: 0,
+          clicked: 0,
+          submitted: 0,
+          reportedPhishing: 0,
+        },
+        {
+          date: '2026-12-02',
+          sent: 2,
+          opened: 1,
+          clicked: 1,
+          submitted: 0,
+          reportedPhishing: 1,
+        },
+      ]);
+      const query = prisma.$queryRaw.mock.calls[0][0];
+      expect(query.sql).toContain(`to_char(ev."createdAt", 'YYYY-MM-DD')`);
+      expect(query.sql).toContain('GROUP BY 1');
+      expect(query.sql).toContain('"createdAt"');
+      expect(prisma.campaign.findFirst).toHaveBeenCalledTimes(1);
+      await expect(service.timeline(0)).rejects.toThrow('days');
+    });
+  });
+
+  describe('compareCampaigns', () => {
+    it('только не удалённые кампании, стабильный порядок и groupBy событий', async () => {
+      const from = new Date('2026-12-01T00:00:00.000Z');
+      const to = new Date('2026-12-31T23:59:59.999Z');
+      const prisma: any = {
+        campaign: {
+          findMany: jest.fn().mockResolvedValue([
+            {
+              id: 'c1',
+              name: 'Кампания 1',
+              status: 'FINISHED',
+              _count: { targets: 4 },
+            },
+            {
+              id: 'c2',
+              name: 'Кампания 2',
+              status: 'DRAFT',
+              _count: { targets: 0 },
+            },
+          ]),
+        },
+        campaignEvent: {
+          groupBy: jest.fn().mockResolvedValue([
+            { campaignId: 'c1', type: 'EMAIL_SENT', _count: { _all: 4 } },
+            {
+              campaignId: 'c1',
+              type: 'FORM_SUBMITTED',
+              _count: { _all: 1 },
+            },
+            { campaignId: 'c1', type: 'COURSE_VIEWED', _count: { _all: 2 } },
+          ]),
+        },
+      };
+      const service = new ReportsService(prisma);
+      const res = await service.compareCampaigns(from, to);
+
+      expect(prisma.campaign.findMany).toHaveBeenCalledWith({
+        where: { deletedAt: null },
+        select: {
+          id: true,
+          name: true,
+          status: true,
+          _count: { select: { targets: true } },
+        },
+        orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
+      });
+      expect(prisma.campaignEvent.groupBy).toHaveBeenCalledWith({
+        by: ['campaignId', 'type'],
+        where: {
+          campaignId: { in: ['c1', 'c2'] },
+          createdAt: { gte: from, lte: to },
+        },
+        _count: { _all: true },
+      });
+      expect(res).toEqual([
+        {
+          campaignId: 'c1',
+          name: 'Кампания 1',
+          status: 'FINISHED',
+          totalTargets: 4,
+          sent: 4,
+          opened: 0,
+          clicked: 0,
+          submitted: 1,
+          reportedPhishing: 0,
+          submissionRate: 25,
+        },
+        {
+          campaignId: 'c2',
+          name: 'Кампания 2',
+          status: 'DRAFT',
+          totalTargets: 0,
+          sent: 0,
+          opened: 0,
+          clicked: 0,
+          submitted: 0,
+          reportedPhishing: 0,
+          submissionRate: 0,
+        },
+      ]);
+    });
+
+    it('пустой список кампаний не вызывает groupBy', async () => {
+      const prisma: any = {
+        campaign: { findMany: jest.fn().mockResolvedValue([]) },
+        campaignEvent: { groupBy: jest.fn() },
+      };
+      const service = new ReportsService(prisma);
+      await expect(service.compareCampaigns()).resolves.toEqual([]);
+      expect(prisma.campaignEvent.groupBy).not.toHaveBeenCalled();
     });
   });
 });

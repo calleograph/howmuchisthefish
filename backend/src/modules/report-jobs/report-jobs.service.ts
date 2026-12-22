@@ -36,8 +36,9 @@ export class ReportJobsService {
     private readonly config: ConfigService,
   ) {}
 
-  list() {
+  list(includeAuditLog = true) {
     return this.prisma.reportJob.findMany({
+      ...(includeAuditLog ? {} : { where: { type: { not: 'audit-log' } } }),
       orderBy: { createdAt: 'desc' },
       take: 100,
     });
@@ -139,6 +140,35 @@ export class ReportJobsService {
       });
       throw err;
     }
+  }
+
+  /**
+   * Отчёт по журналу аудита всегда собирается заново из текущих фильтров
+   * задания: так старые файлы (созданные до маскирования IP) не отдаются,
+   * а маска и фильтры гарантированы для любого срока хранения.
+   */
+  async renderAuditLogReport(
+    id: string,
+  ): Promise<{ format: string; body: Buffer }> {
+    const job = await this.get(id);
+    if (job.status !== 'done') {
+      throw new BadRequestException('Отчёт ещё не готов');
+    }
+    const filters = (job.filters as Record<string, unknown> | null) ?? {};
+    const table = await this.reportData.build('audit-log', filters);
+    if (job.format === 'csv') {
+      return {
+        format: job.format,
+        body: Buffer.from(serializeCsv(table), 'utf-8'),
+      };
+    }
+    if (job.format === 'pdf') {
+      return {
+        format: job.format,
+        body: await serializePdf(table, 'Отчёт: audit-log'),
+      };
+    }
+    return { format: job.format, body: await serializeXlsx(table) };
   }
 
   async filePathFor(

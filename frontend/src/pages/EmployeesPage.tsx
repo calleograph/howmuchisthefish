@@ -55,6 +55,7 @@ export default function EmployeesPage() {
   const { hasPermission } = useAuth()
   const canManage = hasPermission('employees:manage')
   const [search, setSearch] = useState('')
+  const [tab, setTab] = useState<'employees' | 'groups' | 'custom-fields'>('employees')
   const [groupId, setGroupId] = useState('')
   const [page, setPage] = useState(1)
   const [selectedIds, setSelectedIds] = useState<string[]>([])
@@ -179,28 +180,30 @@ export default function EmployeesPage() {
         title="Сотрудники"
         description="Цели для учебных кампаний, группы, доп. поля"
         actions={
-          <>
-            {canManage && (
-              <Button onClick={openCreate}>
-                <Plus className="size-4" />
-                Создать сотрудника
-              </Button>
-            )}
-            <Button variant="outline" onClick={() => downloadFile('/employees/export.csv', 'employees.csv')}>
-              <Download className="size-4" />
-              Экспорт CSV
-            </Button>
-            <ReportButton type="employees" label="Отчёт по сотрудникам (XLSX)" />
-            {canManage && (
-              <>
-                <input ref={fileInput} type="file" accept=".csv" hidden onChange={handleFileChange} />
-                <Button variant="outline" onClick={() => fileInput.current?.click()} disabled={importMutation.isPending}>
-                  <Upload className="size-4" />
-                  {importMutation.isPending ? 'Импорт…' : 'Импорт из CSV'}
+          tab === 'employees' ? (
+            <>
+              {canManage && (
+                <Button onClick={openCreate}>
+                  <Plus className="size-4" />
+                  Создать сотрудника
                 </Button>
-              </>
-            )}
-          </>
+              )}
+              <Button variant="outline" onClick={() => downloadFile('/employees/export.csv', 'employees.csv')}>
+                <Download className="size-4" />
+                Экспорт CSV
+              </Button>
+              <ReportButton type="employees" label="Отчёт по сотрудникам" />
+              {canManage && (
+                <>
+                  <input ref={fileInput} type="file" accept=".csv" hidden onChange={handleFileChange} />
+                  <Button variant="outline" onClick={() => fileInput.current?.click()} disabled={importMutation.isPending}>
+                    <Upload className="size-4" />
+                    {importMutation.isPending ? 'Импорт…' : 'Импорт из CSV'}
+                  </Button>
+                </>
+              )}
+            </>
+          ) : undefined
         }
       />
 
@@ -246,7 +249,7 @@ export default function EmployeesPage() {
         </Card>
       )}
 
-      <Tabs defaultValue="employees">
+      <Tabs value={tab} onValueChange={(v) => setTab((v as typeof tab) ?? 'employees')}>
         <TabsList>
           <TabsTrigger value="employees">Сотрудники</TabsTrigger>
           <TabsTrigger value="groups">Группы</TabsTrigger>

@@ -1,6 +1,6 @@
-# Документация HowMuchIsTheFish v1.3
+# Документация HowMuchIsTheFish v1.4
 
-Оглавление и статус документов (обновлено 21.12.2026). Версия продукта в `VERSION`/`package.json` — 1.3.0 (UX-релиз); фактические изменения и проверки — `V1.3_UX_AUDIT.md`, `V1.3_LOG.md`, `V1.3_FINAL_REPORT.md`; история v1.2 — `V1.2_LOG.md`, `V1.2_FINAL_REPORT.md`.
+Оглавление и статус документов (обновлено 22.12.2026). Версия продукта в `VERSION`/`package.json` — 1.4.0 (самоанализ, данные, скорость и чистота UI); фактические изменения и проверки — `V1.4_SELF_ANALYSIS.md`, `V1.4_LOG.md`, `V1.4_FINAL_REPORT.md`; история v1.3 — `V1.3_UX_AUDIT.md`, `V1.3_LOG.md`, `V1.3_FINAL_REPORT.md`; v1.2 — `V1.2_LOG.md`, `V1.2_FINAL_REPORT.md`.
 
 ## Основные документы
 
@@ -17,9 +17,9 @@
 | [completeness-audit.md](completeness-audit.md) / [improvement-plan.md](improvement-plan.md) | Ревизия полноты v1.1 (историческая) + актуализация v1.2; план улучшений | ⚠️ исторические с пометкой v1.2 |
 | [IMPROVEMENT_LOG.md](IMPROVEMENT_LOG.md) | Журнал работ и проверок v1.1.0 | ⚠️ исторический |
 | [open-questions.md](open-questions.md) | Открытые вопросы владельцу Q-01…Q-10 (Q-02 закрыт; новый Q-10 — клонирование/бренды) | ✅ актуален |
-| [risk-register.md](risk-register.md) | Риски и митигации (R-01…R-30) | ✅ актуален (остаточные риски v1.2 — `V1.2_LOG.md`) |
+| [risk-register.md](risk-register.md) | Риски и митигации (R-01…R-34; R-31 обновлён в v1.4) | ✅ актуален (остаточные риски — `V1.4_LOG.md`) |
 | [finalization-plan.md](finalization-plan.md) / [FINALIZATION_LOG.md](FINALIZATION_LOG.md) | План и журнал финализации v1.0 (исторический; живой restore в §3.5) | ⚠️ исторический |
-| [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md) | Чек-лист выпуска v1.2.0 (актуальный), исторический v1.0 — в `FINALIZATION_LOG.md`/архиве | ✅ актуален (v1.2) |
+| [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md) | Чек-лист выпуска v1.4.0 (актуальный); v1.3/v1.2/v1.0 — история | ✅ актуален (v1.4) |
 | [V1.2_FINAL_REPORT.md](V1.2_FINAL_REPORT.md) | Итоговый отчёт v1.2: результаты проверок, нагрузка, релиз, стенд | ✅ актуален |
 | [FINAL_REPORT.md](FINAL_REPORT.md) | Отчёт финализации v1.0 | ⚠️ исторический |
 | [RECON_APPLICATION_LOG.md](RECON_APPLICATION_LOG.md) | Журнал применения разведки: этапы, решения, коммиты | ⚠️ исторический |
@@ -43,6 +43,14 @@
 | [V1.3_UX_AUDIT.md](V1.3_UX_AUDIT.md) | UX-аудит от лица пользователя: 11 групп проблем и что исправлено | ✅ актуален |
 | [V1.3_LOG.md](V1.3_LOG.md) | Журнал выполнения v1.3: контракты, проверки, живой браузер, ревью | ✅ актуален |
 | [V1.3_FINAL_REPORT.md](V1.3_FINAL_REPORT.md) | Итоговый отчёт v1.3: выпуск, GHCR, стенд 192.168.1.107 | ✅ актуален |
+
+## Самоанализ и релиз v1.4
+
+| Документ | Содержание | Статус |
+|---|---|---|
+| [V1.4_SELF_ANALYSIS.md](V1.4_SELF_ANALYSIS.md) | Независимый самоанализ (3 разбора + нагрузочный baseline), объём v1.4 и результаты после | ✅ актуален |
+| [V1.4_LOG.md](V1.4_LOG.md) | Журнал v1.4: исполнители, независимая проверка, ревью, исправления, выпуск, стенд | ✅ актуален |
+| [V1.4_FINAL_REPORT.md](V1.4_FINAL_REPORT.md) | Итоговый отчёт v1.4: проверки, нагрузка, PR/Release/GHCR, стенд 192.168.1.107 | ✅ актуален |
 
 ## Эксплуатационная документация
 

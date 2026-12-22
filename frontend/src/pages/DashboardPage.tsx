@@ -1,5 +1,6 @@
+import { lazy, Suspense, useMemo } from 'react'
 import { Link } from 'react-router-dom'
-import { useQuery } from '@tanstack/react-query'
+import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { cn } from 'cn'
 import { api } from '@/lib/api'
 import { useAuth } from '@/hooks/use-auth'
@@ -11,7 +12,6 @@ import { ChartContainer, ChartTooltipContent, Recharts } from '@/components/ui/c
 import { ReportButton } from '@/components/ReportButton'
 import { PageHeader } from '@/components/PageHeader'
 import { DonutChart } from '@/components/analytics/DonutChart'
-import { WorldMap } from '@/components/analytics/WorldMap'
 import { MethodologyDialog } from '@/components/analytics/MethodologyDialog'
 import { PeriodSelector } from '@/components/analytics/PeriodSelector'
 import { buildPeriodQuery, usePeriodParams } from '@/components/analytics/period'
@@ -27,6 +27,8 @@ import {
   KeyRound,
   Plus,
 } from 'lucide-react'
+
+const WorldMap = lazy(() => import('@/components/analytics/WorldMap'))
 
 interface Overview {
   totalCampaigns: number
@@ -79,6 +81,7 @@ export default function DashboardPage() {
   const { data, isLoading } = useQuery({
     queryKey: ['reports', 'overview', from, to],
     queryFn: () => api.get<Overview>('/reports/overview', { params: periodParams }).then((r) => r.data),
+    placeholderData: keepPreviousData,
   })
   // Без периода backend сам подбирает диапазон от первой кампании, не
   // "последние 30 дней": иначе на системе с данными за прошлый месяц
@@ -86,10 +89,12 @@ export default function DashboardPage() {
   const { data: timeline, isLoading: timelineLoading } = useQuery({
     queryKey: ['reports', 'timeline', from, to],
     queryFn: () => api.get<TimelinePoint[]>('/reports/timeline', { params: periodParams }).then((r) => r.data),
+    placeholderData: keepPreviousData,
   })
   const { data: analytics, isLoading: analyticsLoading } = useQuery({
     queryKey: ['analytics', 'overview', from, to],
     queryFn: () => api.get<OverviewAnalytics>('/analytics/overview', { params: periodParams }).then((r) => r.data),
+    placeholderData: keepPreviousData,
   })
 
   const hasAnyCampaigns = (data?.totalCampaigns ?? 0) > 0
@@ -97,6 +102,25 @@ export default function DashboardPage() {
   const sentPoints = analytics?.sentSeries?.points ?? []
   const sentTotal = sentPoints.reduce((sum, p) => sum + p.sent, 0)
   const periodQuery = buildPeriodQuery(from, to)
+  const stageData = useMemo(
+    () =>
+      (analytics?.stages ?? []).map((s) => ({
+        label: s.label,
+        value: s.value,
+        color:
+          s.key === 'course'
+            ? 'var(--success)'
+            : s.key === 'submitted'
+              ? 'var(--destructive)'
+              : s.key === 'clicked'
+                ? 'var(--chart-3)'
+                : s.key === 'opened'
+                  ? 'var(--chart-1)'
+                  : 'var(--muted-foreground)',
+      })),
+    [analytics],
+  )
+  const mapPoints = useMemo(() => analytics?.points ?? [], [analytics])
 
   return (
     <div className="flex flex-col gap-6">
@@ -186,21 +210,21 @@ export default function DashboardPage() {
             value={data?.events.sent}
             icon={Mail}
             loading={isLoading}
-            to="/reports?filter=sent"
+            to={`/reports${periodQuery}&filter=sent`}
           />
           <StatCard
             title="Открыто"
             value={data?.events.opened}
             icon={MailOpen}
             loading={isLoading}
-            to="/reports?filter=opened"
+            to={`/reports${periodQuery}&filter=opened`}
           />
           <StatCard
             title="Переходов по ссылке"
             value={data?.events.clicked}
             icon={MousePointerClick}
             loading={isLoading}
-            to="/reports?filter=clicked"
+            to={`/reports${periodQuery}&filter=clicked`}
           />
           <StatCard
             title="Отправлено форм"
@@ -208,20 +232,20 @@ export default function DashboardPage() {
             icon={FileWarning}
             loading={isLoading}
             tone="warning"
-            to="/reports?filter=submitted"
+            to={`/reports${periodQuery}&filter=submitted`}
           />
-          {/* "Скомпрометировано" = уникальные сотрудники, введшие данные
-              формы (не количество попыток) — факт ввода, не проверенная
-              реальная компрометация (это задача безопасников, не отчёта).
-              Отдельного фильтра на /reports нет — ближайший эквивалент
-              "submitted" (ввод формы), ведёт туда же. */}
+          {/* "Ввели данные" = уникальные сотрудники, введшие данные формы
+              (не количество попыток) — факт ввода, не проверенная реальная
+              компрометация. Отдельного фильтра на /reports нет — ближайший
+              эквивалент "submitted" (ввод формы), ведёт туда же. */}
           <StatCard
-            title="Скомпрометировано"
+            title="Ввели данные"
+            hint="Уникальные получатели, введшие данные на тестовой странице"
             value={data?.events.compromised}
             icon={KeyRound}
             loading={isLoading}
             tone="danger"
-            to="/reports?filter=submitted"
+            to={`/reports${periodQuery}&filter=submitted`}
           />
           {/* Положительная метрика (в отличие от остальных — чем выше, тем
               лучше): сотрудник сам распознал подозрительное письмо. */}
@@ -231,7 +255,7 @@ export default function DashboardPage() {
             icon={ShieldCheck}
             loading={isLoading}
             tone="success"
-            to="/reports?filter=reportedPhishing"
+            to={`/reports${periodQuery}&filter=reportedPhishing`}
           />
         </div>
       </div>
@@ -380,41 +404,31 @@ export default function DashboardPage() {
               {analyticsLoading ? (
                 <Skeleton className="h-[220px] w-full" />
               ) : (
-                <DonutChart
-                  centerLabel="получателей"
-                  data={(analytics?.stages ?? []).map((s) => ({
-                    label: s.label,
-                    value: s.value,
-                    color:
-                      s.key === 'course'
-                        ? 'var(--success)'
-                        : s.key === 'submitted'
-                          ? 'var(--destructive)'
-                          : s.key === 'clicked'
-                            ? 'var(--chart-3)'
-                            : s.key === 'opened'
-                              ? 'var(--chart-1)'
-                              : 'var(--muted-foreground)',
-                  }))}
-                />
+                <DonutChart centerLabel="получателей" data={stageData} />
               )}
             </CardContent>
           </Card>
           <Card className="flex flex-col">
             <CardHeader>
-              <CardTitle className="text-base">Ввели данные по подразделениям</CardTitle>
-              <CardDescription>Распределение сотрудников, введших данные на тестовой странице</CardDescription>
+              <CardTitle className="text-base">Топ подразделений</CardTitle>
+              <CardDescription>Сколько сотрудников ввели данные на тестовой странице</CardDescription>
             </CardHeader>
             <CardContent className="flex-1">
               {analyticsLoading ? (
                 <Skeleton className="h-[220px] w-full" />
+              ) : analytics?.hotSpots.departments.length ? (
+                <ul className="flex flex-col divide-y">
+                  {analytics.hotSpots.departments.map((d) => (
+                    <li key={d.department} className="flex items-center justify-between gap-3 py-2 first:pt-0 last:pb-0">
+                      <span className="min-w-0 truncate text-sm">{d.department}</span>
+                      <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
+                        {d.submitted} из {d.total} · {d.rate}%
+                      </span>
+                    </li>
+                  ))}
+                </ul>
               ) : (
-                <DonutChart
-                  centerLabel="ввели данные"
-                  data={(analytics?.departments ?? [])
-                    .filter((d) => d.submitted > 0)
-                    .map((d) => ({ label: d.department, value: d.submitted }))}
-                />
+                <p className="text-sm text-muted-foreground">Пока никто не вводил данные на тестовых страницах.</p>
               )}
             </CardContent>
           </Card>
@@ -430,60 +444,45 @@ export default function DashboardPage() {
             <CardContent>
               {analyticsLoading ? (
                 <Skeleton className="h-[260px] w-full" />
+              ) : mapPoints.length > 0 ? (
+                <Suspense fallback={<Skeleton className="h-[260px] w-full" />}>
+                  <WorldMap points={mapPoints} />
+                </Suspense>
               ) : (
-                <WorldMap points={analytics?.points ?? []} />
+                <p className="text-sm text-muted-foreground">
+                  Пока нет событий с публичных IP. Внутренние адреса помечаются как «Внутренняя сеть».
+                </p>
               )}
             </CardContent>
           </Card>
-          <div className="flex flex-col gap-4">
-            <Card>
-              <CardHeader>
-                <CardTitle className="text-base">Топ городов</CardTitle>
-              </CardHeader>
-              <CardContent>
-                {analytics?.cities.length ? (
-                  <ul className="flex flex-col divide-y">
-                    {analytics.cities.slice(0, 5).map((c, i) => (
-                      <li key={`${c.city}:${c.country}:${i}`} className="flex items-center justify-between gap-3 py-2 first:pt-0 last:pb-0">
-                        <span className="min-w-0 truncate text-sm">
-                          {[c.city, c.country].filter(Boolean).join(', ') || 'Неизвестно'}
-                        </span>
-                        <span className="flex shrink-0 items-center gap-2 text-xs text-muted-foreground">
-                          <span>{c.events} соб.</span>
-                          {c.compromised > 0 && <Badge variant="destructive">{c.compromised} ввели</Badge>}
-                        </span>
-                      </li>
-                    ))}
-                  </ul>
-                ) : (
-                  <p className="text-sm text-muted-foreground">
-                    Пока нет событий с публичных IP. Внутренние адреса помечаются как «Внутренняя сеть».
-                  </p>
-                )}
-              </CardContent>
-            </Card>
-            <Card>
-              <CardHeader>
-                <CardTitle className="text-base">Топ подразделений</CardTitle>
-              </CardHeader>
-              <CardContent>
-                {analytics?.hotSpots.departments.length ? (
-                  <ul className="flex flex-col divide-y">
-                    {analytics.hotSpots.departments.map((d) => (
-                      <li key={d.department} className="flex items-center justify-between gap-3 py-2 first:pt-0 last:pb-0">
-                        <span className="min-w-0 truncate text-sm">{d.department}</span>
-                        <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
-                          {d.submitted} из {d.total} · {d.rate}%
-                        </span>
-                      </li>
-                    ))}
-                  </ul>
-                ) : (
-                  <p className="text-sm text-muted-foreground">Пока никто не вводил данные на тестовых страницах.</p>
-                )}
-              </CardContent>
-            </Card>
-          </div>
+          <Card className="flex flex-col">
+            <CardHeader>
+              <CardTitle className="text-base">Топ городов</CardTitle>
+            </CardHeader>
+            <CardContent className="flex-1">
+              {analyticsLoading ? (
+                <Skeleton className="h-[220px] w-full" />
+              ) : analytics?.cities.length ? (
+                <ul className="flex flex-col divide-y">
+                  {analytics.cities.slice(0, 5).map((c, i) => (
+                    <li key={`${c.city}:${c.country}:${i}`} className="flex items-center justify-between gap-3 py-2 first:pt-0 last:pb-0">
+                      <span className="min-w-0 truncate text-sm">
+                        {[c.city, c.country].filter(Boolean).join(', ') || 'Неизвестно'}
+                      </span>
+                      <span className="flex shrink-0 items-center gap-2 text-xs text-muted-foreground">
+                        <span>{c.events} соб.</span>
+                        {c.compromised > 0 && <Badge variant="destructive">{c.compromised} ввели</Badge>}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="text-sm text-muted-foreground">
+                  Пока нет событий с публичных IP. Внутренние адреса помечаются как «Внутренняя сеть».
+                </p>
+              )}
+            </CardContent>
+          </Card>
         </div>
       </div>
 
@@ -564,6 +563,7 @@ function EmptyTimelineState({ message }: { message: string }) {
 
 function StatCard({
   title,
+  hint,
   value,
   icon: Icon,
   loading,
@@ -571,6 +571,7 @@ function StatCard({
   to,
 }: {
   title: string
+  hint?: string
   value?: number
   icon: React.ElementType
   loading: boolean
@@ -589,7 +590,9 @@ function StatCard({
   const card = (
     <Card className={cn('h-full', to && 'transition-colors hover:border-primary/40')}>
       <CardHeader className="flex flex-row items-center justify-between gap-2 pb-2">
-        <CardTitle className="min-w-0 text-sm font-medium text-muted-foreground">{title}</CardTitle>
+        <CardTitle className="min-w-0 text-sm font-medium text-muted-foreground" title={hint}>
+          {title}
+        </CardTitle>
         <Icon className={cn('shrink-0', iconClass)} />
       </CardHeader>
       <CardContent>

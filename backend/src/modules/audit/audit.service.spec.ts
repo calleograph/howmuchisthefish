@@ -6,7 +6,7 @@ jest.mock('../../prisma/prisma.service', () => ({
   PrismaService: class PrismaService {},
 }));
 
-import { AuditService } from './audit.service';
+import { AuditService, maskAuditIp } from './audit.service';
 
 describe('AuditService: маскирование IP для ролей без secrets:reveal', () => {
   function setup() {
@@ -47,5 +47,15 @@ describe('AuditService: маскирование IP для ролей без sec
     expect(maskedCsv).not.toContain('127.0.0.1');
     const fullCsv = await service.exportCsv({}, { maskIp: false });
     expect(fullCsv).toContain('127.0.0.1');
+  });
+});
+
+describe('maskAuditIp', () => {
+  it('маскирует IPv4, IPv4-mapped IPv6 (dotted и hex) и IPv6', () => {
+    expect(maskAuditIp('203.0.113.5')).toBe('203.0.113.x');
+    expect(maskAuditIp('::ffff:127.0.0.1')).toBe('::ffff:127.0.0.x');
+    expect(maskAuditIp('::ffff:7f00:1')).toBe('::ffff:127.0.0.x');
+    expect(maskAuditIp('2001:db8:1::5')).toBe('2001:db8:x');
+    expect(maskAuditIp(null)).toBeNull();
   });
 });
