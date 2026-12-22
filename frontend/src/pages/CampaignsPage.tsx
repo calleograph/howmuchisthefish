@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api, errorMessage } from '@/lib/api'
 import { useAuth } from '@/hooks/use-auth'
 import { Button } from '@/components/ui/button'
@@ -13,6 +13,7 @@ import { toast } from 'sonner'
 import { Link, useNavigate } from 'react-router-dom'
 import { ReportButton } from '@/components/ReportButton'
 import { PageHeader } from '@/components/PageHeader'
+import { formatNumber, formatPercent } from '@/components/analytics/stats-format'
 
 interface Campaign {
   id: string
@@ -21,6 +22,19 @@ interface Campaign {
   scheduledAt?: string | null
   createdAt?: string
   _count: { targets: number; events: number }
+}
+
+interface CampaignCompareRow {
+  campaignId: string
+  name: string
+  status: string
+  totalTargets: number
+  sent: number
+  opened: number
+  clicked: number
+  submitted: number
+  reportedPhishing: number
+  submissionRate: number
 }
 
 const STATUS_LABEL: Record<Campaign['status'], string> = {
@@ -54,6 +68,7 @@ const STATUS_FILTERS: Array<{ value: 'ALL' | Campaign['status']; label: string }
 export default function CampaignsPage() {
   const { hasPermission } = useAuth()
   const canManage = hasPermission('campaigns:manage')
+  const canViewAnalytics = hasPermission('analytics:read')
   const queryClient = useQueryClient()
   const navigate = useNavigate()
   const [search, setSearch] = useState('')
@@ -64,10 +79,20 @@ export default function CampaignsPage() {
     queryFn: () => api.get<Campaign[]>('/campaigns').then((r) => r.data),
   })
 
+  const { data: compareRows } = useQuery({
+    queryKey: ['reports', 'compare-campaigns'],
+    queryFn: () => api.get<CampaignCompareRow[]>('/reports/compare-campaigns').then((r) => r.data),
+    enabled: canViewAnalytics,
+    placeholderData: keepPreviousData,
+    retry: false,
+  })
+  const compareById = new Map((compareRows ?? []).map((row) => [row.campaignId, row]))
+
   const actionMutation = useMutation({
     mutationFn: ({ id, action }: { id: string; action: string }) => api.post(`/campaigns/${id}/${action}`),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['campaigns'] })
+      queryClient.invalidateQueries({ queryKey: ['reports', 'compare-campaigns'] })
       toast.success('Статус кампании обновлён')
     },
     onError: (err: any) => toast.error(err.response?.data?.message ?? 'Действие недопустимо'),
@@ -77,6 +102,7 @@ export default function CampaignsPage() {
     mutationFn: (id: string) => api.post<{ id: string }>(`/campaigns/${id}/duplicate`).then((r) => r.data),
     onSuccess: (copy) => {
       queryClient.invalidateQueries({ queryKey: ['campaigns'] })
+      queryClient.invalidateQueries({ queryKey: ['reports', 'compare-campaigns'] })
       toast.success('Создана копия кампании (черновик)')
       navigate(`/campaigns/${copy.id}`)
     },
@@ -91,6 +117,7 @@ export default function CampaignsPage() {
   })
   const hasFilters = !!query || statusFilter !== 'ALL'
   const total = campaigns?.length ?? 0
+  const columnCount = 3 + (canViewAnalytics ? 5 : 0) + (canManage ? 1 : 0)
 
   return (
     <div className="flex flex-col gap-6">
@@ -157,26 +184,40 @@ export default function CampaignsPage() {
       </div>
 
       <Card className="overflow-visible">
-        <Table className="min-w-[640px]">
+        <Table className={canViewAnalytics ? 'min-w-[960px]' : 'min-w-[640px]'}>
           <TableHeader>
             <TableRow>
               <TableHead>Название</TableHead>
               <TableHead>Статус</TableHead>
               <TableHead>Получателей</TableHead>
+              {canViewAnalytics && (
+                <>
+                  <TableHead className="text-right">Отправлено</TableHead>
+                  <TableHead className="text-right">Открыто</TableHead>
+                  <TableHead className="text-right">Переходы</TableHead>
+                  <TableHead className="text-right">Формы</TableHead>
+                  <TableHead
+                    className="text-right"
+                    title="Доля получателей, отправивших форму (submitted / получатели)"
+                  >
+                    Конверсия
+                  </TableHead>
+                </>
+              )}
               {canManage && <TableHead className="text-right">Действия</TableHead>}
             </TableRow>
           </TableHeader>
           <TableBody>
             {isLoading && (
               <TableRow>
-                <TableCell colSpan={canManage ? 4 : 3} className="py-8 text-center text-muted-foreground">
+                <TableCell colSpan={columnCount} className="py-8 text-center text-muted-foreground">
                   Загрузка…
                 </TableCell>
               </TableRow>
             )}
             {isError && !isLoading && (
               <TableRow>
-                <TableCell colSpan={canManage ? 4 : 3} className="py-8 text-center text-destructive">
+                <TableCell colSpan={columnCount} className="py-8 text-center text-destructive">
                   {errorMessage(error, 'Не удалось загрузить кампании')}{' '}
                   <button type="button" className="underline" onClick={() => void refetch()}>
                     Повторить
@@ -186,7 +227,7 @@ export default function CampaignsPage() {
             )}
             {!isLoading && !isError && total === 0 && (
               <TableRow>
-                <TableCell colSpan={canManage ? 4 : 3} className="py-10 text-center text-muted-foreground">
+                <TableCell colSpan={columnCount} className="py-10 text-center text-muted-foreground">
                   <p>Кампаний пока нет.</p>
                   {canManage && (
                     <Button className="mt-3" nativeButton={false} render={<Link to="/campaigns/new" />}>
@@ -198,12 +239,14 @@ export default function CampaignsPage() {
             )}
             {!isLoading && !isError && total > 0 && filtered.length === 0 && (
               <TableRow>
-                <TableCell colSpan={canManage ? 4 : 3} className="py-8 text-center text-muted-foreground">
+                <TableCell colSpan={columnCount} className="py-8 text-center text-muted-foreground">
                   Нет кампаний по выбранным условиям
                 </TableCell>
               </TableRow>
             )}
-            {filtered.map((c) => (
+            {filtered.map((c) => {
+              const cmp = canViewAnalytics ? compareById.get(c.id) : undefined
+              return (
               <TableRow key={c.id}>
                 <TableCell>
                   <Link to={`/campaigns/${c.id}`} className="font-medium hover:underline">
@@ -219,6 +262,25 @@ export default function CampaignsPage() {
                   )}
                 </TableCell>
                 <TableCell>{c._count.targets}</TableCell>
+                {canViewAnalytics && (
+                  <>
+                    <TableCell className="text-right tabular-nums">
+                      {cmp ? formatNumber(cmp.sent) : '—'}
+                    </TableCell>
+                    <TableCell className="text-right tabular-nums">
+                      {cmp ? formatNumber(cmp.opened) : '—'}
+                    </TableCell>
+                    <TableCell className="text-right tabular-nums">
+                      {cmp ? formatNumber(cmp.clicked) : '—'}
+                    </TableCell>
+                    <TableCell className="text-right tabular-nums">
+                      {cmp ? formatNumber(cmp.submitted) : '—'}
+                    </TableCell>
+                    <TableCell className="text-right font-medium tabular-nums">
+                      {cmp ? formatPercent(cmp.submissionRate) : '—'}
+                    </TableCell>
+                  </>
+                )}
                 {canManage && (
                   <TableCell className="text-right">
                     <div className="flex flex-wrap justify-end gap-1">
@@ -296,7 +358,8 @@ export default function CampaignsPage() {
                   </TableCell>
                 )}
               </TableRow>
-            ))}
+              )
+            })}
           </TableBody>
         </Table>
       </Card>

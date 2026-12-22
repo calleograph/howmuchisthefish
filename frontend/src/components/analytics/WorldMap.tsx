@@ -1,4 +1,4 @@
-import { useMemo } from 'react'
+import { memo, useMemo } from 'react'
 import { geoNaturalEarth1, geoPath } from 'd3-geo'
 import { feature } from 'topojson-client'
 import worldData from 'world-atlas/countries-110m.json'
@@ -14,7 +14,7 @@ const countries = (feature as unknown as (topo: unknown, obj: unknown) => unknow
   (worldData as unknown as { objects: { countries: unknown } }).objects.countries,
 ) as { type: 'FeatureCollection'; features: unknown[] }
 
-export function WorldMap({
+export const WorldMap = memo(function WorldMap({
   points,
   className,
 }: {
@@ -36,8 +36,12 @@ export function WorldMap({
     }
   }, [])
 
-  const located = points.filter(
-    (p) => p.lat !== null && p.lon !== null && Number.isFinite(p.lat) && Number.isFinite(p.lon),
+  const located = useMemo(
+    () =>
+      points.filter(
+        (p) => p.lat !== null && p.lon !== null && Number.isFinite(p.lat) && Number.isFinite(p.lon),
+      ),
+    [points],
   )
 
   return (
@@ -108,4 +112,6 @@ export function WorldMap({
       </div>
     </div>
   )
-}
+})
+
+export default WorldMap

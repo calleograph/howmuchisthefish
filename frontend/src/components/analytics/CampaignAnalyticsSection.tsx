@@ -1,3 +1,4 @@
+import { lazy, Suspense, useMemo } from 'react'
 import { Link } from 'react-router-dom'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
@@ -5,8 +6,9 @@ import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { DonutChart } from '@/components/analytics/DonutChart'
-import { WorldMap } from '@/components/analytics/WorldMap'
 import { REVIEW_STATUS_LABEL, type CampaignAnalytics } from '@/lib/analytics-types'
+
+const WorldMap = lazy(() => import('@/components/analytics/WorldMap'))
 
 function geoLabel(row: { internal: boolean; city: string | null; country: string | null }) {
   if (row.internal) return 'Внутренняя сеть'
@@ -22,7 +24,25 @@ export function CampaignAnalyticsSection({
   analytics?: CampaignAnalytics
   loading: boolean
 }) {
-  const departments = (analytics?.departments ?? []).filter((d) => d.submitted > 0)
+  const stageData = useMemo(
+    () =>
+      (analytics?.stages ?? []).map((s) => ({
+        label: s.label,
+        value: s.value,
+        color:
+          s.key === 'course'
+            ? 'var(--success)'
+            : s.key === 'submitted'
+              ? 'var(--destructive)'
+              : s.key === 'clicked'
+                ? 'var(--chart-3)'
+                : s.key === 'opened'
+                  ? 'var(--chart-1)'
+                  : 'var(--muted-foreground)',
+      })),
+    [analytics],
+  )
+  const mapPoints = useMemo(() => analytics?.points ?? [], [analytics])
   return (
     <section className="flex flex-col gap-3">
       <div>
@@ -32,53 +52,19 @@ export function CampaignAnalyticsSection({
         </p>
       </div>
 
-      <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
-        <Card className="flex flex-col">
-          <CardHeader>
-            <CardTitle className="text-base">Действия</CardTitle>
-            <CardDescription>Итоговая стадия каждого получателя</CardDescription>
-          </CardHeader>
-          <CardContent className="flex-1">
-            {loading ? (
-              <Skeleton className="h-[220px] w-full" />
-            ) : (
-              <DonutChart
-                centerLabel="получателей"
-                data={(analytics?.stages ?? []).map((s) => ({
-                  label: s.label,
-                  value: s.value,
-                  color:
-                    s.key === 'course'
-                      ? 'var(--success)'
-                      : s.key === 'submitted'
-                        ? 'var(--destructive)'
-                        : s.key === 'clicked'
-                          ? 'var(--chart-3)'
-                          : s.key === 'opened'
-                            ? 'var(--chart-1)'
-                            : 'var(--muted-foreground)',
-                }))}
-              />
-            )}
-          </CardContent>
-        </Card>
-        <Card className="flex flex-col">
-          <CardHeader>
-            <CardTitle className="text-base">По подразделениям</CardTitle>
-            <CardDescription>Сколько сотрудников ввели данные</CardDescription>
-          </CardHeader>
-          <CardContent className="flex-1">
-            {loading ? (
-              <Skeleton className="h-[220px] w-full" />
-            ) : (
-              <DonutChart
-                centerLabel="ввели данные"
-                data={departments.map((d) => ({ label: d.department, value: d.submitted }))}
-              />
-            )}
-          </CardContent>
-        </Card>
-      </div>
+      <Card className="flex flex-col">
+        <CardHeader>
+          <CardTitle className="text-base">Действия</CardTitle>
+          <CardDescription>Итоговая стадия каждого получателя</CardDescription>
+        </CardHeader>
+        <CardContent className="flex-1">
+          {loading ? (
+            <Skeleton className="h-[220px] w-full" />
+          ) : (
+            <DonutChart centerLabel="получателей" data={stageData} />
+          )}
+        </CardContent>
+      </Card>
 
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1.55fr)_minmax(0,1fr)]">
         <Card>
@@ -91,8 +77,14 @@ export function CampaignAnalyticsSection({
           <CardContent>
             {loading ? (
               <Skeleton className="h-[260px] w-full" />
+            ) : mapPoints.length > 0 ? (
+              <Suspense fallback={<Skeleton className="h-[260px] w-full" />}>
+                <WorldMap points={mapPoints} />
+              </Suspense>
             ) : (
-              <WorldMap points={analytics?.points ?? []} />
+              <p className="text-sm text-muted-foreground">
+                Нет событий с публичных IP. Внутренние адреса помечаются как «Внутренняя сеть».
+              </p>
             )}
           </CardContent>
         </Card>

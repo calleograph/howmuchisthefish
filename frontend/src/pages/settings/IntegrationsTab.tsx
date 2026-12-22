@@ -11,7 +11,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { Plus, Copy, Trash2, Play, RefreshCw } from 'lucide-react'
+import { Plus, Copy, Trash2, Play, RefreshCw, ChevronDown, ChevronUp } from 'lucide-react'
 import { toast } from 'sonner'
 
 const ALL_SCOPES = [
@@ -67,6 +67,34 @@ interface SyncSource {
   lastRunAt: string | null
   lastStatus: string | null
   lastError: string | null
+}
+
+interface SyncRun {
+  id: string
+  status: string
+  stats: Record<string, unknown> | null
+  startedAt: string
+  finishedAt: string | null
+}
+
+const DELIVERY_STATUS_LABEL: Record<string, string> = {
+  delivered: 'Доставлено',
+  pending: 'В очереди',
+  failed: 'Ошибка',
+}
+
+const SYNC_RUN_STATUS_LABEL: Record<string, string> = {
+  SUCCESS: 'Успешно',
+  PARTIAL: 'Частично',
+  FAILED: 'Ошибка',
+}
+
+const SYNC_STAT_LABEL: Record<string, string> = {
+  created: 'создано',
+  updated: 'обновлено',
+  deactivated: 'деактивировано',
+  skipped: 'пропущено',
+  errors: 'ошибок',
 }
 
 const LDAP_TEMPLATE = JSON.stringify(
@@ -235,10 +263,19 @@ function WebhooksSection() {
     queryKey: ['webhooks'],
     queryFn: () => api.get<WebhookEndpoint[]>('/webhooks').then((r) => r.data),
   })
-  const { data: deliveries } = useQuery({
+  const {
+    data: deliveries,
+    isLoading: deliveriesLoading,
+    error: deliveriesError,
+  } = useQuery({
     queryKey: ['webhook-deliveries'],
     queryFn: () => api.get<WebhookDelivery[]>('/webhooks/deliveries').then((r) => r.data),
   })
+
+  const invalidateWebhooks = () => {
+    queryClient.invalidateQueries({ queryKey: ['webhooks'] })
+    queryClient.invalidateQueries({ queryKey: ['webhook-deliveries'] })
+  }
 
   const create = useMutation({
     mutationFn: () =>
@@ -254,25 +291,25 @@ function WebhooksSection() {
       setUrl('')
       setSecret('')
       setEvents('*')
-      queryClient.invalidateQueries({ queryKey: ['webhooks'] })
+      invalidateWebhooks()
       toast.success('Вебхук добавлен')
     },
-    onError: (err) => toast.error(errorMessage(err, 'Не удалось сохранить')),
+    onError: (err) => toast.error(errorMessage(err, 'Не удалось сохранить вебхук')),
   })
 
   const remove = useMutation({
     mutationFn: (id: string) => api.delete(`/webhooks/${id}`),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['webhooks'] })
+      invalidateWebhooks()
       toast.success('Удалено')
     },
-    onError: (err) => toast.error(errorMessage(err)),
+    onError: (err) => toast.error(errorMessage(err, 'Не удалось удалить вебхук')),
   })
 
   const toggle = useMutation({
     mutationFn: ({ id, isActive }: { id: string; isActive: boolean }) => api.patch(`/webhooks/${id}`, { isActive }),
     onSuccess: (_data, vars) => {
-      queryClient.invalidateQueries({ queryKey: ['webhooks'] })
+      invalidateWebhooks()
       toast.success(vars.isActive ? 'Вебхук включён' : 'Вебхук выключен')
     },
     onError: (err) => toast.error(errorMessage(err, 'Не удалось изменить вебхук')),
@@ -351,16 +388,37 @@ function WebhooksSection() {
           <CardDescription>Подпись: X-HMF-Signature = sha256=HMAC(secret, "&lt;timestamp&gt;.&lt;body&gt;")</CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-2">
-          {deliveries?.slice(0, 20).map((d) => (
-            <div key={d.id} className="flex flex-wrap items-center justify-between gap-2 border-b py-2 text-xs last:border-0">
-              <span className="font-mono">{d.event}</span>
-              <span className="text-muted-foreground">{d.endpoint.name}</span>
-              <Badge variant={d.status === 'delivered' ? 'secondary' : 'outline'}>{d.status}</Badge>
-              <span className="text-muted-foreground">попыток: {d.attempts}{d.lastStatusCode ? ` · HTTP ${d.lastStatusCode}` : ''}</span>
-              <span className="text-muted-foreground">{new Date(d.createdAt).toLocaleString('ru-RU')}</span>
+          {deliveriesLoading && <p className="text-xs text-muted-foreground">Загрузка…</p>}
+          {deliveriesError && (
+            <p className="text-xs text-destructive">
+              {errorMessage(deliveriesError, 'Не удалось загрузить доставки')}
+            </p>
+          )}
+          {deliveries && deliveries.length > 0 && (
+            <div className="flex max-h-96 flex-col gap-2 overflow-auto pr-1">
+              {deliveries.map((d) => (
+                <div key={d.id} className="flex flex-wrap items-center justify-between gap-2 border-b py-2 text-xs last:border-0">
+                  <span className="font-mono">{d.event}</span>
+                  <span className="text-muted-foreground">{d.endpoint.name}</span>
+                  <Badge
+                    variant={
+                      d.status === 'failed' ? 'destructive' : d.status === 'delivered' ? 'secondary' : 'outline'
+                    }
+                  >
+                    {DELIVERY_STATUS_LABEL[d.status] ?? d.status}
+                  </Badge>
+                  <span className="text-muted-foreground">попыток: {d.attempts}{d.lastStatusCode ? ` · HTTP ${d.lastStatusCode}` : ''}</span>
+                  <span className="text-muted-foreground">{new Date(d.createdAt).toLocaleString('ru-RU')}</span>
+                  {d.lastError && (
+                    <div className="w-full break-words text-destructive">{d.lastError}</div>
+                  )}
+                </div>
+              ))}
             </div>
-          ))}
-          {deliveries?.length === 0 && <EmptyHint>Доставок ещё не было.</EmptyHint>}
+          )}
+          {!deliveriesLoading && !deliveriesError && deliveries?.length === 0 && (
+            <EmptyHint>Доставок ещё не было.</EmptyHint>
+          )}
         </CardContent>
       </Card>
     </div>
@@ -376,6 +434,7 @@ function SyncSection() {
   const [type, setType] = useState<'LDAP' | 'ODATA'>('ODATA')
   const [config, setConfig] = useState(ODATA_TEMPLATE)
   const [secret, setSecret] = useState('')
+  const [expandedSourceId, setExpandedSourceId] = useState<string | null>(null)
 
   const { data: sources } = useQuery({
     queryKey: ['sync-sources'],
@@ -475,48 +534,119 @@ function SyncSection() {
         )}
       </div>
       <div className="flex flex-col gap-2">
-        {sources?.map((s) => (
-          <Card key={s.id}>
-            <CardContent className="flex flex-wrap items-center justify-between gap-2 py-3">
-              <div className="min-w-0">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="font-medium">{s.name}</span>
-                  <Badge variant="outline">{s.type}</Badge>
-                  {!s.isActive && <Badge variant="outline">Выключен</Badge>}
-                  {s.lastStatus && <Badge variant={s.lastStatus === 'SUCCESS' ? 'secondary' : 'outline'}>{s.lastStatus}</Badge>}
+        {sources?.map((s) => {
+          const runsOpen = expandedSourceId === s.id
+          return (
+            <Card key={s.id}>
+              <CardContent className="flex flex-col gap-2 py-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-medium">{s.name}</span>
+                      <Badge variant="outline">{s.type}</Badge>
+                      {!s.isActive && <Badge variant="outline">Выключен</Badge>}
+                      {s.lastStatus && (
+                        <Badge variant={s.lastStatus === 'SUCCESS' ? 'secondary' : 'outline'}>
+                          {SYNC_RUN_STATUS_LABEL[s.lastStatus] ?? s.lastStatus}
+                        </Badge>
+                      )}
+                    </div>
+                    <div className="text-xs text-muted-foreground">
+                      {s.lastRunAt ? `Последний запуск: ${new Date(s.lastRunAt).toLocaleString('ru-RU')}` : 'Ещё не запускался'}
+                    </div>
+                    {s.lastError && <div className="text-xs break-words text-destructive">{s.lastError}</div>}
+                  </div>
+                  {canManage && (
+                    <div className="flex flex-wrap gap-1">
+                      <Button variant="outline" size="sm" onClick={() => run.mutate(s.id)} disabled={run.isPending}>
+                        {run.isPending && run.variables === s.id ? <RefreshCw className="size-4 animate-spin" /> : <Play className="size-4" />}
+                        Запустить
+                      </Button>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => toggle.mutate({ id: s.id, isActive: !s.isActive })}
+                        disabled={toggle.isPending && toggle.variables?.id === s.id}
+                      >
+                        {s.isActive ? 'Выключить' : 'Включить'}
+                      </Button>
+                      <Button variant="ghost" size="sm" onClick={() => remove.mutate(s.id)} aria-label="Удалить источник">
+                        <Trash2 className="size-4 text-destructive" />
+                      </Button>
+                    </div>
+                  )}
                 </div>
-                <div className="text-xs text-muted-foreground">
-                  {s.lastRunAt ? `Последний запуск: ${new Date(s.lastRunAt).toLocaleString('ru-RU')}` : 'Ещё не запускался'}
-                </div>
-                {s.lastError && <div className="text-xs text-destructive">{s.lastError}</div>}
-              </div>
-              {canManage && (
-                <div className="flex flex-wrap gap-1">
-                  <Button variant="outline" size="sm" onClick={() => run.mutate(s.id)} disabled={run.isPending}>
-                    {run.isPending && run.variables === s.id ? <RefreshCw className="size-4 animate-spin" /> : <Play className="size-4" />}
-                    Запустить
-                  </Button>
+                <div>
                   <Button
-                    variant="outline"
+                    variant="ghost"
                     size="sm"
-                    onClick={() => toggle.mutate({ id: s.id, isActive: !s.isActive })}
-                    disabled={toggle.isPending && toggle.variables?.id === s.id}
+                    aria-expanded={runsOpen}
+                    onClick={() => setExpandedSourceId(runsOpen ? null : s.id)}
                   >
-                    {s.isActive ? 'Выключить' : 'Включить'}
+                    {runsOpen ? <ChevronUp className="size-4" /> : <ChevronDown className="size-4" />}
+                    История запусков
                   </Button>
-                  <Button variant="ghost" size="sm" onClick={() => remove.mutate(s.id)} aria-label="Удалить источник">
-                    <Trash2 className="size-4 text-destructive" />
-                  </Button>
+                  {runsOpen && <SyncRuns sourceId={s.id} />}
                 </div>
-              )}
-            </CardContent>
-          </Card>
-        ))}
+              </CardContent>
+            </Card>
+          )
+        })}
         {sources?.length === 0 && (
           <EmptyHint>Источников синхронизации нет. CSV-импорт доступен в разделе «Сотрудники».</EmptyHint>
         )}
       </div>
     </div>
+  )
+}
+
+function SyncRuns({ sourceId }: { sourceId: string }) {
+  const { data: runs, isLoading, error } = useQuery({
+    queryKey: ['sync-sources', sourceId, 'runs'],
+    queryFn: () => api.get<SyncRun[]>(`/sync-sources/${sourceId}/runs`).then((r) => r.data),
+  })
+
+  if (isLoading) return <p className="px-3 py-2 text-xs text-muted-foreground">Загрузка…</p>
+  if (error) {
+    return (
+      <p className="px-3 py-2 text-xs text-destructive">
+        {errorMessage(error, 'Не удалось загрузить историю запусков')}
+      </p>
+    )
+  }
+  if (!runs || runs.length === 0) {
+    return <p className="px-3 py-2 text-xs text-muted-foreground">Запусков ещё не было.</p>
+  }
+
+  return (
+    <ul className="mt-1 flex flex-col divide-y rounded-lg border">
+      {runs.slice(0, 10).map((r) => {
+        const stats = r.stats ?? {}
+        const numericStats = Object.keys(SYNC_STAT_LABEL).filter((key) => typeof stats[key] === 'number')
+        return (
+          <li key={r.id} className="flex flex-col gap-1 px-3 py-2 text-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge
+                variant={
+                  r.status === 'FAILED' ? 'destructive' : r.status === 'SUCCESS' ? 'secondary' : 'outline'
+                }
+              >
+                {SYNC_RUN_STATUS_LABEL[r.status] ?? r.status}
+              </Badge>
+              <span className="text-muted-foreground tabular-nums">
+                {new Date(r.startedAt).toLocaleString('ru-RU')}
+                {r.finishedAt ? ` — ${new Date(r.finishedAt).toLocaleString('ru-RU')}` : ''}
+              </span>
+            </div>
+            {numericStats.length > 0 && (
+              <div className="text-muted-foreground">
+                {numericStats.map((key) => `${SYNC_STAT_LABEL[key]}: ${stats[key]}`).join(' · ')}
+              </div>
+            )}
+          </li>
+        )
+      })}
+    </ul>
   )
 }
 

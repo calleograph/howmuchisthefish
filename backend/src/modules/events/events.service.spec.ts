@@ -104,6 +104,7 @@ describe('EventsService — подпись, дедупликация, формы
                 (!where.createdAt?.gte || e.createdAt >= where.createdAt.gte),
             ).length,
         ),
+        findMany: jest.fn().mockResolvedValue([]),
       },
       landingPage: { findUnique: jest.fn(async () => page) },
       capturedCredential: {
@@ -504,5 +505,57 @@ describe('EventsService — подпись, дедупликация, формы
     expect(second.recorded).toBe(false);
     expect(eventStore.filter((e) => e.type === 'EMAIL_OPENED')).toHaveLength(1);
     expect(eventStore.filter((e) => e.type === 'LINK_CLICKED')).toHaveLength(1);
+  });
+
+  describe('listForCampaign: limit и стабильная сортировка', () => {
+    const row = {
+      id: 'ev1',
+      type: 'EMAIL_OPENED',
+      ipAddress: '203.0.113.10',
+      ipMasked: null,
+      geoInternal: false,
+      geoCountry: null,
+      geoRegion: null,
+      geoCity: null,
+      geoTimezone: null,
+      geoLat: null,
+      geoLon: null,
+    };
+
+    it('без limit возвращает массив как раньше и сортирует по createdAt desc + id desc', async () => {
+      prisma.campaignEvent.findMany.mockResolvedValue([row]);
+      const res = await events.listForCampaign('c1');
+      expect(Array.isArray(res)).toBe(true);
+      expect(res).toHaveLength(1);
+      const arg = prisma.campaignEvent.findMany.mock.calls.at(-1)[0];
+      expect(arg.where).toEqual({ campaignId: 'c1' });
+      expect(arg.orderBy).toEqual([{ createdAt: 'desc' }, { id: 'desc' }]);
+      expect(arg).not.toHaveProperty('take');
+    });
+
+    it('limit передаётся как take и валидируется как целое 1..200', async () => {
+      prisma.campaignEvent.findMany.mockResolvedValue([]);
+      await events.listForCampaign('c1', undefined, '1');
+      expect(prisma.campaignEvent.findMany.mock.calls.at(-1)[0].take).toBe(1);
+      await events.listForCampaign('c1', undefined, '200');
+      expect(prisma.campaignEvent.findMany.mock.calls.at(-1)[0].take).toBe(200);
+      await events.listForCampaign('c1', undefined, '  ');
+      expect(
+        prisma.campaignEvent.findMany.mock.calls.at(-1)[0],
+      ).not.toHaveProperty('take');
+    });
+
+    it('некорректный limit отклоняется с 400 и не читает события', async () => {
+      prisma.campaignEvent.findMany.mockClear();
+      for (const bad of ['0', '201', 'abc', '1.5', '-1']) {
+        await expect(
+          events.listForCampaign('c1', undefined, bad),
+        ).rejects.toThrow(BadRequestException);
+        await expect(
+          events.listForCampaign('c1', undefined, bad),
+        ).rejects.toThrow('Некорректный параметр limit');
+      }
+      expect(prisma.campaignEvent.findMany).not.toHaveBeenCalled();
+    });
   });
 });

@@ -1,6 +1,6 @@
 # Матрица функций: StopPhish → HowMuchIsTheFish
 
-Актуально для v1.3 (21.12.2026); история v1.2 — в `V1.2_LOG.md`. Статусы: **есть** — реализовано и покрыто тестами; **есть (базово)** — реализовано, покрытие/проверка на пилоте частичные; **отложено** — сознательно вне v1.x; **drop** — осознанный отказ. Детали требований — `requirements.md`, отклонения — `deviations.md`.
+Актуально для v1.4 (22.12.2026); история v1.2–v1.3 — в `V1.2_LOG.md`, `V1.3_LOG.md`. Статусы: **есть** — реализовано и покрыто тестами; **есть (базово)** — реализовано, покрытие/проверка на пилоте частичные; **отложено** — сознательно вне v1.x; **drop** — осознанный отказ. Детали требований — `requirements.md`, отклонения — `deviations.md`.
 
 | Домен | Функция StopPhish | У нас | Решение / где |
 |---|---|---|---|
@@ -100,6 +100,16 @@
 | V13-03 | Мастер: закреплённый футер, скролл к шагу, тест-письмо на шаге проверки с `pageId` (preview-токен без событий); карточка кампании: участники/события выше, сворачиваемая доставка | `CampaignWizardPage.tsx`, `CampaignDetailPage.tsx`, `test-send.controller.ts`, `events.service.ts` |
 | V13-04 | Сотрудники: пагинация 25/стр, фильтр по группе, видимая панель ошибок импорта, удаление групп; шаблоны: preview несохранённого MJML, дубль/архив/восстановление, вкладки; страницы: вкладки «Активные/Архив», «Заменить ZIP», read-only редактор | `EmployeesPage.tsx`, `TemplatesPage.tsx`, `PagesPage.tsx`, `PageEditorPage.tsx`, `templates.service.ts` |
 | V13-05 | Настройки: `?tab=`, дефолт «Система», SMTP edit/delete, переключатели вебхуков/sync; домены: гейтинг и подтверждение удаления | `SettingsPage.tsx`, `IntegrationsTab.tsx`, `DomainsPage.tsx` |
+
+### Самоанализ и релиз v1.4
+
+| ID | Изменение | Где |
+|---|---|---|
+| V14-01 | SQL-агрегации отчётов и индексы: `user-stats`, `group-stats`, `timeline`, `compare-campaigns` в PostgreSQL; миграция `v1_4_perf_indexes`; ограниченный кэш `AnalyticsService` | `reports.service.ts`, `analytics.service.ts`, `prisma/migrations/20261222090000_v1_4_perf_indexes` |
+| V14-02 | Лёгкие выборки кампании: `GET /campaigns/:id?includeTargets=false` (+`targetsCount`), `GET /campaigns/:id/targets` (поиск/onlyCaught/пагинация/activity/caughtTotal), `events?limit`, лёгкие `stats`/`listDispatches`, `exportStatsCsv` через `groupBy` | `campaigns.service.ts`, `campaigns.controller.ts`, `events.service.ts`, `events.controller.ts` |
+| V14-03 | Единый период `all=1`/«Всё время», чистка «Аналитики» (вкладки `?tab=`, один фильтр, понятные подписи/история отчётов), «Обзор» и дашборд кампании без дублей, ленивая карта мира, `keepPreviousData`, закреплённые колонки таблиц | `period.ts`, `ReportsPage.tsx`, `DashboardPage.tsx`, `CampaignAnalyticsSection.tsx`, `WorldMap.tsx`, `UserStatsTable.tsx`, `GroupStatsTable.tsx` |
+| V14-04 | «Кампании»: результативность из `compare-campaigns`; карточка кампании: меню «Ещё», серверные участники, «Показать ещё» в событиях, русские статусы, сводка доставок | `CampaignsPage.tsx`, `CampaignDetailPage.tsx` |
+| V14-05 | Сотрудники/аудит/интеграции: действия по вкладкам, сворачиваемая и листаемая лента, детали аудита и фильтр дат, отчёт по журналу (audit:read, маска IP), история sync/ошибки вебхуков | `EmployeesPage.tsx`, `EmployeeDetailPage.tsx`, `AuditLogPage.tsx`, `IntegrationsTab.tsx`, `report-data.service.ts`, `report-jobs.controller.ts` |
 
 ## Не реализовано в v1.x (честно)
 

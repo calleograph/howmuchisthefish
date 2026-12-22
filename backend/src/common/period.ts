@@ -80,8 +80,11 @@ export function parsePeriodQuery(
   toRaw?: string | null,
   opts: { defaultDays?: number | null; now?: Date } = {},
 ): ParsedPeriod {
-  const fromStr = fromRaw?.trim() || undefined;
-  const toStr = toRaw?.trim() || undefined;
+  // Повторяющийся query-параметр Express отдаёт массивом — не роняем 500.
+  const fromStr =
+    typeof fromRaw === 'string' ? fromRaw.trim() || undefined : undefined;
+  const toStr =
+    typeof toRaw === 'string' ? toRaw.trim() || undefined : undefined;
 
   let from: Date | null = null;
   let to: Date | null = null;

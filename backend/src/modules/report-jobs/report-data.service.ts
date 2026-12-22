@@ -1,6 +1,7 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { parsePeriodQuery } from '../../common/period';
+import { maskAuditIp } from '../audit/audit.service';
 
 const CAMPAIGN_STATUSES = [
   'DRAFT',
@@ -400,13 +401,32 @@ export class ReportDataService {
   private async buildAuditLog(
     filters: Record<string, unknown>,
   ): Promise<ReportTable> {
-    const since =
-      typeof filters.since === 'string' ? new Date(filters.since) : undefined;
+    // from (или прежний since) / to / action — те же условия, что у журнала.
+    const fromRaw =
+      typeof filters.from === 'string'
+        ? filters.from
+        : typeof filters.since === 'string'
+          ? filters.since
+          : undefined;
+    const toRaw = typeof filters.to === 'string' ? filters.to : undefined;
+    const period = parsePeriodQuery(fromRaw, toRaw);
+    const action =
+      typeof filters.action === 'string' ? filters.action.trim() : '';
+    const where: Record<string, unknown> = {};
+    if (action) where.action = { contains: action };
+    if (period.from || period.to) {
+      where.createdAt = {
+        ...(period.from ? { gte: period.from } : {}),
+        ...(period.to ? { lte: period.to } : {}),
+      };
+    }
     const logs = await this.prisma.auditLog.findMany({
-      where: since ? { createdAt: { gte: since } } : undefined,
-      orderBy: { createdAt: 'desc' },
+      where: Object.keys(where).length ? where : undefined,
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       take: 10000, // shortcut: лимит вместо пагинации — upgrade, если реальные логи окажутся больше
     });
+    // Отчёт по журналу всегда маскирует IP: файл доступен ролям с audit:read,
+    // а полный IP в аудите разрешён только с правом secrets:reveal (ADMIN).
     return {
       headers: [
         'action',
@@ -421,7 +441,7 @@ export class ReportDataService {
         l.entityType,
         l.entityId ?? '',
         l.userId ?? '',
-        l.ipAddress ?? '',
+        maskAuditIp(l.ipAddress) ?? '',
         l.createdAt.toISOString(),
       ]),
     };

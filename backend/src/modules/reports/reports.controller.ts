@@ -66,6 +66,7 @@ export class ReportsController {
     @Query('sortDir') sortDir?: string,
     @Query('page') page?: string,
     @Query('pageSize') pageSize?: string,
+    @Query('all') all?: string,
   ) {
     return this.reports.groupStats({
       from,
@@ -75,6 +76,7 @@ export class ReportsController {
       sortDir,
       page,
       pageSize,
+      all,
     });
   }
 
@@ -88,6 +90,7 @@ export class ReportsController {
     @Query('page') page?: string,
     @Query('pageSize') pageSize?: string,
     @Query('filter') filter?: string,
+    @Query('all') all?: string,
   ) {
     return this.reports.userStats({
       from,
@@ -98,6 +101,7 @@ export class ReportsController {
       page,
       pageSize,
       filter,
+      all,
     });
   }
 

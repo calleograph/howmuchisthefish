@@ -260,6 +260,7 @@ model EmployeeGroup {
   group      Group    @relation(fields: [groupId], references: [id], onDelete: Cascade)
 
   @@id([employeeId, groupId])
+  @@index([groupId])
   @@map("employee_groups")
 }
 
@@ -472,6 +473,8 @@ model CampaignTarget {
 
   @@unique([campaignId, employeeId])
   @@index([campaignId])
+  @@index([employeeId])
+  @@index([groupId])
   @@map("campaign_targets")
 }
 
@@ -493,6 +496,7 @@ model EmailDispatch {
   attempts     EmailDispatchAttempt[]
 
   @@index([campaignId, state])
+  @@index([campaignId, createdAt, id])
   @@map("email_dispatches")
 }
 
@@ -579,6 +583,9 @@ model CampaignEvent {
   @@index([targetId, createdAt])
   @@index([campaignId, geoCountry])
   @@index([campaignId, geoCity])
+  @@index([createdAt])
+  @@index([type, createdAt])
+  @@index([campaignId, createdAt])
   @@map("campaign_events")
 }
 

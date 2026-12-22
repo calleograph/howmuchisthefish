@@ -1,8 +1,9 @@
 import {
-  BadRequestException,
   Injectable,
+  BadRequestException,
   NotFoundException,
 } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { Principal, hasPermission } from '../auth/permissions';
 import { maskIp } from '../events/events.service';
@@ -57,6 +58,7 @@ export interface GroupStatsQuery {
   sortDir?: string;
   page?: string | number;
   pageSize?: string | number;
+  all?: string;
 }
 
 export interface UserStatsQuery extends GroupStatsQuery {
@@ -396,87 +398,92 @@ export class ReportsService {
       throw new BadRequestException('Параметр days должен быть положительным');
     }
     const periodWhere = this.eventPeriodWhere(from, to);
-    let where: Record<string, unknown>;
-    if (periodWhere) {
-      where = periodWhere;
-    } else {
-      let since: Date;
+    if (!periodWhere) {
       if (days) {
-        since = new Date(Date.now() - days * PERIOD_DAY_MS);
+        from = new Date(Date.now() - days * PERIOD_DAY_MS);
       } else {
         const firstCampaign = await this.prisma.campaign.findFirst({
           orderBy: { createdAt: 'asc' },
           select: { createdAt: true },
         });
-        since =
+        from =
           firstCampaign?.createdAt ?? new Date(Date.now() - 30 * PERIOD_DAY_MS);
       }
-      where = { createdAt: { gte: since } };
     }
-    const events = await this.prisma.campaignEvent.findMany({
-      where,
-      select: { type: true, createdAt: true },
-    });
-
-    const byDay = new Map<
-      string,
-      {
+    const rows = await this.prisma.$queryRaw<
+      Array<{
         date: string;
-        sent: number;
-        opened: number;
-        clicked: number;
-        submitted: number;
-        reportedPhishing: number;
-      }
-    >();
-    for (const ev of events) {
-      const day = ev.createdAt.toISOString().slice(0, 10);
-      const entry = byDay.get(day) ?? {
-        date: day,
-        sent: 0,
-        opened: 0,
-        clicked: 0,
-        submitted: 0,
-        reportedPhishing: 0,
-      };
-      if (ev.type === 'EMAIL_SENT') entry.sent++;
-      if (ev.type === 'EMAIL_OPENED') entry.opened++;
-      if (ev.type === 'LINK_CLICKED') entry.clicked++;
-      if (ev.type === 'FORM_SUBMITTED') entry.submitted++;
-      if (ev.type === 'REPORTED_PHISHING') entry.reportedPhishing++;
-      byDay.set(day, entry);
-    }
-    return [...byDay.values()].sort((a, b) => a.date.localeCompare(b.date));
+        sent: bigint;
+        opened: bigint;
+        clicked: bigint;
+        submitted: bigint;
+        reportedPhishing: bigint;
+      }>
+    >(Prisma.sql`
+      SELECT
+        to_char(ev."createdAt", 'YYYY-MM-DD') AS "date",
+        COUNT(*) FILTER (WHERE ev."type" = 'EMAIL_SENT') AS "sent",
+        COUNT(*) FILTER (WHERE ev."type" = 'EMAIL_OPENED') AS "opened",
+        COUNT(*) FILTER (WHERE ev."type" = 'LINK_CLICKED') AS "clicked",
+        COUNT(*) FILTER (WHERE ev."type" = 'FORM_SUBMITTED') AS "submitted",
+        COUNT(*) FILTER (WHERE ev."type" = 'REPORTED_PHISHING') AS "reportedPhishing"
+      FROM "campaign_events" ev
+      WHERE ev."type" IN (${this.enumIn(USER_EVENT_TYPES)})
+        ${this.periodSql(Prisma.raw('ev."createdAt"'), from, to)}
+      GROUP BY 1
+      ORDER BY 1 ASC
+    `);
+
+    return rows
+      .map((r) => ({
+        date: r.date,
+        sent: Number(r.sent ?? 0),
+        opened: Number(r.opened ?? 0),
+        clicked: Number(r.clicked ?? 0),
+        submitted: Number(r.submitted ?? 0),
+        reportedPhishing: Number(r.reportedPhishing ?? 0),
+      }))
+      .sort((a, b) => a.date.localeCompare(b.date));
   }
 
   /** Сравнение кампаний по ключевым метрикам. */
   async compareCampaigns(from?: Date | null, to?: Date | null) {
     const eventsWhere = this.eventPeriodWhere(from, to);
     const campaigns = await this.prisma.campaign.findMany({
-      include: {
+      where: { deletedAt: null },
+      select: {
+        id: true,
+        name: true,
+        status: true,
         _count: { select: { targets: true } },
-        events: {
-          select: { type: true },
-          ...(eventsWhere ? { where: eventsWhere } : {}),
-        },
       },
-      orderBy: { createdAt: 'desc' },
+      orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
     });
+    if (campaigns.length === 0) return [];
+    const ids = campaigns.map((c) => c.id);
+    const grouped = await this.prisma.campaignEvent.groupBy({
+      by: ['campaignId', 'type'],
+      where: {
+        campaignId: { in: ids },
+        ...(eventsWhere ? { createdAt: eventsWhere.createdAt } : {}),
+      },
+      _count: { _all: true },
+    });
+    const countsByCampaign = new Map<string, Record<string, number>>();
+    for (const row of grouped) {
+      const entry = countsByCampaign.get(row.campaignId) ?? {};
+      entry[row.type] = Number(row._count._all);
+      countsByCampaign.set(row.campaignId, entry);
+    }
     return campaigns.map((c) => {
+      const byType = countsByCampaign.get(c.id) ?? {};
       const counts = {
-        sent: 0,
-        opened: 0,
-        clicked: 0,
-        submitted: 0,
-        reportedPhishing: 0,
+        sent: byType.EMAIL_SENT ?? 0,
+        opened: byType.EMAIL_OPENED ?? 0,
+        clicked: byType.LINK_CLICKED ?? 0,
+        submitted: byType.FORM_SUBMITTED ?? 0,
+        reportedPhishing: byType.REPORTED_PHISHING ?? 0,
       };
-      for (const ev of c.events) {
-        if (ev.type === 'EMAIL_SENT') counts.sent++;
-        if (ev.type === 'EMAIL_OPENED') counts.opened++;
-        if (ev.type === 'LINK_CLICKED') counts.clicked++;
-        if (ev.type === 'FORM_SUBMITTED') counts.submitted++;
-        if (ev.type === 'REPORTED_PHISHING') counts.reportedPhishing++;
-      }
       return {
         campaignId: c.id,
         name: c.name,
@@ -530,27 +537,35 @@ export class ReportsService {
     return { sortBy, sortDir };
   }
 
-  private async findEventsInRange(
-    range: { from?: Date | null; to?: Date | null },
-    types: string[],
-  ) {
-    const where: Record<string, unknown> = { type: { in: types } };
-    const periodWhere = this.eventPeriodWhere(range.from, range.to);
-    if (periodWhere) where.createdAt = periodWhere.createdAt;
-    return this.prisma.campaignEvent.findMany({
-      where,
-      select: {
-        type: true,
-        targetId: true,
-        campaignId: true,
-        target: { select: { employeeId: true } },
-      },
-    });
+  private periodSql(
+    column: Prisma.Sql,
+    from?: Date | null,
+    to?: Date | null,
+  ): Prisma.Sql {
+    const parts: Prisma.Sql[] = [];
+    if (from) parts.push(Prisma.sql`${column} >= ${from}`);
+    if (to) parts.push(Prisma.sql`${column} <= ${to}`);
+    return parts.length > 0
+      ? Prisma.sql` AND ${Prisma.join(parts, ' AND ')}`
+      : Prisma.empty;
+  }
+
+  private enumIn(types: readonly string[]): Prisma.Sql {
+    return Prisma.join(
+      types.map((type) => Prisma.sql`${type}::"CampaignEventType"`),
+      ', ',
+    );
+  }
+
+  private resolvePeriod(q: GroupStatsQuery) {
+    return q.all === '1' || q.all === 'true'
+      ? parsePeriodQuery(undefined, undefined)
+      : parsePeriodQuery(q.from, q.to, { defaultDays: 30 });
   }
 
   /** Срезы по группам с транзитивным включением подгрупп (V12-11). */
   async groupStats(q: GroupStatsQuery) {
-    const period = parsePeriodQuery(q.from, q.to, { defaultDays: 30 });
+    const period = this.resolvePeriod(q);
     const { page, pageSize } = this.parsePaging(q.page, q.pageSize);
     const { sortBy, sortDir } = this.parseSort(
       q.sortBy,
@@ -559,7 +574,12 @@ export class ReportsService {
       'rate',
     );
 
-    const [groups, employees, currentEvents, previousEvents] =
+    const currentFilter = this.periodSql(
+      Prisma.raw('ev."createdAt"'),
+      period.from,
+      period.to,
+    );
+    const [groups, employees, currentRows, previousRows, totalRows] =
       await Promise.all([
         this.prisma.group.findMany({
           select: { id: true, name: true, parentGroupId: true },
@@ -571,10 +591,52 @@ export class ReportsService {
             groups: { select: { groupId: true } },
           },
         }),
-        this.findEventsInRange(period, INCIDENT_TYPES),
+        this.prisma.$queryRaw<
+          Array<{
+            employeeId: string;
+            incidents: bigint;
+            incidentTargets: bigint;
+          }>
+        >(Prisma.sql`
+          SELECT
+            t."employeeId" AS "employeeId",
+            COUNT(DISTINCT (ev."targetId", ev."campaignId")) AS "incidents",
+            COUNT(DISTINCT ev."targetId") AS "incidentTargets"
+          FROM "campaign_events" ev
+          JOIN "campaign_targets" t ON t."id" = ev."targetId"
+          WHERE t."employeeId" IS NOT NULL
+            AND ev."type" IN (${this.enumIn(INCIDENT_TYPES)})
+            ${currentFilter}
+          GROUP BY t."employeeId"
+        `),
         period.previous
-          ? this.findEventsInRange(period.previous, INCIDENT_TYPES)
-          : Promise.resolve([]),
+          ? this.prisma.$queryRaw<
+              Array<{ employeeId: string; prevTargetIds: bigint }>
+            >(Prisma.sql`
+              SELECT
+                t."employeeId" AS "employeeId",
+                COUNT(DISTINCT ev."targetId") AS "prevTargetIds"
+              FROM "campaign_events" ev
+              JOIN "campaign_targets" t ON t."id" = ev."targetId"
+              WHERE t."employeeId" IS NOT NULL
+                AND ev."type" IN (${this.enumIn(INCIDENT_TYPES)})
+                ${this.periodSql(
+                  Prisma.raw('ev."createdAt"'),
+                  period.previous.from,
+                  period.previous.to,
+                )}
+              GROUP BY t."employeeId"
+            `)
+          : Promise.resolve(
+              [] as Array<{ employeeId: string; prevTargetIds: bigint }>,
+            ),
+        this.prisma.$queryRaw<Array<{ total: bigint }>>(Prisma.sql`
+          SELECT
+            COUNT(DISTINCT (ev."targetId", ev."campaignId")) AS "total"
+          FROM "campaign_events" ev
+          WHERE ev."type" IN (${this.enumIn(INCIDENT_TYPES)})
+            ${currentFilter}
+        `),
       ]);
 
     const employeeActive = new Map<string, boolean>();
@@ -614,55 +676,43 @@ export class ReportsService {
       return result;
     };
 
-    const indexIncidents = (events: Array<any>) => {
-      const allPairs = new Set<string>();
-      const pairsByEmployee = new Map<string, Set<string>>();
-      for (const ev of events) {
-        const pairKey = `${ev.targetId}|${ev.campaignId}`;
-        allPairs.add(pairKey);
-        const employeeId = ev.target?.employeeId;
-        if (!employeeId) continue;
-        if (!pairsByEmployee.has(employeeId)) {
-          pairsByEmployee.set(employeeId, new Set());
-        }
-        pairsByEmployee.get(employeeId)!.add(pairKey);
-      }
-      return { allPairs, pairsByEmployee };
-    };
-    const currentIndex = indexIncidents(currentEvents);
-    const previousIndex = indexIncidents(previousEvents);
-    const totalIncidents = currentIndex.allPairs.size;
-    const targetIdOf = (pairKey: string) => pairKey.split('|')[0];
+    const currentByEmployee = new Map<
+      string,
+      { incidents: number; incidentTargets: number }
+    >();
+    for (const row of currentRows) {
+      currentByEmployee.set(row.employeeId, {
+        incidents: Number(row.incidents ?? 0),
+        incidentTargets: Number(row.incidentTargets ?? 0),
+      });
+    }
+    const prevTargetsByEmployee = new Map<string, number>();
+    for (const row of previousRows) {
+      prevTargetsByEmployee.set(row.employeeId, Number(row.prevTargetIds ?? 0));
+    }
+    const totalIncidents = Number(totalRows[0]?.total ?? 0);
+    const allTime = !period.from && !period.to;
 
     let rows = groups.map((group) => {
       const memberIds = subtreeEmployees(group.id);
       let activeMembers = 0;
-      const pairs = new Set<string>();
-      const targetIds = new Set<string>();
-      const prevTargetIds = new Set<string>();
+      let incidents = 0;
+      let incidentTargets = 0;
+      let prevTargetIds = 0;
       for (const employeeId of memberIds) {
         if (employeeActive.get(employeeId)) activeMembers++;
-        const empPairs = currentIndex.pairsByEmployee.get(employeeId);
-        if (empPairs) {
-          for (const pairKey of empPairs) {
-            pairs.add(pairKey);
-            targetIds.add(targetIdOf(pairKey));
-          }
+        const cur = currentByEmployee.get(employeeId);
+        if (cur) {
+          incidents += cur.incidents;
+          incidentTargets += cur.incidentTargets;
         }
-        const empPrevPairs = previousIndex.pairsByEmployee.get(employeeId);
-        if (empPrevPairs) {
-          for (const pairKey of empPrevPairs) {
-            prevTargetIds.add(targetIdOf(pairKey));
-          }
-        }
+        prevTargetIds += prevTargetsByEmployee.get(employeeId) ?? 0;
       }
-      const incidents = pairs.size;
-      const incidentTargets = targetIds.size;
       const rate =
         activeMembers > 0 ? round1((incidentTargets / activeMembers) * 100) : 0;
       const prevRate =
         activeMembers > 0 && period.previous
-          ? round1((prevTargetIds.size / activeMembers) * 100)
+          ? round1((prevTargetIds / activeMembers) * 100)
           : 0;
       return {
         groupId: group.id,
@@ -673,7 +723,7 @@ export class ReportsService {
         incidents,
         rate,
         prevRate,
-        delta: round1(rate - prevRate),
+        delta: allTime ? 0 : round1(rate - prevRate),
         share:
           totalIncidents > 0 ? round1((incidents / totalIncidents) * 100) : 0,
       };
@@ -708,7 +758,7 @@ export class ReportsService {
 
   /** Срезы по сотрудникам за период (V12-11). */
   async userStats(q: UserStatsQuery) {
-    const period = parsePeriodQuery(q.from, q.to, { defaultDays: 30 });
+    const period = this.resolvePeriod(q);
     const { page, pageSize } = this.parsePaging(q.page, q.pageSize);
     const { sortBy, sortDir } = this.parseSort(
       q.sortBy,
@@ -726,24 +776,84 @@ export class ReportsService {
       );
     }
 
-    const [employees, currentEvents, previousEvents] = await Promise.all([
-      this.prisma.employee.findMany({
-        select: {
-          id: true,
-          email: true,
-          firstName: true,
-          lastName: true,
-          department: true,
-          position: true,
-          isActive: true,
-          groups: { select: { group: { select: { name: true } } } },
-        },
-      }),
-      this.findEventsInRange(period, USER_EVENT_TYPES),
-      period.previous
-        ? this.findEventsInRange(period.previous, INCIDENT_TYPES)
-        : Promise.resolve([]),
-    ]);
+    const currentFilter = this.periodSql(
+      Prisma.raw('ev."createdAt"'),
+      period.from,
+      period.to,
+    );
+    const [employees, currentRows, previousRows, totalRows] = await Promise.all(
+      [
+        this.prisma.employee.findMany({
+          select: {
+            id: true,
+            email: true,
+            firstName: true,
+            lastName: true,
+            department: true,
+            position: true,
+            isActive: true,
+          },
+        }),
+        this.prisma.$queryRaw<
+          Array<{
+            employeeId: string;
+            sent: bigint;
+            opened: bigint;
+            clicked: bigint;
+            submitted: bigint;
+            reportedPhishing: bigint;
+            incidents: bigint;
+            sentCampaigns: bigint;
+          }>
+        >(Prisma.sql`
+          SELECT
+            t."employeeId" AS "employeeId",
+            COUNT(*) FILTER (WHERE ev."type" = 'EMAIL_SENT') AS "sent",
+            COUNT(*) FILTER (WHERE ev."type" = 'EMAIL_OPENED') AS "opened",
+            COUNT(*) FILTER (WHERE ev."type" = 'LINK_CLICKED') AS "clicked",
+            COUNT(*) FILTER (WHERE ev."type" = 'FORM_SUBMITTED') AS "submitted",
+            COUNT(*) FILTER (WHERE ev."type" = 'REPORTED_PHISHING') AS "reportedPhishing",
+            COUNT(DISTINCT (ev."targetId", ev."campaignId"))
+              FILTER (WHERE ev."type" IN (${this.enumIn(INCIDENT_TYPES)})) AS "incidents",
+            COUNT(DISTINCT ev."campaignId")
+              FILTER (WHERE ev."type" = 'EMAIL_SENT') AS "sentCampaigns"
+          FROM "campaign_events" ev
+          JOIN "campaign_targets" t ON t."id" = ev."targetId"
+          WHERE t."employeeId" IS NOT NULL
+            AND ev."type" IN (${this.enumIn(USER_EVENT_TYPES)})
+            ${currentFilter}
+          GROUP BY t."employeeId"
+        `),
+        period.previous
+          ? this.prisma.$queryRaw<
+              Array<{ employeeId: string; prevIncidents: bigint }>
+            >(Prisma.sql`
+              SELECT
+                t."employeeId" AS "employeeId",
+                COUNT(DISTINCT (ev."targetId", ev."campaignId")) AS "prevIncidents"
+              FROM "campaign_events" ev
+              JOIN "campaign_targets" t ON t."id" = ev."targetId"
+              WHERE t."employeeId" IS NOT NULL
+                AND ev."type" IN (${this.enumIn(INCIDENT_TYPES)})
+                ${this.periodSql(
+                  Prisma.raw('ev."createdAt"'),
+                  period.previous.from,
+                  period.previous.to,
+                )}
+              GROUP BY t."employeeId"
+            `)
+          : Promise.resolve(
+              [] as Array<{ employeeId: string; prevIncidents: bigint }>,
+            ),
+        this.prisma.$queryRaw<Array<{ total: bigint }>>(Prisma.sql`
+          SELECT
+            COUNT(DISTINCT (ev."targetId", ev."campaignId")) AS "total"
+          FROM "campaign_events" ev
+          WHERE ev."type" IN (${this.enumIn(INCIDENT_TYPES)})
+            ${currentFilter}
+        `),
+      ],
+    );
 
     const statsByEmployee = new Map<
       string,
@@ -753,56 +863,30 @@ export class ReportsService {
         clicked: number;
         submitted: number;
         reportedPhishing: number;
-        incidentPairs: Set<string>;
-        sentCampaigns: Set<string>;
+        incidents: number;
+        sentCampaigns: number;
       }
     >();
-    const statsFor = (employeeId: string) => {
-      let entry = statsByEmployee.get(employeeId);
-      if (!entry) {
-        entry = {
-          sent: 0,
-          opened: 0,
-          clicked: 0,
-          submitted: 0,
-          reportedPhishing: 0,
-          incidentPairs: new Set(),
-          sentCampaigns: new Set(),
-        };
-        statsByEmployee.set(employeeId, entry);
-      }
-      return entry;
-    };
-    const totalIncidentPairs = new Set<string>();
-    for (const ev of currentEvents) {
-      const isIncident =
-        ev.type === 'LINK_CLICKED' || ev.type === 'FORM_SUBMITTED';
-      const pairKey = `${ev.targetId}|${ev.campaignId}`;
-      if (isIncident) totalIncidentPairs.add(pairKey);
-      const employeeId = ev.target?.employeeId;
-      if (!employeeId) continue;
-      const entry = statsFor(employeeId);
-      if (isIncident) entry.incidentPairs.add(pairKey);
-      if (ev.type === 'EMAIL_SENT') {
-        entry.sent++;
-        entry.sentCampaigns.add(ev.campaignId);
-      }
-      if (ev.type === 'EMAIL_OPENED') entry.opened++;
-      if (ev.type === 'LINK_CLICKED') entry.clicked++;
-      if (ev.type === 'FORM_SUBMITTED') entry.submitted++;
-      if (ev.type === 'REPORTED_PHISHING') entry.reportedPhishing++;
+    for (const row of currentRows) {
+      statsByEmployee.set(row.employeeId, {
+        sent: Number(row.sent ?? 0),
+        opened: Number(row.opened ?? 0),
+        clicked: Number(row.clicked ?? 0),
+        submitted: Number(row.submitted ?? 0),
+        reportedPhishing: Number(row.reportedPhishing ?? 0),
+        incidents: Number(row.incidents ?? 0),
+        sentCampaigns: Number(row.sentCampaigns ?? 0),
+      });
     }
-    const prevPairsByEmployee = new Map<string, Set<string>>();
-    for (const ev of previousEvents) {
-      const employeeId = ev.target?.employeeId;
-      if (!employeeId) continue;
-      const pairKey = `${ev.targetId}|${ev.campaignId}`;
-      if (!prevPairsByEmployee.has(employeeId)) {
-        prevPairsByEmployee.set(employeeId, new Set());
-      }
-      prevPairsByEmployee.get(employeeId)!.add(pairKey);
+    const prevIncidentsByEmployee = new Map<string, number>();
+    for (const row of previousRows) {
+      prevIncidentsByEmployee.set(
+        row.employeeId,
+        Number(row.prevIncidents ?? 0),
+      );
     }
-    const totalIncidents = totalIncidentPairs.size;
+    const totalIncidents = Number(totalRows[0]?.total ?? 0);
+    const allTime = !period.from && !period.to;
 
     let rows = employees.map((em) => {
       const agg = statsByEmployee.get(em.id);
@@ -811,9 +895,9 @@ export class ReportsService {
       const clicked = agg?.clicked ?? 0;
       const submitted = agg?.submitted ?? 0;
       const reportedPhishing = agg?.reportedPhishing ?? 0;
-      const incidents = agg?.incidentPairs.size ?? 0;
-      const prevIncidents = prevPairsByEmployee.get(em.id)?.size ?? 0;
-      const campaignsReceived = agg?.sentCampaigns.size ?? 0;
+      const incidents = agg?.incidents ?? 0;
+      const prevIncidents = prevIncidentsByEmployee.get(em.id) ?? 0;
+      const campaignsReceived = agg?.sentCampaigns ?? 0;
       return {
         employeeId: em.id,
         email: em.email,
@@ -821,9 +905,7 @@ export class ReportsService {
         department: em.department ?? null,
         position: em.position ?? null,
         isActive: em.isActive,
-        groups: (em.groups ?? [])
-          .map((g) => g.group?.name)
-          .filter((name): name is string => !!name),
+        groups: [] as string[],
         sent,
         opened,
         clicked,
@@ -831,7 +913,7 @@ export class ReportsService {
         reportedPhishing,
         incidents,
         prevIncidents,
-        delta: incidents - prevIncidents,
+        delta: allTime ? 0 : incidents - prevIncidents,
         share:
           totalIncidents > 0 ? round1((incidents / totalIncidents) * 100) : 0,
         rate:
@@ -869,6 +951,26 @@ export class ReportsService {
 
     const total = rows.length;
     const items = rows.slice((page - 1) * pageSize, page * pageSize);
+    if (items.length > 0) {
+      const memberships = await this.prisma.employeeGroup.findMany({
+        where: { employeeId: { in: items.map((r) => r.employeeId) } },
+        select: {
+          employeeId: true,
+          group: { select: { name: true } },
+        },
+      });
+      const groupsByEmployee = new Map<string, string[]>();
+      for (const m of memberships) {
+        const name = m.group?.name;
+        if (!name) continue;
+        const names = groupsByEmployee.get(m.employeeId) ?? [];
+        names.push(name);
+        groupsByEmployee.set(m.employeeId, names);
+      }
+      for (const item of items) {
+        item.groups = groupsByEmployee.get(item.employeeId) ?? [];
+      }
+    }
     return {
       items,
       total,

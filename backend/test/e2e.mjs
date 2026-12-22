@@ -1603,6 +1603,114 @@ async function main() {
           csv.text.includes('::ffff:127.0.0.x'),
           'CSV аудита для AUDITOR содержит маску IP',
         );
+        // V1.4: отчёт по журналу — только с audit:read, учитывает фильтры и маскирует IP.
+        const auditPreview = await api('POST', '/api/report-jobs/preview', {
+          token: auditorToken,
+          body: {
+            type: 'audit-log',
+            filters: { action: 'http:POST /api/campaigns' },
+          },
+        });
+        assert.ok(
+          [200, 201].includes(auditPreview.status),
+          JSON.stringify(auditPreview.body),
+        );
+        assert.ok(auditPreview.body.totalRows >= 1);
+        assert.ok(
+          auditPreview.body.rows.every((r) =>
+            String(r[0]).includes('http:POST /api/campaigns'),
+          ),
+          'предпросмотр отчёта учитывает фильтр action',
+        );
+        assert.ok(
+          auditPreview.body.rows.every(
+            (r) => !String(r[4] ?? '').includes('127.0.0.1'),
+          ),
+          'отчёт по журналу не раскрывает полный IP',
+        );
+        const viewerAuditPreview = await api(
+          'POST',
+          '/api/report-jobs/preview',
+          {
+            token: viewerToken,
+            body: { type: 'audit-log', filters: {} },
+          },
+        );
+        assert.equal(
+          viewerAuditPreview.status,
+          403,
+          'без audit:read отчёт по журналу запрещён',
+        );
+        const auditReport = await api('POST', '/api/report-jobs', {
+          token: auditorToken,
+          body: {
+            type: 'audit-log',
+            format: 'csv',
+            filters: {
+              action: 'http:POST /api/campaigns',
+              from: '2000-01-01T00:00:00.000Z',
+              to: '2099-12-31T23:59:59.999Z',
+            },
+          },
+        });
+        assert.equal(auditReport.status, 201, JSON.stringify(auditReport.body));
+        await waitFor(
+          async () => {
+            const check = await api(
+              'GET',
+              `/api/report-jobs/${auditReport.body.id}`,
+              { token: auditorToken },
+            );
+            if (check.body.status === 'failed')
+              throw new Error(check.body.errorMessage);
+            return check.body.status === 'done' ? check.body : null;
+          },
+          { timeout: 10000, label: 'audit report done' },
+        );
+        const viewerJobs = await api('GET', '/api/report-jobs', {
+          token: viewerToken,
+        });
+        assert.equal(viewerJobs.status, 200);
+        assert.ok(
+          !viewerJobs.body.some((j) => j.type === 'audit-log'),
+          'audit-log задания скрыты от ролей без audit:read',
+        );
+        const viewerAuditJob = await api(
+          'GET',
+          `/api/report-jobs/${auditReport.body.id}`,
+          { token: viewerToken },
+        );
+        assert.equal(viewerAuditJob.status, 403);
+        const viewerAuditDl = await fetch(
+          `${BASE}/api/report-jobs/${auditReport.body.id}/download`,
+          { headers: { Authorization: `Bearer ${viewerToken}` } },
+        );
+        assert.equal(viewerAuditDl.status, 403);
+        const auditorAuditDl = await fetch(
+          `${BASE}/api/report-jobs/${auditReport.body.id}/download`,
+          { headers: { Authorization: `Bearer ${auditorToken}` } },
+        );
+        assert.equal(auditorAuditDl.status, 200);
+        const auditReportCsv = await auditorAuditDl.text();
+        assert.ok(
+          auditReportCsv
+            .split('\n')
+            .slice(1)
+            .filter(Boolean)
+            .every((line) => line.includes('http:POST /api/campaigns')),
+          'CSV-отчёт учитывает фильтр action',
+        );
+        assert.ok(
+          !auditReportCsv.includes('::ffff:127.0.0.1') &&
+            auditReportCsv.includes('::ffff:127.0.0.x'),
+          'CSV-отчёт по журналу маскирует IP',
+        );
+        assert.ok(
+          await prisma.auditLog.findFirst({
+            where: { action: 'export.report', entityId: auditReport.body.id },
+          }),
+          'скачивание отчёта по журналу пишется в аудит',
+        );
         assert.ok(
           await prisma.auditLog.findFirst({
             where: { action: 'audit.viewed' },
@@ -2582,6 +2690,104 @@ async function main() {
           'anna@example.org',
           'событие клика содержит сотрудника, который перешёл по ссылке',
         );
+        // V1.4: лёгкий GET кампании и targetsCount без загрузки targets.
+        const fullCampaign = await api('GET', `/api/campaigns/${cid}`, {
+          token: operatorToken,
+        });
+        assert.equal(fullCampaign.status, 200, JSON.stringify(fullCampaign.body));
+        assert.equal(fullCampaign.body.targetsCount, 2);
+        assert.equal(fullCampaign.body.targets?.length, 2);
+        const lightCampaign = await api(
+          'GET',
+          `/api/campaigns/${cid}?includeTargets=false`,
+          { token: operatorToken },
+        );
+        assert.equal(lightCampaign.status, 200, JSON.stringify(lightCampaign.body));
+        assert.equal(lightCampaign.body.targetsCount, 2);
+        assert.ok(
+          !Object.prototype.hasOwnProperty.call(lightCampaign.body, 'targets'),
+          'includeTargets=false не возвращает targets',
+        );
+        // V1.4: /targets — пагинация, поиск, onlyCaught, activity.
+        const targetsPage = await api(
+          'GET',
+          `/api/campaigns/${cid}/targets?page=2&pageSize=1`,
+          { token: operatorToken },
+        );
+        assert.equal(targetsPage.status, 200, JSON.stringify(targetsPage.body));
+        assert.equal(targetsPage.body.total, 2);
+        assert.equal(targetsPage.body.page, 2);
+        assert.equal(targetsPage.body.pageSize, 1);
+        assert.equal(targetsPage.body.items.length, 1);
+        assert.equal(targetsPage.body.caughtTotal, 1);
+        assert.equal(typeof targetsPage.body.items[0].activity.clicked, 'boolean');
+        const targetsSearch = await api(
+          'GET',
+          `/api/campaigns/${cid}/targets?search=anna&onlyCaught=true`,
+          { token: operatorToken },
+        );
+        assert.equal(targetsSearch.status, 200, JSON.stringify(targetsSearch.body));
+        assert.equal(targetsSearch.body.total, 1);
+        assert.equal(targetsSearch.body.items.length, 1);
+        assert.equal(targetsSearch.body.items[0].employee.email, 'anna@example.org');
+        assert.deepEqual(targetsSearch.body.items[0].activity, {
+          opened: true,
+          clicked: true,
+          submitted: false,
+          reported: false,
+        });
+        assert.equal(targetsSearch.body.caughtTotal, 1);
+        const targetsFullName = await api(
+          'GET',
+          `/api/campaigns/${cid}/targets?search=${encodeURIComponent('Анна Иванова')}`,
+          { token: operatorToken },
+        );
+        assert.equal(targetsFullName.status, 200, JSON.stringify(targetsFullName.body));
+        assert.equal(targetsFullName.body.total, 1);
+        assert.equal(
+          targetsFullName.body.items[0].employee.email,
+          'anna@example.org',
+        );
+        const targetsMiss = await api(
+          'GET',
+          `/api/campaigns/${cid}/targets?search=nobody@example.org`,
+          { token: operatorToken },
+        );
+        assert.equal(targetsMiss.status, 200);
+        assert.equal(targetsMiss.body.total, 0);
+        assert.equal(targetsMiss.body.caughtTotal, 1);
+        const targets404 = await api(
+          'GET',
+          '/api/campaigns/00000000-0000-4000-8000-000000000000/targets',
+          { token: operatorToken },
+        );
+        assert.equal(targets404.status, 404);
+        const eventsLimited = await api(
+          'GET',
+          `/api/campaigns/${cid}/events?limit=1`,
+          { token: operatorToken },
+        );
+        assert.equal(eventsLimited.status, 200);
+        assert.ok(Array.isArray(eventsLimited.body));
+        assert.ok(eventsLimited.body.length <= 1);
+        const eventsBadLimit = await api(
+          'GET',
+          `/api/campaigns/${cid}/events?limit=0`,
+          { token: operatorToken },
+        );
+        assert.equal(eventsBadLimit.status, 400);
+        const eventsBadLimitMax = await api(
+          'GET',
+          `/api/campaigns/${cid}/events?limit=201`,
+          { token: operatorToken },
+        );
+        assert.equal(eventsBadLimitMax.status, 400);
+        const eventsBadLimitText = await api(
+          'GET',
+          `/api/campaigns/${cid}/events?limit=abc`,
+          { token: operatorToken },
+        );
+        assert.equal(eventsBadLimitText.status, 400);
         const userStats = await api(
           'GET',
           `/api/reports/user-stats?from=2000-01-01&to=2099-12-31&search=anna@example.org`,
@@ -2598,6 +2804,12 @@ async function main() {
           token: operatorToken,
         });
         await api('DELETE', `/api/campaigns/${cid}`, { token: operatorToken });
+        const targetsAfterDelete = await api(
+          'GET',
+          `/api/campaigns/${cid}/targets`,
+          { token: operatorToken },
+        );
+        assert.equal(targetsAfterDelete.status, 404);
       },
     );
 
@@ -3070,6 +3282,21 @@ async function main() {
         assert.equal(gsDefault.status, 200);
         assert.ok(gsDefault.body.period.from && gsDefault.body.period.to);
 
+        // V1.4: all=1 — всё время, без предыдущего периода (delta=0).
+        const gsAll = await api(
+          'GET',
+          `/api/reports/group-stats?all=1&search=${encodeURIComponent('Бухгалтерия')}`,
+          { token: operatorToken },
+        );
+        assert.equal(gsAll.status, 200, JSON.stringify(gsAll.body));
+        assert.equal(gsAll.body.period.from, null);
+        assert.equal(gsAll.body.period.to, null);
+        assert.ok(gsAll.body.items[0].incidents >= 1);
+        assert.equal(gsAll.body.items[0].prevRate, 0);
+        assert.equal(gsAll.body.items[0].delta, 0);
+        assert.ok(gsAll.body.items[0].rate > 0);
+        assert.ok(gsAll.body.items[0].share > 0);
+
         // Сотрудники: инциденты/доля/rate, поиск, сортировка, фильтр.
         const us = await api(
           'GET',
@@ -3110,6 +3337,66 @@ async function main() {
         assert.ok(
           usFiltered.body.items.some((u) => u.email === 'anna@example.org'),
         );
+        const usAll = await api(
+          'GET',
+          '/api/reports/user-stats?all=1&search=anna@example.org',
+          { token: operatorToken },
+        );
+        assert.equal(usAll.status, 200, JSON.stringify(usAll.body));
+        assert.equal(usAll.body.period.from, null);
+        assert.equal(usAll.body.period.to, null);
+        const annaAll = usAll.body.items.find(
+          (u) => u.email === 'anna@example.org',
+        );
+        assert.ok(annaAll);
+        assert.equal(annaAll.prevIncidents, 0);
+        assert.equal(annaAll.delta, 0);
+        assert.ok(annaAll.incidents >= 1);
+
+        // V1.4: compare-campaigns — только не удалённые кампании.
+        const tempCmp = await api('POST', '/api/campaigns', {
+          token: operatorToken,
+          body: {
+            name: 'V1.4 compare deleted',
+            templateId,
+            pageId,
+            smtpConfigId: smtpId,
+            employeeIds: [employeeIds[0]],
+          },
+        });
+        assert.equal(tempCmp.status, 201, JSON.stringify(tempCmp.body));
+        const delCmp = await api(
+          'DELETE',
+          `/api/campaigns/${tempCmp.body.id}`,
+          { token: operatorToken },
+        );
+        assert.equal(delCmp.status, 200);
+        const compare = await api('GET', '/api/reports/compare-campaigns', {
+          token: operatorToken,
+        });
+        assert.equal(compare.status, 200, JSON.stringify(compare.body));
+        assert.ok(Array.isArray(compare.body));
+        assert.ok(
+          !compare.body.some((c) => c.campaignId === tempCmp.body.id),
+          'удалённая кампания не попадает в compare-campaigns',
+        );
+        assert.ok(
+          compare.body.some((c) => c.campaignId === warnCampaignId),
+          'FINISHED-кампания попадает в compare-campaigns',
+        );
+        for (const c of compare.body) {
+          for (const k of [
+            'totalTargets',
+            'sent',
+            'opened',
+            'clicked',
+            'submitted',
+            'reportedPhishing',
+            'submissionRate',
+          ]) {
+            assert.equal(typeof c[k], 'number', `compare-campaigns.${k}`);
+          }
+        }
 
         // exportStats: только FINISHED-кампании за период + аудит.
         const statsCsv = await api(

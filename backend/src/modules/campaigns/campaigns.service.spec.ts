@@ -13,7 +13,7 @@ jest.mock('../integrations/webhooks.service', () => ({
   WebhooksService: class WebhooksService {},
 }));
 
-import { BadRequestException } from '@nestjs/common';
+import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { CampaignsService } from './campaigns.service';
 import { assertTransitionAllowed } from './campaign-state-machine';
 
@@ -39,6 +39,7 @@ describe('CampaignsService — планировщик, follow-up, аудитор
     deletedAt: null,
     startedAt: null,
     targets: [],
+    _count: { targets: 0 },
     followUpRules: [],
     template: {},
     page: {},
@@ -60,12 +61,18 @@ describe('CampaignsService — планировщик, follow-up, аудитор
         findMany: jest.fn().mockResolvedValue([]),
         deleteMany: jest.fn(),
         createMany: jest.fn(async () => ({ count: 1 })),
+        count: jest.fn().mockResolvedValue(0),
       },
       campaignEvent: {
         groupBy: jest.fn().mockResolvedValue([]),
         count: jest.fn().mockResolvedValue(0),
+        findMany: jest.fn().mockResolvedValue([]),
       },
-      emailDispatch: { count: jest.fn().mockResolvedValue(0) },
+      emailDispatch: {
+        count: jest.fn().mockResolvedValue(0),
+        findMany: jest.fn().mockResolvedValue([]),
+      },
+      $transaction: jest.fn(async (ops: any[]) => Promise.all(ops)),
       employee: { findMany: jest.fn().mockResolvedValue([]) },
       group: { findMany: jest.fn().mockResolvedValue([]) },
       employeeGroup: { findMany: jest.fn().mockResolvedValue([]) },
@@ -552,6 +559,213 @@ describe('CampaignsService — планировщик, follow-up, аудитор
     });
   });
 
+  describe('get / stats / listDispatches / listTargets', () => {
+    it('get по умолчанию возвращает targets и additive targetsCount', async () => {
+      prisma.campaign.findFirst.mockResolvedValue(
+        draftCampaign({
+          _count: { targets: 2 },
+          targets: [{ id: 't1' }, { id: 't2' }],
+        }),
+      );
+      const res = await service.get('c1');
+      const arg = prisma.campaign.findFirst.mock.calls.at(-1)[0];
+      expect(arg.include._count).toEqual({ select: { targets: true } });
+      expect(arg.include.targets).toBeDefined();
+      expect(res.targets).toHaveLength(2);
+      expect(res.targetsCount).toBe(2);
+    });
+
+    it('get(id, false) не выбирает targets и не содержит ключ targets', async () => {
+      prisma.campaign.findFirst.mockResolvedValue(
+        draftCampaign({ _count: { targets: 3 } }),
+      );
+      const res = await service.get('c1', false);
+      const arg = prisma.campaign.findFirst.mock.calls.at(-1)[0];
+      expect(arg.include).not.toHaveProperty('targets');
+      expect(arg.include._count).toEqual({ select: { targets: true } });
+      expect('targets' in res).toBe(false);
+      expect(res.targetsCount).toBe(3);
+    });
+
+    it('stats: лёгкая проверка существования без загрузки целей', async () => {
+      const getSpy = jest.spyOn(service, 'get');
+      prisma.campaign.findFirst.mockResolvedValue({ id: 'c1' });
+      prisma.campaignEvent.groupBy.mockResolvedValue([
+        { type: 'EMAIL_SENT', _count: { _all: 2 } },
+      ]);
+      prisma.campaignEvent.count.mockResolvedValue(2);
+      prisma.emailDispatch.count
+        .mockResolvedValueOnce(1)
+        .mockResolvedValueOnce(2)
+        .mockResolvedValueOnce(3);
+      const res = await service.stats('c1');
+      expect(getSpy).not.toHaveBeenCalled();
+      expect(prisma.campaign.findFirst).toHaveBeenCalledWith({
+        where: { id: 'c1', deletedAt: null },
+        select: { id: true },
+      });
+      expect(prisma.campaignTarget.findMany).not.toHaveBeenCalled();
+      expect(res.sent).toBe(2);
+      expect(res.totalDispatches).toBe(3);
+      expect(res.failedDispatches).toBe(1);
+      expect(res.pendingDispatches).toBe(2);
+    });
+
+    it('stats: 404 для несуществующей кампании', async () => {
+      prisma.campaign.findFirst.mockResolvedValue(null);
+      await expect(service.stats('missing')).rejects.toThrow(NotFoundException);
+    });
+
+    it('listDispatches: стабильная сортировка и лёгкая проверка существования', async () => {
+      const getSpy = jest.spyOn(service, 'get');
+      prisma.campaign.findFirst.mockResolvedValue({ id: 'c1' });
+      prisma.emailDispatch.count.mockResolvedValue(2);
+      prisma.emailDispatch.findMany.mockResolvedValue([{ id: 'd1' }]);
+      const res = await service.listDispatches('c1', undefined, 1, 50);
+      expect(getSpy).not.toHaveBeenCalled();
+      expect(res).toEqual({
+        rows: [{ id: 'd1' }],
+        total: 2,
+        page: 1,
+        pageSize: 50,
+      });
+      const arg = prisma.emailDispatch.findMany.mock.calls.at(-1)[0];
+      expect(arg.orderBy).toEqual([{ createdAt: 'asc' }, { id: 'asc' }]);
+      expect(arg.include.attempts.orderBy).toEqual([
+        { createdAt: 'desc' },
+        { id: 'desc' },
+      ]);
+      expect(prisma.campaign.findFirst).toHaveBeenCalledWith({
+        where: { id: 'c1', deletedAt: null },
+        select: { id: true },
+      });
+    });
+
+    it('listDispatches: 404 для несуществующей кампании', async () => {
+      prisma.campaign.findFirst.mockResolvedValue(null);
+      await expect(service.listDispatches('missing')).rejects.toThrow(
+        NotFoundException,
+      );
+    });
+
+    it('listTargets: поиск, onlyCaught, пагинация, activity и caughtTotal', async () => {
+      const t1 = {
+        id: 't1',
+        reviewStatus: 'UNREVIEWED',
+        notifiedAt: null,
+        createdAt: new Date('2026-01-01T00:00:00Z'),
+        employee: {
+          id: 'e1',
+          email: 'anna@example.org',
+          firstName: 'Анна',
+          lastName: 'Иванова',
+          department: 'ИТ',
+          position: 'Разработчик',
+        },
+      };
+      prisma.campaign.findFirst.mockResolvedValue({ id: 'c1' });
+      prisma.campaignTarget.count.mockImplementation(async ({ where }: any) =>
+        where.AND?.some((x: any) => x.events) || where.events ? 1 : 2,
+      );
+      prisma.campaignTarget.findMany.mockResolvedValue([t1]);
+      prisma.campaignEvent.findMany.mockResolvedValue([
+        { targetId: 't1', type: 'EMAIL_OPENED' },
+        { targetId: 't1', type: 'LINK_CLICKED' },
+      ]);
+      const res = await service.listTargets('c1', {
+        search: 'anna',
+        onlyCaught: 'true',
+        page: '2',
+        pageSize: '500',
+      });
+      expect(res.total).toBe(1);
+      expect(res.page).toBe(2);
+      expect(res.pageSize).toBe(100);
+      expect(res.caughtTotal).toBe(1);
+      expect(res.items).toEqual([
+        {
+          ...t1,
+          activity: {
+            opened: true,
+            clicked: true,
+            submitted: false,
+            reported: false,
+          },
+        },
+      ]);
+      const findArg = prisma.campaignTarget.findMany.mock.calls.at(-1)[0];
+      expect(findArg.orderBy).toEqual([{ createdAt: 'asc' }, { id: 'asc' }]);
+      expect(findArg.skip).toBe(100);
+      expect(findArg.take).toBe(100);
+      expect(findArg.where.campaignId).toBe('c1');
+      expect(findArg.where.AND).toEqual(
+        expect.arrayContaining([
+          {
+            employee: {
+              OR: expect.arrayContaining([
+                { email: { contains: 'anna', mode: 'insensitive' } },
+                { firstName: { contains: 'anna', mode: 'insensitive' } },
+                { lastName: { contains: 'anna', mode: 'insensitive' } },
+                { department: { contains: 'anna', mode: 'insensitive' } },
+              ]),
+            },
+          },
+          {
+            events: {
+              some: { type: { in: ['LINK_CLICKED', 'FORM_SUBMITTED'] } },
+            },
+          },
+        ]),
+      );
+      const activityArg = prisma.campaignEvent.findMany.mock.calls.at(-1)[0];
+      expect(activityArg.where.campaignId).toBe('c1');
+      expect(activityArg.where.targetId).toEqual({ in: ['t1'] });
+      expect(activityArg.where.type.in).toEqual([
+        'EMAIL_OPENED',
+        'LINK_CLICKED',
+        'FORM_SUBMITTED',
+        'REPORTED_PHISHING',
+      ]);
+      expect(activityArg.distinct).toEqual(['targetId', 'type']);
+      expect(prisma.campaignTarget.count).toHaveBeenCalledWith({
+        where: {
+          campaignId: 'c1',
+          events: {
+            some: { type: { in: ['LINK_CLICKED', 'FORM_SUBMITTED'] } },
+          },
+        },
+      });
+    });
+
+    it('listTargets: невалидная пагинация даёт безопасные значения, пустая страница не запрашивает activity', async () => {
+      prisma.campaign.findFirst.mockResolvedValue({ id: 'c1' });
+      prisma.campaignTarget.count.mockResolvedValue(0);
+      prisma.campaignTarget.findMany.mockResolvedValue([]);
+      const res = await service.listTargets('c1', {
+        page: 'abc',
+        pageSize: '-5',
+      });
+      expect(res).toEqual({
+        items: [],
+        total: 0,
+        page: 1,
+        pageSize: 25,
+        caughtTotal: 0,
+      });
+      const findArg = prisma.campaignTarget.findMany.mock.calls.at(-1)[0];
+      expect(findArg.skip).toBe(0);
+      expect(findArg.take).toBe(25);
+      expect(prisma.campaignEvent.findMany).not.toHaveBeenCalled();
+    });
+
+    it('listTargets: 404 для несуществующей кампании', async () => {
+      prisma.campaign.findFirst.mockResolvedValue(null);
+      await expect(service.listTargets('missing')).rejects.toThrow(
+        NotFoundException,
+      );
+    });
+  });
+
   describe('exportStatsCsv (V12-11)', () => {
     it('экспортирует только FINISHED за период, экранирует CSV и пишет аудит', async () => {
       prisma.campaign.findMany.mockResolvedValue([
@@ -561,14 +775,13 @@ describe('CampaignsService — планировщик, follow-up, аудитор
           status: 'FINISHED',
           finishedAt: new Date('2026-12-10T12:00:00.000Z'),
           _count: { targets: 4 },
-          events: [
-            { type: 'EMAIL_SENT' },
-            { type: 'EMAIL_SENT' },
-            { type: 'EMAIL_OPENED' },
-            { type: 'LINK_CLICKED' },
-            { type: 'FORM_SUBMITTED' },
-          ],
         },
+      ]);
+      prisma.campaignEvent.groupBy.mockResolvedValue([
+        { campaignId: 'c1', type: 'EMAIL_SENT', _count: { _all: 2 } },
+        { campaignId: 'c1', type: 'EMAIL_OPENED', _count: { _all: 1 } },
+        { campaignId: 'c1', type: 'LINK_CLICKED', _count: { _all: 1 } },
+        { campaignId: 'c1', type: 'FORM_SUBMITTED', _count: { _all: 1 } },
       ]);
       const csv = await service.exportStatsCsv(
         '2026-12-01',
@@ -586,8 +799,16 @@ describe('CampaignsService — планировщик, follow-up, аудитор
               lte: new Date('2026-12-31T23:59:59.999Z'),
             },
           },
+          orderBy: [{ finishedAt: 'desc' }, { id: 'desc' }],
         }),
       );
+      const findArg = prisma.campaign.findMany.mock.calls.at(-1)[0];
+      expect(findArg.select).not.toHaveProperty('events');
+      expect(prisma.campaignEvent.groupBy).toHaveBeenCalledWith({
+        by: ['campaignId', 'type'],
+        where: { campaignId: { in: ['c1'] } },
+        _count: { _all: true },
+      });
       const lines = csv.split('\n');
       expect(lines[0]).toBe(
         'id,name,status,finishedAt,targets,events,sent,opened,clicked,submitted,reportedPhishing,submissionRate',
@@ -616,6 +837,7 @@ describe('CampaignsService — планировщик, follow-up, аудитор
       await service.exportStatsCsv();
       const arg = prisma.campaign.findMany.mock.calls.at(-1)[0];
       expect(arg.where.finishedAt).toEqual({ not: null });
+      expect(prisma.campaignEvent.groupBy).not.toHaveBeenCalled();
     });
   });
 });

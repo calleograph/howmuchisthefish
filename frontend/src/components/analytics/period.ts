@@ -45,6 +45,7 @@ export function buildPeriodQuery(from: string, to: string) {
   const q = new URLSearchParams()
   if (from) q.set('from', from)
   if (to) q.set('to', to)
+  if (!from && !to) q.set('all', '1')
   const s = q.toString()
   return s ? `?${s}` : ''
 }
@@ -57,17 +58,18 @@ export function buildPeriodQuery(from: string, to: string) {
 export function usePeriodParams({ defaultDays }: { defaultDays?: number } = {}) {
   const [searchParams, setSearchParams] = useSearchParams()
   const hasPeriod = searchParams.has('from') || searchParams.has('to')
+  const hasAll = searchParams.get('all') === '1'
   const defaults = defaultDays ? lastDaysRange(defaultDays) : ALL
-  const from = hasPeriod ? (searchParams.get('from') ?? '') : defaults.from
-  const to = hasPeriod ? (searchParams.get('to') ?? '') : defaults.to
+  const from = hasPeriod ? (searchParams.get('from') ?? '') : hasAll ? '' : defaults.from
+  const to = hasPeriod ? (searchParams.get('to') ?? '') : hasAll ? '' : defaults.to
 
   useEffect(() => {
-    if (hasPeriod || !defaultDays) return
+    if (hasPeriod || hasAll || !defaultDays) return
     const next = new URLSearchParams(searchParams)
     next.set('from', defaults.from)
     next.set('to', defaults.to)
     setSearchParams(next, { replace: true })
-  }, [hasPeriod, defaultDays, defaults.from, defaults.to, searchParams, setSearchParams])
+  }, [hasPeriod, hasAll, defaultDays, defaults.from, defaults.to, searchParams, setSearchParams])
 
   const setPeriod = (next: PeriodRange) => {
     setSearchParams(
@@ -77,6 +79,8 @@ export function usePeriodParams({ defaultDays }: { defaultDays?: number } = {}) 
         else q.delete('from')
         if (next.to) q.set('to', next.to)
         else q.delete('to')
+        if (!next.from && !next.to) q.set('all', '1')
+        else q.delete('all')
         return q
       },
       { replace: true },

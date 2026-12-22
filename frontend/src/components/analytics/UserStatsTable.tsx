@@ -1,7 +1,8 @@
 import { Fragment, useEffect, useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { Search } from 'lucide-react'
 import { api, errorMessage } from '@/lib/api'
+import { cn } from '@/lib/utils'
 import type { UserStatRow, UserStatSortBy, UserStatsFilter, UserStatsResponse } from '@/lib/analytics-types'
 import { Badge } from '@/components/ui/badge'
 import { Card } from '@/components/ui/card'
@@ -10,33 +11,58 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { DeltaCell, SortableHead, TablePagination } from './stats-helpers'
 import { formatNumber, formatPercent, PAGE_SIZE } from './stats-format'
 
-const COLUMNS: { key: UserStatSortBy; label: string; numeric?: boolean }[] = [
+const COLUMNS: { key: UserStatSortBy; label: string; numeric?: boolean; hint?: string }[] = [
   { key: 'fullName', label: 'Сотрудник' },
-  { key: 'incidents', label: 'Инциденты', numeric: true },
-  { key: 'delta', label: 'Δ', numeric: true },
-  { key: 'share', label: 'Доля', numeric: true },
-  { key: 'rate', label: 'Rate', numeric: true },
+  {
+    key: 'incidents',
+    label: 'Инциденты',
+    numeric: true,
+    hint: 'Уникальные пары «сотрудник + кампания» с переходом по ссылке или вводом данных',
+  },
+  {
+    key: 'delta',
+    label: 'Δ, инцидентов',
+    numeric: true,
+    hint: 'Разница с предыдущим периодом равной длины; для «Всё время» — 0',
+  },
+  {
+    key: 'share',
+    label: 'Доля инцидентов, %',
+    numeric: true,
+    hint: 'Инциденты сотрудника / все инциденты периода × 100%',
+  },
+  {
+    key: 'rate',
+    label: 'Rate, % от писем',
+    numeric: true,
+    hint: 'Инциденты сотрудника / полученные им кампании × 100%',
+  },
   { key: 'sent', label: 'Отправлено', numeric: true },
   { key: 'opened', label: 'Открыто', numeric: true },
   { key: 'clicked', label: 'Переходы', numeric: true },
-  { key: 'submitted', label: 'Формы', numeric: true },
-  { key: 'reportedPhishing', label: 'Сообщили', numeric: true },
+  { key: 'submitted', label: 'Отправлено форм', numeric: true },
+  { key: 'reportedPhishing', label: 'Сообщили о фишинге', numeric: true },
 ]
 
 export function UserStatsTable({
   from,
   to,
+  all = false,
   filter,
 }: {
   from: string
   to: string
+  all?: boolean
   filter?: UserStatsFilter
 }) {
   const [search, setSearch] = useState('')
   const [debouncedSearch, setDebouncedSearch] = useState('')
   const [sortBy, setSortBy] = useState<UserStatSortBy>('incidents')
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc')
-  const [page, setPage] = useState(1)
+  const resetKey = `${from}|${to}|${all ? '1' : '0'}|${filter ?? ''}|${debouncedSearch}`
+  const [pageState, setPageState] = useState({ key: resetKey, page: 1 })
+  const page = pageState.key === resetKey ? pageState.page : 1
+  const setPage = (next: number) => setPageState({ key: resetKey, page: next })
 
   useEffect(() => {
     const t = setTimeout(() => setDebouncedSearch(search.trim()), 300)
@@ -44,13 +70,14 @@ export function UserStatsTable({
   }, [search])
 
   const { data, isLoading, isError, error } = useQuery({
-    queryKey: ['reports', 'user-stats', from, to, debouncedSearch, sortBy, sortDir, page, filter],
+    queryKey: ['reports', 'user-stats', from, to, all, debouncedSearch, sortBy, sortDir, page, filter],
     queryFn: () =>
       api
         .get<UserStatsResponse>('/reports/user-stats', {
           params: {
             from: from || undefined,
             to: to || undefined,
+            all: all ? '1' : undefined,
             search: debouncedSearch || undefined,
             sortBy,
             sortDir,
@@ -60,6 +87,7 @@ export function UserStatsTable({
           },
         })
         .then((r) => r.data),
+    placeholderData: keepPreviousData,
   })
 
   const handleSort = (column: string) => {
@@ -83,10 +111,7 @@ export function UserStatsTable({
         <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
         <Input
           value={search}
-          onChange={(e) => {
-            setSearch(e.target.value)
-            setPage(1)
-          }}
+          onChange={(e) => setSearch(e.target.value)}
           placeholder="Поиск по сотрудникам"
           aria-label="Поиск по сотрудникам"
           className="min-h-11 pl-9"
@@ -94,7 +119,7 @@ export function UserStatsTable({
       </div>
 
       <Card className="overflow-visible">
-        <Table className="min-w-[1000px]">
+        <Table className="min-w-[1120px]">
           <TableHeader>
             <TableRow>
               {COLUMNS.map((c, i) => (
@@ -105,7 +130,10 @@ export function UserStatsTable({
                     sortBy={sortBy}
                     sortDir={sortDir}
                     onSort={handleSort}
-                    className={c.numeric ? 'text-right' : undefined}
+                    title={c.hint}
+                    className={cn(
+                      i === 0 ? 'sticky left-0 z-20 bg-background' : c.numeric ? 'text-right' : undefined,
+                    )}
                   />
                   {i === 0 && <TableHead className="h-auto px-2">Группы</TableHead>}
                 </Fragment>
@@ -135,8 +163,8 @@ export function UserStatsTable({
               </TableRow>
             )}
             {!isLoading && !isError && items.map((row: UserStatRow) => (
-              <TableRow key={row.employeeId}>
-                <TableCell className="min-w-56 whitespace-normal">
+              <TableRow key={row.employeeId} className="group">
+                <TableCell className="sticky left-0 z-10 min-w-56 whitespace-normal bg-background group-hover:bg-muted/50">
                   <div className="flex flex-wrap items-center gap-1.5">
                     <span className="font-medium">{row.fullName}</span>
                     {!row.isActive && <Badge variant="outline">Неактивен</Badge>}

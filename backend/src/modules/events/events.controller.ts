@@ -1,4 +1,4 @@
-import { Controller, Get, Header, Param, Request } from '@nestjs/common';
+import { Controller, Get, Header, Param, Query, Request } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { Permissions } from '../auth/permissions.decorator';
 import type { Principal } from '../auth/permissions';
@@ -16,8 +16,9 @@ export class EventsController {
   list(
     @Param('campaignId') campaignId: string,
     @Request() req: { user: Principal },
+    @Query('limit') limit?: string,
   ) {
-    return this.events.listForCampaign(campaignId, req.user);
+    return this.events.listForCampaign(campaignId, req.user, limit);
   }
 
   // Расшифровка конкретного перехваченного значения — отдельное право

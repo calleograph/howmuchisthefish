@@ -601,11 +601,28 @@ export class EventsService {
     };
   }
 
-  async listForCampaign(campaignId: string, actor?: Principal) {
+  async listForCampaign(campaignId: string, actor?: Principal, limit?: string) {
+    let take: number | undefined;
+    if (limit !== undefined) {
+      if (typeof limit !== 'string') {
+        throw new BadRequestException('Некорректный параметр limit');
+      }
+      const trimmed = limit.trim();
+      if (trimmed) {
+        if (!/^\d+$/.test(trimmed)) {
+          throw new BadRequestException('Некорректный параметр limit');
+        }
+        take = Number(trimmed);
+        if (take < 1 || take > 200) {
+          throw new BadRequestException('Некорректный параметр limit');
+        }
+      }
+    }
     const canReveal = actor ? this.canReveal(actor) : false;
     const rows = await this.prisma.campaignEvent.findMany({
       where: { campaignId },
-      orderBy: { createdAt: 'desc' },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      ...(take !== undefined ? { take } : {}),
       include: {
         target: { include: { employee: true, group: true } },
         credentials: { select: { id: true, fieldName: true, createdAt: true } },

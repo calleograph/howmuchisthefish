@@ -156,6 +156,65 @@ describe('AnalyticsService — агрегации дашбордов', () => {
     expect(prisma.campaignTarget.findMany).toHaveBeenCalledTimes(2);
   });
 
+  it('выбирает FORM_SUBMITTED детерминированно (createdAt asc, id asc)', async () => {
+    await service.campaignDashboard('c1');
+    const arg = prisma.campaignTarget.findMany.mock.calls[0][0];
+    expect(arg.include.events.orderBy).toEqual([
+      { createdAt: 'asc' },
+      { id: 'asc' },
+    ]);
+  });
+
+  it('дедуплицирует одновременные промахи кэша', async () => {
+    let release!: (value: unknown) => void;
+    prisma.campaignTarget.findMany.mockImplementationOnce(
+      () => new Promise((resolve) => (release = resolve)),
+    );
+    const p1 = service.campaignDashboard('c1');
+    const p2 = service.campaignDashboard('c1');
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(prisma.campaignTarget.findMany).toHaveBeenCalledTimes(1);
+    release([]);
+    const [r1, r2] = await Promise.all([p1, p2]);
+    expect(r1.totalTargets).toBe(0);
+    expect(r2.totalTargets).toBe(0);
+    expect(prisma.campaignTarget.findMany).toHaveBeenCalledTimes(1);
+    await service.campaignDashboard('c1');
+    expect(prisma.campaignTarget.findMany).toHaveBeenCalledTimes(1);
+  });
+
+  it('не кэширует rejected и очищает in-flight', async () => {
+    prisma.campaignTarget.findMany.mockRejectedValueOnce(new Error('boom'));
+    await expect(service.campaignDashboard('c1')).rejects.toThrow('boom');
+    const res = await service.campaignDashboard('c1');
+    expect(res.totalTargets).toBe(3);
+    expect(prisma.campaignTarget.findMany).toHaveBeenCalledTimes(2);
+  });
+
+  it('удаляет истёкшие записи и ограничивает размер кэша', async () => {
+    const cache = (service as any).cache as Map<
+      string,
+      { expires: number; value: unknown }
+    >;
+    cache.set('stale-key', { expires: Date.now() - 1000, value: 1 });
+    await service.campaignDashboard('c1');
+    expect(cache.has('stale-key')).toBe(false);
+
+    prisma.campaign.findFirst.mockImplementation(({ where }: any) =>
+      Promise.resolve({
+        id: where?.id ?? 'c1',
+        name: 'Кампания',
+        status: 'FINISHED',
+      }),
+    );
+    for (let i = 0; i < 205; i++) {
+      await service.campaignDashboard(`perf-${i}`);
+    }
+    expect(cache.size).toBeLessThanOrEqual(200);
+    expect(cache.has('campaign:perf-204')).toBe(true);
+    expect(cache.has('campaign:perf-0')).toBe(false);
+  });
+
   it('обзор: totals и горячие точки', async () => {
     const res = await service.overview();
     expect(res.totals).toEqual({ campaigns: 2, employees: 10, targets: 3 });

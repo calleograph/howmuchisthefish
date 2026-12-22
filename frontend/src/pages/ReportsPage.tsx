@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Link, useSearchParams } from 'react-router-dom'
+import { useSearchParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { api, downloadFile, errorMessage } from '@/lib/api'
 import { Button } from '@/components/ui/button'
@@ -28,16 +28,33 @@ const FILTER_CONFIG: Record<UserStatsFilter, { label: string }> = {
   reportedPhishing: { label: 'Сообщили о фишинге' },
 }
 
+type ReportsTab = 'employees' | 'groups' | 'history'
+
 export default function ReportsPage() {
   const [searchParams, setSearchParams] = useSearchParams()
   const { from, to, setPeriod } = usePeriodParams({ defaultDays: 30 })
+  const all = !from && !to
   const rawFilter = searchParams.get('filter')
   const filterKey =
     rawFilter && Object.prototype.hasOwnProperty.call(FILTER_CONFIG, rawFilter)
       ? (rawFilter as UserStatsFilter)
       : undefined
   const filter = filterKey ? FILTER_CONFIG[filterKey] : undefined
+  const rawTab = searchParams.get('tab')
+  const tab: ReportsTab = rawTab === 'groups' || rawTab === 'history' ? rawTab : 'employees'
   const [exporting, setExporting] = useState(false)
+
+  const setTab = (value: string) => {
+    setSearchParams(
+      (prev) => {
+        const next = new URLSearchParams(prev)
+        if (value === 'groups' || value === 'history') next.set('tab', value)
+        else next.delete('tab')
+        return next
+      },
+      { replace: true },
+    )
+  }
 
   const resetFilter = () => {
     setSearchParams(
@@ -69,7 +86,7 @@ export default function ReportsPage() {
         description="Срезы по сотрудникам и группам"
         actions={
           <>
-            {filter && (
+            {tab === 'employees' && filter && (
               <div className="flex min-h-11 items-center gap-2 rounded-lg border bg-muted/30 pr-1 pl-3 text-sm">
                 <span className="text-muted-foreground">Фильтр:</span>
                 <span className="font-medium">{filter.label}</span>
@@ -90,42 +107,32 @@ export default function ReportsPage() {
         }
       />
 
-      <PeriodSelector value={{ from, to }} onChange={setPeriod} />
+      <PeriodSelector value={{ from, to }} onChange={setPeriod} allowAll />
 
       <div className="flex flex-wrap items-center gap-2">
         <Button
           variant="outline"
           className="min-h-11"
-          nativeButton={false}
-          render={<Link to={`/dashboard/groups${buildPeriodQuery(from, to)}`} />}
+          disabled={exporting}
+          title="Только завершённые кампании за период"
+          onClick={() => void handleExport()}
         >
-          Инциденты по группам
-        </Button>
-        <Button
-          variant="outline"
-          className="min-h-11"
-          nativeButton={false}
-          render={<Link to={`/dashboard/users${buildPeriodQuery(from, to)}`} />}
-        >
-          Инциденты по сотрудникам
-        </Button>
-        <Button variant="outline" className="min-h-11" disabled={exporting} onClick={() => void handleExport()}>
           <Download className="size-4" />
-          {exporting ? 'Экспорт…' : 'Экспорт сводки по кампаниям (CSV)'}
+          {exporting ? 'Экспорт…' : 'Экспорт завершённых кампаний (CSV)'}
         </Button>
       </div>
 
-      <Tabs defaultValue="employees">
+      <Tabs value={tab} onValueChange={(value) => setTab(typeof value === 'string' ? value : 'employees')}>
         <TabsList>
           <TabsTrigger value="employees">По сотрудникам</TabsTrigger>
           <TabsTrigger value="groups">По группам</TabsTrigger>
           <TabsTrigger value="history">История отчётов</TabsTrigger>
         </TabsList>
         <TabsContent value="employees">
-          <UserStatsTable key={`${from}|${to}|${filterKey ?? ''}`} from={from} to={to} filter={filterKey} />
+          <UserStatsTable from={from} to={to} all={all} filter={filterKey} />
         </TabsContent>
         <TabsContent value="groups">
-          <GroupStatsTable key={`${from}|${to}`} from={from} to={to} />
+          <GroupStatsTable from={from} to={to} all={all} />
         </TabsContent>
         <TabsContent value="history">
           <ReportHistory />
@@ -139,6 +146,7 @@ interface ReportJobRow {
   id: string
   type: string
   format: string
+  filters?: Record<string, unknown> | null
   status: 'pending' | 'running' | 'done' | 'failed'
   createdAt: string
   finishedAt: string | null
@@ -152,18 +160,50 @@ const JOB_STATUS_LABEL: Record<ReportJobRow['status'], string> = {
   failed: 'Ошибка',
 }
 
+const REPORT_TYPE_LABEL: Record<string, string> = {
+  overview: 'Обзор',
+  campaigns: 'Кампании',
+  employees: 'Сотрудники',
+  groups: 'Группы',
+  templates: 'Шаблоны',
+  pages: 'Страницы',
+  domains: 'Домены',
+  smtp: 'SMTP',
+  analytics: 'Аналитика',
+  'audit-log': 'Журнал аудита',
+}
+
+function reportFiltersText(filters: Record<string, unknown> | null | undefined) {
+  if (!filters || typeof filters !== 'object') return 'за всё время'
+  const from = typeof filters.from === 'string' ? filters.from : ''
+  const to = typeof filters.to === 'string' ? filters.to : ''
+  const parts: string[] = []
+  if (from && to) parts.push(`${from} – ${to}`)
+  else if (from) parts.push(`с ${from}`)
+  else if (to) parts.push(`по ${to}`)
+  else if (typeof filters.since === 'string' && filters.since) parts.push(`с ${filters.since}`)
+  else parts.push('за всё время')
+  for (const [key, value] of Object.entries(filters)) {
+    if (key === 'from' || key === 'to' || key === 'since') continue
+    if (typeof value === 'string' && value.trim()) parts.push(`${key}: ${value}`)
+    else if (typeof value === 'number' || typeof value === 'boolean') parts.push(`${key}: ${value}`)
+  }
+  return parts.join(' · ')
+}
+
 function ReportHistory() {
-  const { data: jobs, isLoading } = useQuery({
+  const { data: jobs, isLoading, isError, error, refetch } = useQuery({
     queryKey: ['report-jobs'],
     queryFn: () => api.get<ReportJobRow[]>('/report-jobs').then((r) => r.data),
     refetchInterval: (q) => (q.state.data?.some((j) => j.status === 'pending' || j.status === 'running') ? 2000 : false),
   })
   return (
     <Card className="overflow-visible">
-      <Table className="min-w-[560px]">
+      <Table className="min-w-[760px]">
         <TableHeader>
           <TableRow>
             <TableHead>Раздел</TableHead>
+            <TableHead>Период / условия</TableHead>
             <TableHead>Формат</TableHead>
             <TableHead>Статус</TableHead>
             <TableHead>Создан</TableHead>
@@ -173,24 +213,40 @@ function ReportHistory() {
         <TableBody>
           {isLoading && (
             <TableRow>
-              <TableCell colSpan={5} className="text-center text-muted-foreground">Загрузка…</TableCell>
+              <TableCell colSpan={6} className="py-6 text-center text-muted-foreground">Загрузка…</TableCell>
             </TableRow>
           )}
-          {!isLoading && jobs?.length === 0 && (
+          {isError && !isLoading && (
             <TableRow>
-              <TableCell colSpan={5} className="text-center text-muted-foreground">
+              <TableCell colSpan={6} className="py-6 text-center text-destructive">
+                {errorMessage(error, 'Не удалось загрузить историю отчётов')}{' '}
+                <button type="button" className="underline" onClick={() => void refetch()}>
+                  Повторить
+                </button>
+              </TableCell>
+            </TableRow>
+          )}
+          {!isLoading && !isError && jobs?.length === 0 && (
+            <TableRow>
+              <TableCell colSpan={6} className="py-6 text-center text-muted-foreground">
                 Отчётов пока не формировали — откройте любой раздел и нажмите «Отчёт».
               </TableCell>
             </TableRow>
           )}
-          {jobs?.map((j) => (
+          {!isLoading && !isError && jobs?.map((j) => (
             <TableRow key={j.id}>
-              <TableCell className="font-medium">{j.type}</TableCell>
+              <TableCell className="font-medium">{REPORT_TYPE_LABEL[j.type] ?? j.type}</TableCell>
+              <TableCell className="max-w-72 whitespace-normal text-muted-foreground">
+                {reportFiltersText(j.filters)}
+              </TableCell>
               <TableCell>{j.format.toUpperCase()}</TableCell>
-              <TableCell>
-                <Badge variant={j.status === 'failed' ? 'destructive' : 'secondary'} title={j.errorMessage ?? undefined}>
-                  {JOB_STATUS_LABEL[j.status]}
+              <TableCell className="max-w-72 whitespace-normal">
+                <Badge variant={j.status === 'failed' ? 'destructive' : 'secondary'}>
+                  {JOB_STATUS_LABEL[j.status] ?? j.status}
                 </Badge>
+                {j.status === 'failed' && j.errorMessage && (
+                  <div className="mt-1 text-xs text-destructive">{j.errorMessage}</div>
+                )}
               </TableCell>
               <TableCell>{new Date(j.createdAt).toLocaleString('ru-RU')}</TableCell>
               <TableCell className="text-right">

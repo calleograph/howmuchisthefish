@@ -51,7 +51,7 @@ export class CampaignsService {
     });
   }
 
-  async get(id: string) {
+  async get(id: string, includeTargets = true): Promise<any> {
     const campaign = await this.prisma.campaign.findFirst({
       where: { id, deletedAt: null },
       include: {
@@ -62,27 +62,35 @@ export class CampaignsService {
           select: { id: true, name: true, title: true, isArchived: true },
         },
         smtpConfig: true,
-        targets: {
-          include: {
-            employee: {
-              select: {
-                id: true,
-                email: true,
-                firstName: true,
-                lastName: true,
-                department: true,
-                position: true,
+        _count: { select: { targets: true } },
+        ...(includeTargets
+          ? {
+              targets: {
+                include: {
+                  employee: {
+                    select: {
+                      id: true,
+                      email: true,
+                      firstName: true,
+                      lastName: true,
+                      department: true,
+                      position: true,
+                    },
+                  },
+                },
               },
-            },
-          },
-        },
+            }
+          : {}),
         followUpRules: { orderBy: { createdAt: 'desc' } },
       },
     });
     if (!campaign) throw new NotFoundException('Кампания не найдена');
     const { passwordEnc, ...smtpConfigSafe } = campaign.smtpConfig;
+    const { targets, ...campaignSafe } = campaign;
     return {
-      ...campaign,
+      ...campaignSafe,
+      ...(includeTargets ? { targets } : {}),
+      targetsCount: campaign._count.targets,
       smtpConfig: { ...smtpConfigSafe, hasPassword: !!passwordEnc },
       followUps: campaign.followUpRules,
       followUpRules: undefined,
@@ -743,29 +751,44 @@ export class CampaignsService {
         status: true,
         finishedAt: true,
         _count: { select: { targets: true } },
-        events: { select: { type: true } },
       },
-      orderBy: { finishedAt: 'desc' },
+      orderBy: [{ finishedAt: 'desc' }, { id: 'desc' }],
     });
+    const ids = campaigns.map((c) => c.id);
+    const grouped = ids.length
+      ? await this.prisma.campaignEvent.groupBy({
+          by: ['campaignId', 'type'],
+          where: { campaignId: { in: ids } },
+          _count: { _all: true },
+        })
+      : [];
+    const statsByCampaign = new Map<
+      string,
+      { total: number; counts: Record<string, number> }
+    >();
+    for (const g of grouped) {
+      const entry = statsByCampaign.get(g.campaignId) ?? {
+        total: 0,
+        counts: {},
+      };
+      const count = g._count._all;
+      entry.total += count;
+      entry.counts[g.type] = count;
+      statsByCampaign.set(g.campaignId, entry);
+    }
     const header =
       'id,name,status,finishedAt,targets,events,sent,opened,clicked,submitted,reportedPhishing,submissionRate\n';
     const rows = campaigns
       .map((c) => {
+        const stat = statsByCampaign.get(c.id);
         const counts = {
-          sent: 0,
-          opened: 0,
-          clicked: 0,
-          submitted: 0,
-          reportedPhishing: 0,
+          sent: stat?.counts.EMAIL_SENT ?? 0,
+          opened: stat?.counts.EMAIL_OPENED ?? 0,
+          clicked: stat?.counts.LINK_CLICKED ?? 0,
+          submitted: stat?.counts.FORM_SUBMITTED ?? 0,
+          reportedPhishing: stat?.counts.REPORTED_PHISHING ?? 0,
         };
-        const events = c.events ?? [];
-        for (const ev of events) {
-          if (ev.type === 'EMAIL_SENT') counts.sent++;
-          if (ev.type === 'EMAIL_OPENED') counts.opened++;
-          if (ev.type === 'LINK_CLICKED') counts.clicked++;
-          if (ev.type === 'FORM_SUBMITTED') counts.submitted++;
-          if (ev.type === 'REPORTED_PHISHING') counts.reportedPhishing++;
-        }
+        const eventsTotal = stat?.total ?? 0;
         const targets = c._count?.targets ?? 0;
         const submissionRate =
           targets > 0
@@ -777,7 +800,7 @@ export class CampaignsService {
           c.status,
           c.finishedAt ? c.finishedAt.toISOString() : '',
           targets,
-          events.length,
+          eventsTotal,
           counts.sent,
           counts.opened,
           counts.clicked,
@@ -807,13 +830,13 @@ export class CampaignsService {
   }
 
   async stats(id: string) {
-    await this.get(id);
-    const [targets, sent, failed, pending, dispatches, events, total] =
+    const exists = await this.prisma.campaign.findFirst({
+      where: { id, deletedAt: null },
+      select: { id: true },
+    });
+    if (!exists) throw new NotFoundException('Кампания не найдена');
+    const [sent, failed, pending, dispatches, events, total] =
       await Promise.all([
-        this.prisma.campaignTarget.findMany({
-          where: { campaignId: id },
-          select: { id: true },
-        }),
         this.prisma.campaignEvent.count({
           where: { campaignId: id, type: 'EMAIL_SENT' },
         }),
@@ -857,7 +880,6 @@ export class CampaignsService {
     ]);
     const pct = (n: number) =>
       total > 0 ? Math.round((n / total) * 1000) / 10 : 0;
-    void targets;
     return {
       totalTargets: total,
       sent,
@@ -923,7 +945,11 @@ export class CampaignsService {
     pageSize = 50,
     search?: string,
   ) {
-    await this.get(campaignId);
+    const exists = await this.prisma.campaign.findFirst({
+      where: { id: campaignId, deletedAt: null },
+      select: { id: true },
+    });
+    if (!exists) throw new NotFoundException('Кампания не найдена');
     const take = Math.min(200, Math.max(1, Number(pageSize) || 50));
     const skip = (Math.max(1, Number(page) || 1) - 1) * take;
     const where: any = { campaignId };
@@ -958,11 +984,11 @@ export class CampaignsService {
             },
           },
           attempts: {
-            orderBy: { createdAt: 'desc' },
+            orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
             take: 10,
           },
         },
-        orderBy: { createdAt: 'asc' },
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
         skip,
         take,
       }),
@@ -972,6 +998,128 @@ export class CampaignsService {
       total,
       page: Math.max(1, Number(page) || 1),
       pageSize: take,
+    };
+  }
+
+  async listTargets(
+    campaignId: string,
+    query: {
+      search?: string;
+      onlyCaught?: string;
+      page?: string;
+      pageSize?: string;
+    } = {},
+  ) {
+    const exists = await this.prisma.campaign.findFirst({
+      where: { id: campaignId, deletedAt: null },
+      select: { id: true },
+    });
+    if (!exists) throw new NotFoundException('Кампания не найдена');
+    const parsePositive = (value: string | undefined, fallback: number) => {
+      const n = Number(value);
+      return Number.isFinite(n) && n >= 1 ? Math.floor(n) : fallback;
+    };
+    const page = parsePositive(query.page, 1);
+    const pageSize = Math.min(100, parsePositive(query.pageSize, 25));
+    const skip = (page - 1) * pageSize;
+    const where: Prisma.CampaignTargetWhereInput = { campaignId };
+    const and: Prisma.CampaignTargetWhereInput[] = [];
+    const rawSearch =
+      typeof query.search === 'string' ? query.search.trim() : '';
+    // Каждое слово запроса должно найтись хотя бы в одном поле — так
+    // «Анна Иванова» находит сотрудника, а не только одно слово.
+    for (const token of rawSearch.split(/\s+/).filter(Boolean).slice(0, 5)) {
+      and.push({
+        employee: {
+          OR: [
+            { email: { contains: token, mode: 'insensitive' } },
+            { firstName: { contains: token, mode: 'insensitive' } },
+            { lastName: { contains: token, mode: 'insensitive' } },
+            { department: { contains: token, mode: 'insensitive' } },
+          ],
+        },
+      });
+    }
+    const onlyCaught = query.onlyCaught === 'true' || query.onlyCaught === '1';
+    if (onlyCaught) {
+      and.push({ events: { some: { type: { in: [...COMPROMISED_EVENTS] } } } });
+    }
+    if (and.length) where.AND = and;
+    const [total, rows] = await this.prisma.$transaction([
+      this.prisma.campaignTarget.count({ where }),
+      this.prisma.campaignTarget.findMany({
+        where,
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+        skip,
+        take: pageSize,
+        select: {
+          id: true,
+          reviewStatus: true,
+          notifiedAt: true,
+          createdAt: true,
+          employee: {
+            select: {
+              id: true,
+              email: true,
+              firstName: true,
+              lastName: true,
+              department: true,
+              position: true,
+            },
+          },
+        },
+      }),
+    ]);
+    const pageIds = rows.map((r) => r.id);
+    const [activityRows, caughtTotal] = await Promise.all([
+      pageIds.length
+        ? this.prisma.campaignEvent.findMany({
+            where: {
+              campaignId,
+              targetId: { in: pageIds },
+              type: {
+                in: [
+                  'EMAIL_OPENED',
+                  'LINK_CLICKED',
+                  'FORM_SUBMITTED',
+                  'REPORTED_PHISHING',
+                ],
+              },
+            },
+            select: { targetId: true, type: true },
+            distinct: ['targetId', 'type'],
+          })
+        : Promise.resolve([]),
+      this.prisma.campaignTarget.count({
+        where: {
+          campaignId,
+          events: { some: { type: { in: [...COMPROMISED_EVENTS] } } },
+        },
+      }),
+    ]);
+    const activityByTarget = new Map<string, Set<string>>();
+    for (const row of activityRows) {
+      const set = activityByTarget.get(row.targetId) ?? new Set<string>();
+      set.add(row.type);
+      activityByTarget.set(row.targetId, set);
+    }
+    return {
+      items: rows.map((row) => {
+        const types = activityByTarget.get(row.id);
+        return {
+          ...row,
+          activity: {
+            opened: !!types?.has('EMAIL_OPENED'),
+            clicked: !!types?.has('LINK_CLICKED'),
+            submitted: !!types?.has('FORM_SUBMITTED'),
+            reported: !!types?.has('REPORTED_PHISHING'),
+          },
+        };
+      }),
+      total,
+      page,
+      pageSize,
+      caughtTotal,
     };
   }
 
