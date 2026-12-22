@@ -15,7 +15,7 @@
 - [x] Миграция `20261222090000_v1_4_perf_indexes`: применена на `hmf_e2e_a/b/c`, `hmf_load`, dev-БД; 7/7 индексов реально созданы
 - [x] `docs/openapi.json` перегенерирован: `info.version=1.4.0`, 143 пути, добавлены `all`, `/api/campaigns/{id}/targets`, `includeTargets`, `limit`
 - [x] Версия согласована: `VERSION` = `CHANGELOG.md` = `backend/frontend/screenshot-service package.json` + lock = `1.4.0`
-- [x] `scripts/ci/private_data_scan.sh` — passed; gitleaks 8.24.3 — no leaks; npm audit high/critical — 0 (backend 49 moderate, R-04; frontend 0)
+- [x] `scripts/ci/private_data_scan.sh` — passed; gitleaks 8.24.3 — no leaks; npm audit high/critical — 0 (backend 46 moderate, R-04; frontend 0; high-advisory parse5 закрыт overrides 8.1.1)
 - [x] Независимая проверка (verifier): PASS по backend/frontend/контрактам; замечания P2 закрыты (отчёт аудита, e2e-пробелы), повторная проверка — см. `V1.4_LOG.md`
 - [x] Независимое ревью (reviewer): P1 (IP в отчёте аудита для AUDITOR) и P2 (фильтры отчёта) исправлены; повторное ревью — см. `V1.4_LOG.md`
 - [x] Нагрузочный замер (10 000 сотрудников / 30 000 целей / 100 000 событий, 12 прогонов): p95 `user-stats` 5160 → 857 мс, `timeline` 1408 → 148 мс, `group-stats` 791 → 389 мс, `export/stats` 870 → 53 мс; RSS 2178 → 1647 МБ (пик 1654) — `V1.4_SELF_ANALYSIS.md`

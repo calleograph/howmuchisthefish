@@ -5,6 +5,11 @@ jest.mock('@nestjs/config', () => ({
 jest.mock('../auth/auth.service', () => ({
   AuthService: class AuthService {},
 }));
+// mjml-render тянет ESM-зависимость parse5 8.x (обновлена из-за advisory);
+// в этом unit-тесте рендер замокан и передаётся в конструктор.
+jest.mock('./mjml-render.service', () => ({
+  MjmlRenderService: class MjmlRenderService {},
+}));
 
 import { TemplatesService } from './templates.service';
 
