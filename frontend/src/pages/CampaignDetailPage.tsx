@@ -836,7 +836,7 @@ export default function CampaignDetailPage() {
                             <SelectValue>
                               {(v: string) =>
                                 v === "CLICKED"
-                                  ? "Введшие данные и перешедшие по ссылке"
+                                  ? "Введшие данные или перешедшие по ссылке"
                                   : "Только введшие данные"
                               }
                             </SelectValue>
@@ -846,7 +846,7 @@ export default function CampaignDetailPage() {
                               Только введшие данные
                             </SelectItem>
                             <SelectItem value="CLICKED">
-                              Введшие данные и перешедшие по ссылке
+                              Введшие данные или перешедшие по ссылке
                             </SelectItem>
                           </SelectContent>
                         </Select>
@@ -983,17 +983,19 @@ export default function CampaignDetailPage() {
               <Send className="size-4" /> Уведомления после кампании
             </CardTitle>
             <CardDescription>
-              Письмо «вы попали на фишинг» со ссылкой на курс — сотрудникам,
-              введшим данные.
+              Письмо «вы попали на фишинг» со ссылкой на курс после завершения
+              кампании.
               {campaign
                 ? ` ${campaign.postCampaignNotify ? "Включены" : "Выключены"} · аудитория: ${
                     campaign.postCampaignAudience === "CLICKED"
-                      ? "введшие данные и перешедшие по ссылке"
-                      : "введшие данные"
+                      ? "введшие данные или перешедшие по ссылке"
+                      : "только введшие данные"
                   }.`
                 : ""}
               {stats
-                ? ` Отправлено: ${stats.notifiedTargets} из ${stats.submittedTargets}.`
+                ? campaign?.postCampaignAudience === "CLICKED"
+                  ? ` Уведомлено получателей: ${stats.notifiedTargets}.`
+                  : ` Уведомлено: ${stats.notifiedTargets} из ${stats.submittedTargets} введших данные.`
                 : ""}
             </CardDescription>
           </div>
@@ -1024,9 +1026,7 @@ export default function CampaignDetailPage() {
       {postActions.length > 0 && (
         <Card className="order-7">
           <CardHeader className="pb-2">
-            <CardTitle className="text-base">
-              Действия после кампании
-            </CardTitle>
+            <CardTitle className="text-base">Действия после кампании</CardTitle>
           </CardHeader>
           <CardContent className="flex flex-wrap gap-2">
             {postActions.map((a, i) => (
@@ -1073,226 +1073,229 @@ export default function CampaignDetailPage() {
           </Button>
         </CardHeader>
         {dispatchVisible && (
-        <CardContent className="flex flex-col gap-4">
-          <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
-            <Select
-              value={dispatchFilter}
-              onValueChange={(v) => {
-                setDispatchFilter(v ?? "ALL");
-                setDispatchPage(1);
-                setSelectedDispatchIds(new Set());
-              }}
-            >
-              <SelectTrigger
-                className="w-full sm:w-[190px]"
-                aria-label="Фильтр статуса доставки"
+          <CardContent className="flex flex-col gap-4">
+            <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
+              <Select
+                value={dispatchFilter}
+                onValueChange={(v) => {
+                  setDispatchFilter(v ?? "ALL");
+                  setDispatchPage(1);
+                  setSelectedDispatchIds(new Set());
+                }}
               >
-                <SelectValue>
-                  {(v: string) =>
-                    v === "ALL"
-                      ? "Все статусы"
-                      : (DISPATCH_STATE_LABEL[v] ?? v)
-                  }
-                </SelectValue>
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="ALL">Все статусы</SelectItem>
-                {Object.entries(DISPATCH_STATE_LABEL).map(([value, label]) => (
-                  <SelectItem key={value} value={value}>
-                    {label}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-            <Input
-              value={dispatchSearch}
-              onChange={(e) => {
-                setDispatchSearch(e.target.value);
-                setDispatchPage(1);
-                setSelectedDispatchIds(new Set());
-              }}
-              placeholder="Поиск по email или ФИО"
-              aria-label="Поиск по доставкам"
-              className="w-full sm:max-w-[260px]"
-            />
-            {canRetry && status === "RUNNING" && (
-              <>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => batchRetry.mutate([...selectedDispatchIds])}
-                  disabled={
-                    selectedDispatchIds.size === 0 || batchRetry.isPending
-                  }
+                <SelectTrigger
+                  className="w-full sm:w-[190px]"
+                  aria-label="Фильтр статуса доставки"
                 >
-                  <RotateCcw className="size-3.5" /> Повторить выбранные (
-                  {selectedDispatchIds.size})
-                </Button>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => batchRetry.mutate([])}
-                  disabled={batchRetry.isPending}
-                >
-                  Повторить все ошибки/неопределённые
-                </Button>
-              </>
-            )}
-          </div>
-          <div className="overflow-x-auto">
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead className="w-8" />
-                  <TableHead>Получатель</TableHead>
-                  <TableHead>Статус</TableHead>
-                  <TableHead>Попыток</TableHead>
-                  <TableHead>Ошибка</TableHead>
-                  <TableHead>Отправлено</TableHead>
-                  <TableHead />
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {dispatches?.rows?.map((d: any) => {
-                  const selectable =
-                    canRetry &&
-                    status === "RUNNING" &&
-                    ["FAILED", "UNCERTAIN"].includes(d.state);
-                  const lastAttempt = d.attempts?.[0];
-                  return (
-                    <TableRow key={d.id}>
-                      <TableCell>
-                        <input
-                          type="checkbox"
-                          className="size-4 accent-primary"
-                          aria-label={`Выбрать доставку ${d.target?.employee?.email ?? d.id}`}
-                          checked={selectedDispatchIds.has(d.id)}
-                          disabled={!selectable}
-                          onChange={() => toggleDispatch(d.id)}
-                        />
-                      </TableCell>
-                      <TableCell className="text-sm">
-                        {d.target?.employee?.email ?? "—"}
-                      </TableCell>
-                      <TableCell>
-                        <Badge
-                          variant={
-                            d.state === "SENT"
-                              ? "secondary"
-                              : d.state === "FAILED" || d.state === "UNCERTAIN"
-                                ? "destructive"
-                                : "outline"
-                          }
-                          title={d.state}
-                        >
-                          {DISPATCH_STATE_LABEL[d.state] ?? d.state}
-                        </Badge>
-                      </TableCell>
-                      <TableCell>
-                        <span className="tabular-nums">{d.attemptCount}</span>
-                        {lastAttempt && (
-                          <span
-                            className="block text-[11px] text-muted-foreground"
-                            title={lastAttempt.outcome}
+                  <SelectValue>
+                    {(v: string) =>
+                      v === "ALL"
+                        ? "Все статусы"
+                        : (DISPATCH_STATE_LABEL[v] ?? v)
+                    }
+                  </SelectValue>
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="ALL">Все статусы</SelectItem>
+                  {Object.entries(DISPATCH_STATE_LABEL).map(
+                    ([value, label]) => (
+                      <SelectItem key={value} value={value}>
+                        {label}
+                      </SelectItem>
+                    ),
+                  )}
+                </SelectContent>
+              </Select>
+              <Input
+                value={dispatchSearch}
+                onChange={(e) => {
+                  setDispatchSearch(e.target.value);
+                  setDispatchPage(1);
+                  setSelectedDispatchIds(new Set());
+                }}
+                placeholder="Поиск по email или ФИО"
+                aria-label="Поиск по доставкам"
+                className="w-full sm:max-w-[260px]"
+              />
+              {canRetry && status === "RUNNING" && (
+                <>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => batchRetry.mutate([...selectedDispatchIds])}
+                    disabled={
+                      selectedDispatchIds.size === 0 || batchRetry.isPending
+                    }
+                  >
+                    <RotateCcw className="size-3.5" /> Повторить выбранные (
+                    {selectedDispatchIds.size})
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => batchRetry.mutate([])}
+                    disabled={batchRetry.isPending}
+                  >
+                    Повторить все ошибки/неопределённые
+                  </Button>
+                </>
+              )}
+            </div>
+            <div className="overflow-x-auto">
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead className="w-8" />
+                    <TableHead>Получатель</TableHead>
+                    <TableHead>Статус</TableHead>
+                    <TableHead>Попыток</TableHead>
+                    <TableHead>Ошибка</TableHead>
+                    <TableHead>Отправлено</TableHead>
+                    <TableHead />
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {dispatches?.rows?.map((d: any) => {
+                    const selectable =
+                      canRetry &&
+                      status === "RUNNING" &&
+                      ["FAILED", "UNCERTAIN"].includes(d.state);
+                    const lastAttempt = d.attempts?.[0];
+                    return (
+                      <TableRow key={d.id}>
+                        <TableCell>
+                          <input
+                            type="checkbox"
+                            className="size-4 accent-primary"
+                            aria-label={`Выбрать доставку ${d.target?.employee?.email ?? d.id}`}
+                            checked={selectedDispatchIds.has(d.id)}
+                            disabled={!selectable}
+                            onChange={() => toggleDispatch(d.id)}
+                          />
+                        </TableCell>
+                        <TableCell className="text-sm">
+                          {d.target?.employee?.email ?? "—"}
+                        </TableCell>
+                        <TableCell>
+                          <Badge
+                            variant={
+                              d.state === "SENT"
+                                ? "secondary"
+                                : d.state === "FAILED" ||
+                                    d.state === "UNCERTAIN"
+                                  ? "destructive"
+                                  : "outline"
+                            }
+                            title={d.state}
                           >
-                            {ATTEMPT_OUTCOME_LABEL[lastAttempt.outcome] ??
-                              lastAttempt.outcome}
-                            {lastAttempt.comment
-                              ? `: ${lastAttempt.comment}`
-                              : ""}
-                          </span>
-                        )}
-                      </TableCell>
-                      <TableCell className="max-w-[240px] truncate text-xs text-muted-foreground">
-                        {d.lastError ?? "—"}
-                      </TableCell>
-                      <TableCell className="text-xs text-muted-foreground">
-                        {d.sentAt
-                          ? new Date(d.sentAt).toLocaleString("ru-RU")
-                          : "—"}
-                      </TableCell>
-                      <TableCell className="text-right">
-                        <div className="flex flex-wrap justify-end gap-1.5">
-                          {canRetry &&
-                            status === "RUNNING" &&
-                            ["FAILED", "UNCERTAIN"].includes(d.state) && (
-                              <Button
-                                variant="outline"
-                                size="sm"
-                                onClick={() => retryDispatch.mutate(d.id)}
-                                disabled={retryDispatch.isPending}
-                              >
-                                <RotateCcw className="size-3.5" /> Повторить
-                              </Button>
-                            )}
-                          {canRetry &&
-                            ["FAILED", "UNCERTAIN"].includes(d.state) && (
-                              <Button
-                                variant="ghost"
-                                size="sm"
-                                onClick={() => {
-                                  setReconcileDispatchId(d.id);
-                                  setReconcileEvidence("");
-                                }}
-                              >
-                                Отметить отправленной
-                              </Button>
-                            )}
-                        </div>
+                            {DISPATCH_STATE_LABEL[d.state] ?? d.state}
+                          </Badge>
+                        </TableCell>
+                        <TableCell>
+                          <span className="tabular-nums">{d.attemptCount}</span>
+                          {lastAttempt && (
+                            <span
+                              className="block text-[11px] text-muted-foreground"
+                              title={lastAttempt.outcome}
+                            >
+                              {ATTEMPT_OUTCOME_LABEL[lastAttempt.outcome] ??
+                                lastAttempt.outcome}
+                              {lastAttempt.comment
+                                ? `: ${lastAttempt.comment}`
+                                : ""}
+                            </span>
+                          )}
+                        </TableCell>
+                        <TableCell className="max-w-[240px] truncate text-xs text-muted-foreground">
+                          {d.lastError ?? "—"}
+                        </TableCell>
+                        <TableCell className="text-xs text-muted-foreground">
+                          {d.sentAt
+                            ? new Date(d.sentAt).toLocaleString("ru-RU")
+                            : "—"}
+                        </TableCell>
+                        <TableCell className="text-right">
+                          <div className="flex flex-wrap justify-end gap-1.5">
+                            {canRetry &&
+                              status === "RUNNING" &&
+                              ["FAILED", "UNCERTAIN"].includes(d.state) && (
+                                <Button
+                                  variant="outline"
+                                  size="sm"
+                                  onClick={() => retryDispatch.mutate(d.id)}
+                                  disabled={retryDispatch.isPending}
+                                >
+                                  <RotateCcw className="size-3.5" /> Повторить
+                                </Button>
+                              )}
+                            {canRetry &&
+                              ["FAILED", "UNCERTAIN"].includes(d.state) && (
+                                <Button
+                                  variant="ghost"
+                                  size="sm"
+                                  onClick={() => {
+                                    setReconcileDispatchId(d.id);
+                                    setReconcileEvidence("");
+                                  }}
+                                >
+                                  Отметить отправленной
+                                </Button>
+                              )}
+                          </div>
+                        </TableCell>
+                      </TableRow>
+                    );
+                  })}
+                  {dispatches?.rows?.length === 0 && (
+                    <TableRow>
+                      <TableCell
+                        colSpan={7}
+                        className="text-center text-muted-foreground"
+                      >
+                        Доставок не найдено
                       </TableCell>
                     </TableRow>
-                  );
-                })}
-                {dispatches?.rows?.length === 0 && (
-                  <TableRow>
-                    <TableCell
-                      colSpan={7}
-                      className="text-center text-muted-foreground"
-                    >
-                      Доставок не найдено
-                    </TableCell>
-                  </TableRow>
-                )}
-              </TableBody>
-            </Table>
-          </div>
-          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
-            <span>
-              Всего: {dispatches?.total ?? 0} · страница{" "}
-              {dispatches?.page ?? dispatchPage}
-              {dispatches?.pageSize ? ` · по ${dispatches.pageSize}` : ""}
-            </span>
-            <div className="flex gap-2">
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={dispatchPage <= 1}
-                onClick={() => {
-                  setDispatchPage((p) => Math.max(1, p - 1));
-                  setSelectedDispatchIds(new Set());
-                }}
-              >
-                Назад
-              </Button>
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={
-                  !dispatches ||
-                  (dispatches.page ?? dispatchPage) *
-                    (dispatches.pageSize ?? 20) >=
-                    (dispatches.total ?? 0)
-                }
-                onClick={() => {
-                  setDispatchPage((p) => p + 1);
-                  setSelectedDispatchIds(new Set());
-                }}
-              >
-                Вперёд
-              </Button>
+                  )}
+                </TableBody>
+              </Table>
             </div>
-          </div>
-        </CardContent>
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+              <span>
+                Всего: {dispatches?.total ?? 0} · страница{" "}
+                {dispatches?.page ?? dispatchPage}
+                {dispatches?.pageSize ? ` · по ${dispatches.pageSize}` : ""}
+              </span>
+              <div className="flex gap-2">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={dispatchPage <= 1}
+                  onClick={() => {
+                    setDispatchPage((p) => Math.max(1, p - 1));
+                    setSelectedDispatchIds(new Set());
+                  }}
+                >
+                  Назад
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={
+                    !dispatches ||
+                    (dispatches.page ?? dispatchPage) *
+                      (dispatches.pageSize ?? 20) >=
+                      (dispatches.total ?? 0)
+                  }
+                  onClick={() => {
+                    setDispatchPage((p) => p + 1);
+                    setSelectedDispatchIds(new Set());
+                  }}
+                >
+                  Вперёд
+                </Button>
+              </div>
+            </div>
+          </CardContent>
         )}
       </Card>
 
@@ -1528,106 +1531,112 @@ export default function CampaignDetailPage() {
                 </TableRow>
               ) : (
                 <>
-              {targetItems.map((t) => {
-                const submitted = !!t.activity?.submitted;
-                const clicked = !!t.activity?.clicked;
-                const opened = !!t.activity?.opened;
-                const reported = !!t.activity?.reported;
-                return (
-                  <TableRow
-                    key={t.id}
-                    className={
-                      submitted
-                        ? "bg-destructive/5"
-                        : clicked
-                          ? "bg-warning/5"
-                          : undefined
-                    }
-                  >
-                    <TableCell>
-                      <div className="font-medium">
-                        {t.employee
-                          ? `${t.employee.firstName} ${t.employee.lastName}`
-                          : "—"}
-                      </div>
-                      <div className="text-xs text-muted-foreground">
-                        {t.employee?.email ?? "—"}
-                      </div>
-                    </TableCell>
-                    <TableCell className="text-sm">
-                      {t.employee?.department ?? "Не определено"}
-                    </TableCell>
-                    <TableCell>
-                      <div className="flex flex-wrap gap-1">
-                        {submitted && (
-                          <Badge variant="destructive">Ввёл данные</Badge>
-                        )}
-                        {clicked && (
-                          <Badge variant="secondary">Перешёл по ссылке</Badge>
-                        )}
-                        {opened && !clicked && !submitted && (
-                          <Badge variant="outline">Открыл письмо</Badge>
-                        )}
-                        {reported && (
-                          <Badge className="bg-success text-success-foreground">
-                            Сообщил о фишинге
+                  {targetItems.map((t) => {
+                    const submitted = !!t.activity?.submitted;
+                    const clicked = !!t.activity?.clicked;
+                    const opened = !!t.activity?.opened;
+                    const reported = !!t.activity?.reported;
+                    return (
+                      <TableRow
+                        key={t.id}
+                        className={
+                          submitted
+                            ? "bg-destructive/5"
+                            : clicked
+                              ? "bg-warning/5"
+                              : undefined
+                        }
+                      >
+                        <TableCell>
+                          <div className="font-medium">
+                            {t.employee
+                              ? `${t.employee.firstName} ${t.employee.lastName}`
+                              : "—"}
+                          </div>
+                          <div className="text-xs text-muted-foreground">
+                            {t.employee?.email ?? "—"}
+                          </div>
+                        </TableCell>
+                        <TableCell className="text-sm">
+                          {t.employee?.department ?? "Не определено"}
+                        </TableCell>
+                        <TableCell>
+                          <div className="flex flex-wrap gap-1">
+                            {submitted && (
+                              <Badge variant="destructive">Ввёл данные</Badge>
+                            )}
+                            {clicked && (
+                              <Badge variant="secondary">
+                                Перешёл по ссылке
+                              </Badge>
+                            )}
+                            {opened && !clicked && !submitted && (
+                              <Badge variant="outline">Открыл письмо</Badge>
+                            )}
+                            {reported && (
+                              <Badge className="bg-success text-success-foreground">
+                                Сообщил о фишинге
+                              </Badge>
+                            )}
+                            {!submitted && !clicked && !opened && !reported && (
+                              <span className="text-muted-foreground">—</span>
+                            )}
+                          </div>
+                        </TableCell>
+                        <TableCell>
+                          <Badge
+                            variant={
+                              t.reviewStatus === "ACTIVE"
+                                ? "destructive"
+                                : t.reviewStatus === "INACTIVE"
+                                  ? "secondary"
+                                  : "outline"
+                            }
+                          >
+                            {REVIEW_STATUS_LABEL[
+                              t.reviewStatus ?? "UNREVIEWED"
+                            ] ??
+                              t.reviewStatus ??
+                              "Не проверен"}
                           </Badge>
-                        )}
-                        {!submitted && !clicked && !opened && !reported && (
-                          <span className="text-muted-foreground">—</span>
-                        )}
-                      </div>
-                    </TableCell>
-                    <TableCell>
-                      <Badge
-                        variant={
-                          t.reviewStatus === "ACTIVE"
-                            ? "destructive"
-                            : t.reviewStatus === "INACTIVE"
-                              ? "secondary"
-                              : "outline"
-                        }
+                        </TableCell>
+                        <TableCell className="text-xs text-muted-foreground">
+                          {t.notifiedAt
+                            ? new Date(t.notifiedAt).toLocaleString("ru-RU")
+                            : "—"}
+                        </TableCell>
+                        <TableCell className="text-right">
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            className="min-h-11"
+                            nativeButton={false}
+                            render={
+                              <Link
+                                to={`/campaigns/${id}/participants/${t.id}`}
+                              />
+                            }
+                          >
+                            Активность
+                          </Button>
+                        </TableCell>
+                      </TableRow>
+                    );
+                  })}
+                  {targetItems.length === 0 && (
+                    <TableRow>
+                      <TableCell
+                        colSpan={6}
+                        className="text-center text-muted-foreground"
                       >
-                        {REVIEW_STATUS_LABEL[t.reviewStatus ?? "UNREVIEWED"] ??
-                          t.reviewStatus ??
-                          "Не проверен"}
-                      </Badge>
-                    </TableCell>
-                    <TableCell className="text-xs text-muted-foreground">
-                      {t.notifiedAt
-                        ? new Date(t.notifiedAt).toLocaleString("ru-RU")
-                        : "—"}
-                    </TableCell>
-                    <TableCell className="text-right">
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        className="min-h-11"
-                        nativeButton={false}
-                        render={
-                          <Link to={`/campaigns/${id}/participants/${t.id}`} />
-                        }
-                      >
-                        Активность
-                      </Button>
-                    </TableCell>
-                  </TableRow>
-                );
-              })}
-              {targetItems.length === 0 && (
-                <TableRow>
-                  <TableCell
-                    colSpan={6}
-                    className="text-center text-muted-foreground"
-                  >
-                    {targetSearch.trim()
-                      ? "Ничего не найдено"
-                      : onlyCaught
-                        ? "Пока никто не перешёл по ссылке и не ввёл данные"
-                        : "Участников нет"}
-                  </TableCell>
-                </TableRow>
-              )}
+                        {targetSearch.trim()
+                          ? "Ничего не найдено"
+                          : onlyCaught
+                            ? "Пока никто не перешёл по ссылке и не ввёл данные"
+                            : "Участников нет"}
+                      </TableCell>
+                    </TableRow>
+                  )}
                 </>
               )}
             </TableBody>
@@ -1748,8 +1757,8 @@ export default function CampaignDetailPage() {
           {eventsList.length > 0 && (
             <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
               <span>
-                Показаны последние {visibleEvents.length} из{" "}
-                {eventsList.length} загруженных событий
+                Показаны последние {visibleEvents.length} из {eventsList.length}{" "}
+                загруженных событий
               </span>
               {eventsList.length > 10 && (
                 <Button

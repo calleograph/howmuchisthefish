@@ -162,6 +162,7 @@ export class AnalyticsService {
             firstName: true,
             lastName: true,
             department: true,
+            isActive: true,
           },
         },
         events: {
@@ -222,6 +223,8 @@ export class AnalyticsService {
         opened: number;
       }
     >();
+    const deptEmpIds = new Map<string, Set<string>>();
+    const deptSubEmpIds = new Map<string, Set<string>>();
     const geoMap = new Map<
       string,
       {
@@ -255,6 +258,8 @@ export class AnalyticsService {
       };
       deptEntry.total++;
       deptMap.set(dept, deptEntry);
+      if (!deptEmpIds.has(dept)) deptEmpIds.set(dept, new Set());
+      deptEmpIds.get(dept)!.add(em?.id ?? t.id);
 
       const has = (type: string) => t.events.some((e) => e.type === type);
       const hasOpened = has('EMAIL_OPENED');
@@ -279,6 +284,8 @@ export class AnalyticsService {
       if (submitted) {
         actionCounts.submitted++;
         deptEntry.submitted++;
+        if (!deptSubEmpIds.has(dept)) deptSubEmpIds.set(dept, new Set());
+        deptSubEmpIds.get(dept)!.add(em?.id ?? t.id);
       }
       if (hasWarning) actionCounts.warningViewed++;
       if (hasCourse) actionCounts.courseViewed++;
@@ -379,12 +386,28 @@ export class AnalyticsService {
     const totalTargets = targets.length;
     const pct = (n: number) =>
       totalTargets > 0 ? Math.round((n / totalTargets) * 1000) / 10 : 0;
+    // В дашборде одной кампании сотрудник встречается один раз (цель); в общем
+    // «Обзоре» цели разных кампаний повторяют одного сотрудника — считаем
+    // уникальных сотрудников подразделения, чтобы «N из M» не превышало штат.
+    const uniqueDeptPeople = !scope.campaignId;
     const departments = [...deptMap.values()]
-      .map((d) => ({
-        ...d,
-        // Доля внутри подразделения (а не от всех участников кампании).
-        rate: d.total > 0 ? Math.round((d.submitted / d.total) * 1000) / 10 : 0,
-      }))
+      .map((d) => {
+        const total = uniqueDeptPeople
+          ? (deptEmpIds.get(d.department)?.size ?? 0)
+          : d.total;
+        const submitted = uniqueDeptPeople
+          ? (deptSubEmpIds.get(d.department)?.size ?? 0)
+          : d.submitted;
+        return {
+          department: d.department,
+          total,
+          submitted,
+          clicked: d.clicked,
+          opened: d.opened,
+          // Доля внутри подразделения (а не от всех участников кампании).
+          rate: total > 0 ? Math.round((submitted / total) * 1000) / 10 : 0,
+        };
+      })
       .sort((a, b) => b.submitted - a.submitted || b.total - a.total);
     const cities = [...geoMap.values()]
       .map((g) => ({
@@ -516,6 +539,7 @@ export class AnalyticsService {
         firstName?: string | null;
         lastName?: string | null;
         department?: string | null;
+        isActive?: boolean | null;
       } | null;
       events: Array<{ type: string; createdAt: Date | string }>;
     }>,
@@ -661,9 +685,16 @@ export class AnalyticsService {
       )
       .slice(0, 20);
 
-    const sentTargets = targets.filter((t) =>
-      t.events.some((ev) => ev.type === 'EMAIL_SENT'),
-    ).length;
+    // Покрытие — доля активных сотрудников с отправленным письмом: один
+    // сотрудник учитывается один раз, даже если цель есть в нескольких
+    // кампаниях периода; деактивированные сотрудники не входят в обе части.
+    const sentEmpIds = new Set<string>();
+    for (const t of targets) {
+      const emId = t.employee?.id;
+      if (!emId || t.employee?.isActive === false) continue;
+      if (t.events.some((ev) => ev.type === 'EMAIL_SENT')) sentEmpIds.add(emId);
+    }
+    const sentTargets = Math.min(activeEmployees, sentEmpIds.size);
     const coverage = {
       sentTargets,
       activeEmployees,

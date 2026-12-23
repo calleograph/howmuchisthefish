@@ -1,6 +1,6 @@
 # Эксплуатация (runbook)
 
-HowMuchIsTheFish v1.0. Целевая конфигурация пилота — одна ВМ с Docker Compose (ADR-0001); рекомендации по масштабированию и HA — в конце.
+HowMuchIsTheFish v1.4.1 (актуализировано 23.12.2026). Штатная конфигурация — одна ВМ с Docker Compose (ADR-0001); рекомендации по масштабированию и HA — в конце. Статьи для читателя также опубликованы в [GitHub Wiki](https://github.com/calleograph/howmuchisthefish/wiki).
 
 ## 1. Состав и порты
 
@@ -13,28 +13,30 @@ HowMuchIsTheFish v1.0. Целевая конфигурация пилота — 
 | `screenshot-service` (профиль `screenshots`) | Playwright/Chromium: превью и клонирование страниц | нет | — |
 | `mailpit` (только dev) | Тестовый SMTP и веб-интерфейс | `127.0.0.1:1025`, `127.0.0.1:8025` | — |
 
-Проверка состояния: `docker compose -f deployment/compose.yml -f deployment/compose.<mode>.yml ps` (файл выбирается по `TLS_MODE` в `deployment/.env`; `TLS_MODE=caddy` → `compose.caddy.yml`, `external` → `compose.external-proxy.yml`).
+Проверка состояния (из каталога `deployment/`): `docker compose -f compose.yml -f compose.caddy.yml ps` при `TLS_MODE=caddy` или `docker compose -f compose.yml -f compose.external-proxy.yml ps` при `TLS_MODE=external`. Имена override-файлов выбираются по `TLS_MODE` в `deployment/.env` (`caddy` → `compose.caddy.yml`, `external` → `compose.external-proxy.yml`, а не `compose.external.yml`). Для профиля скрапера команды `up` выполняются с флагом `--profile screenshots`.
 
 ## 2. Обновление версии
 
 ### 2.1 Из веб-интерфейса (root-helper)
 
 1. «Настройки → Обновление» → «Проверить обновления». Root-helper (`howmuchisthefish-updater.timer`, systemd) читает `version_info.json` из каталога обмена `/var/lib/howmuchisthefish/updater` (права `700`, владелец uid 10001) и сверяет с GitHub Releases (`SAP_GITHUB_REPO`).
-2. «Обновить» → root-helper (`scripts/root-helper/apply_update.sh`) выполняет: шифрованный бэкап (`--password-file /var/lib/howmuchisthefish/backup.key`, root-only) → `git checkout vX` → `docker compose build` → `prisma migrate deploy` → `docker compose up -d` → healthcheck 60 с.
+2. «Обновить до …» (вкладка и кнопка видны роли `ADMIN` — право `admin:update`) → root-helper (`scripts/root-helper/apply_update.sh`) выполняет: шифрованный бэкап (`--password-file /var/lib/howmuchisthefish/backup.key`, root-only) → `git checkout vX` → `docker compose build` → `prisma migrate deploy` → `docker compose up -d` → healthcheck 60 с.
 3. При сбое миграции или healthcheck — автоматический откат: `git checkout` предыдущей версии, пересборка, `restore.sh --force --password-file ...` (БД + storage + `.env`), повторный запуск и запись результата в `history.ndjson`/`report.json`.
 4. Все шаги и результат видны в UI и в `update.log` каталога обмена.
 
 ### 2.2 Вручную (CLI)
 
 ```bash
-cd /opt/howmuchisthefish      # каталог установки
-source scripts/lib/composelib.sh
-COMPOSE="docker compose $(hmf_compose_files "$PWD/deployment")"
-bash scripts/backup.sh --label "pre-update-$(cat VERSION)"        # сохраните пароль из вывода
-git fetch --tags && git checkout vX
-(cd deployment && $COMPOSE --profile screenshots build)
-(cd deployment && $COMPOSE run --rm backend npx prisma migrate deploy)
-(cd deployment && $COMPOSE up -d)
+cd /opt/howmuchisthefish/deployment    # каталог deployment установки
+source ../scripts/lib/composelib.sh
+COMPOSE=(docker compose $(hmf_compose_files "$PWD"))   # -f compose.yml + нужный override
+sudo bash ../scripts/backup.sh --label "pre-update-$(cat ../VERSION)" --password-file /var/lib/howmuchisthefish/backup.key
+sudo bash ../scripts/verify-backup.sh ../backups/<созданный-архив>.tar.gz.enc --password-file /var/lib/howmuchisthefish/backup.key
+(cd .. && git fetch --tags && git checkout vX)        # например v1.4.1
+"${COMPOSE[@]}" --profile screenshots build           # или без --profile, если скрапер не используется
+"${COMPOSE[@]}" run --rm backend npx prisma migrate deploy   # обязательно: up -d --build миграции сам НЕ применяет
+"${COMPOSE[@]}" up -d
+"${COMPOSE[@]}" --profile screenshots up -d           # если используется скрапер
 curl -fsS https://<DOMAIN>/health
 ```
 
@@ -70,13 +72,15 @@ curl -fsS https://<DOMAIN>/health
 
 Восстановление проверяется регулярно (рекомендуется ежемесячно и после изменений схемы/обновлений) **не на production-хосте**, а на отдельной ВМ/стенде или изолированной копии проекта с другим `COMPOSE_PROJECT_NAME`, свободными портами и отдельными томами.
 
-1. **Проверить архив на исходном хосте (без восстановления):** `./scripts/verify-backup.sh backups/<архив>.tar.gz.enc --password-file /var/lib/howmuchisthefish/backup.key` — `exit 0`, зафиксировать `manifest` (label/createdAt/version), БД и список таблиц. Если проверка не прошла — разбираться до drill.
-2. **Подготовить отдельный стенд:** скопировать на него архив и ключ защищённым каналом (не в репозиторий), развернуть/скопировать проект в отдельный каталог (например `/opt/hmf-restore-drill`), в `deployment/.env` задать уникальный `COMPOSE_PROJECT_NAME=hmf-drill`, свободные `BACKEND_PORT`/`FRONTEND_PORT`, `TLS_MODE=external` (без 80/443), при необходимости `COOKIE_SECURE=false` для HTTP. Собрать/подтянуть образы backend и поднять только БД: `docker compose -f deployment/compose.yml -f deployment/compose.external-proxy.yml up -d postgres` (из каталога проекта; при `TLS_MODE=external` compose-файлы выбираются автоматически).
-3. **Восстановить:** `./scripts/restore.sh <архив>.tar.gz.enc --force --password-file <путь-к-ключу>`; замерить время выполнения (RTO).
-4. **Проверить результат:** `curl -fsS http://127.0.0.1:8080/health` → `{"status":"ok",...}`; войти администратором; сверить количество кампаний/сотрудников/событий и последние записи с ожидаемыми на момент бэкапа (`docker compose ... exec -T postgres psql -U sap -d sap -c "SELECT count(*) FROM campaigns;"` и т.п.); проверить файлы в томе `app-storage` (`docker run --rm -v hmf-drill_app-storage:/data alpine ls -la /data`) и версию из manifest.
-5. **Зафиксировать и убрать:** записать в журнал дату, имя архива, `createdAt` (RPO = время от `createdAt` до инцидента/восстановления), фактический RTO, результат проверок и замечания. Удалить стенд: `docker compose -p hmf-drill -f deployment/compose.yml -f deployment/compose.external-proxy.yml down -v`; удалить временные копии архива/ключа и распакованные данные со стенда.
+1. **Проверить архив на исходном хосте (без восстановления):** `./scripts/verify-backup.sh backups/<архив>.tar.gz.enc --password-file /var/lib/howmuchisthefish/backup.key` — `exit 0`, зафиксировать `manifest` (`label`/`createdAt`/`version`).
+2. **Подготовить изолированный каталог и `.env` (для стенда на одном хосте с рабочей системой — обязательно отдельный каталог и флаг `--keep-env` ниже):** скопировать проект в `/opt/hmf-restore-drill` (`scripts/` и `deployment/`). Основой учебного `deployment/.env` сделать копию заполненного `.env` (в нём уже есть `SCREENSHOT_INTERNAL_TOKEN` и прочие обязательные переменные). Поменять в ней: `COMPOSE_PROJECT_NAME=hmf-drill`, `TLS_MODE=external`, свободные loopback-порты `BACKEND_PORT=13000` и `FRONTEND_PORT=18080`, `COOKIE_SECURE=false` (для входа по HTTP) и `PUBLIC_BASE_URL=http://localhost:18080` (чтобы тестовые ссылки не вели на боевой домен). `DB_PASSWORD` не менять — с ним инициализируется новый том БД учебного стенда. Скопировать архив и ключ защищённым каналом (не в репозиторий).
+   - Почему нельзя без `--keep-env` просто поправить `.env`: `restore.sh` без этого флага перезаписывает `deployment/.env` файлом `env.backup` из архива **после** страховочной копии, и все последующие `docker compose stop backend`, `DROP DATABASE sap` и `up -d` уходят в проект по `COMPOSE_PROJECT_NAME` из архива (то есть в рабочую установку на этом хосте). С `--keep-env` `.env` не меняется и цель страховочной копии совпадает с целью восстановления.
+3. **Поднять БД учебного проекта и образы (до запуска `restore.sh`):** из каталога `/opt/hmf-restore-drill/deployment` выполнить `docker compose -f compose.yml -f compose.external-proxy.yml up -d postgres` и `docker compose -f compose.yml -f compose.external-proxy.yml build`. Это нужно, потому что шаг страховочной копии `restore.sh` выполняет `pg_dump` в запущенном контейнере `postgres` учебного проекта — при незапущенной БД он остановится с ошибкой до восстановления (это защитное поведение, отключаемое только ручным запуском БД).
+4. **Восстановить:** `cd /opt/hmf-restore-drill && time sudo ./scripts/restore.sh <архив>.tar.gz.enc --keep-env` — в интерактивном режиме (без `--force`) скрипт попросит ввести `COMPOSE_PROJECT_NAME` (`hmf-drill`), затем пароль расшифровки архива. Страховочный архив `pre-restore-*` создастся в `backups/` учебного каталога; `.env` останется с параметрами drill. Длительность шага фиксируем, но полный RTO считаем с учётом времени подъёма сервисов из п. 5.
+5. **Проверить результат:** подождать 10–30 секунд и опросить `curl -fsS http://127.0.0.1:18080/health` (или backend напрямую `http://127.0.0.1:13000/health`) до `{"status":"ok","checks":{"app":"ok","database":"ok","queue":"ok"}}`; войти администратором на `http://localhost:18080`; сверить количество неудалённых кампаний, сотрудников и событий с моментом бэкапа (`docker compose -p hmf-drill -f deployment/compose.yml -f deployment/compose.external-proxy.yml exec -T postgres psql -U sap -d sap -c 'SELECT count(*) FROM campaigns WHERE "deletedAt" IS NULL;'`); проверить файлы в томе `app-storage` (`docker run --rm -v hmf-drill_app-storage:/data alpine ls -la /data`) и версию из manifest. На drill-стенде не запускать кампании/рассылки: в базе лежат настоящие адреса и рабочие SMTP-профили.
+6. **Зафиксировать и убрать:** записать в журнал дату, имя архива, `createdAt` (RPO = время от `createdAt` до инцидента/восстановления), фактический RTO, результат проверок и замечания. Удалить стенд: `cd /opt/hmf-restore-drill/deployment && docker compose -p hmf-drill -f compose.yml -f compose.external-proxy.yml down -v --remove-orphans`, затем удалить весь каталог `rm -rf /opt/hmf-restore-drill` (в нём остаются `.env` и страховочные архивы с секретами) и временные копии архива/ключа. На отдельной чистой ВМ drill-стенда `--keep-env` тоже безопаснее, если `.env` был подготовлен вручную.
 
-- Проверка restore на стенде разработки выполнялась в рамках финализации (см. `docs/FINALIZATION_LOG.md`); production-стенд для drill не используется.
+- Порядок с `--keep-env` проверен живым прогоном 23.12.2026 в изолированном compose-проекте на dev-хосте (восстановлены дамп, хранилище и `.env` стенда сохранён; соседний dev-проект не затронут). Рабочий production-стенд для drill не используется.
 
 ## 4. Мониторинг и алерты
 
@@ -124,7 +128,7 @@ groups:
 | Кампания RUNNING, письма не уходят | `GET /api/campaigns/:id/dispatches`; `hmf_queue_jobs_pending`; логи backend (`pg-boss error`, `SMTP`) | Проверить SMTP-профиль («Настройки → SMTP → Тест»), лимит `maxPerMinute`, окно рассылки; при FAILED/UNCERTAIN — «Повторить» в карточке кампании (только RUNNING) |
 | Письма отклоняются SMTP | Логи: `rejectUnauthorized`, `self-signed certificate`, `535` | Проверить TLS/сертификат релея (самоподписанные не принимаются), логин/пароль; обновить пароль в профиле |
 | Кастомный домен не получает сертификат | `GET /api/domains`, `dig TXT _howmuchisthefish-challenge.<host>`; логи Caddy | Убедиться, что домен VERIFIED, DNS указывает на сервер, порт 80 доступен для HTTP-01; проверить `curl http://127.0.0.1:3000/internal/tls-ask?domain=<host>` (в режиме caddy) |
-| Все входы отвечают 429 | Таблица `login_attempts` (email/IP за 5 мин) | Подождать 5 минут или очистить старые записи: `DELETE FROM login_attempts WHERE created_at < now() - interval '5 minutes'` (не удаляя аудит `audit_logs`) |
+| Все входы отвечают 429 | Таблица `login_attempts` (email/IP за 5 мин) | Подождать 5 минут или очистить старые записи: `DELETE FROM login_attempts WHERE "createdAt" < now() - interval '5 minutes'` (не удаляя аудит `audit_logs`) |
 | Растёт диск | `du -sh /var/lib/docker/volumes/*`; размер `audit_logs`, `campaign_events`, `pgboss.job` | Настроить retention в «Настройки → Система»; очистить старые бэкапы/логи; проверить `hmf_queue_jobs_pending` |
 | Потеря доступа администратора | — | `docker compose exec -e RESET_EMAIL=... -e RESET_PASSWORD=... backend npm run reset-admin-password` (или `RESET_PASSWORD_STDIN=1`, пароль через stdin; сбрасывает TOTP и сессии) |
 | Подозрение на утечку секретов | Аудит `credential.reveal`, `auth.login_failed`, сессии | Сменить `JWT_SECRET`/`APP_MASTER_KEY`/`CREDENTIAL_ENCRYPTION_KEY` (см. §6), отозвать всех пользователей (смена пароля/TOTP), проверить `audit_logs`, восстановить из чистого бэкапа при необходимости |
@@ -144,7 +148,7 @@ groups:
 
 Секреты хранятся только в `deployment/.env` (права `600`) или secret manager (Docker secrets/Vault) с пробросом в env; в репозиторий и образы не попадают (проверяется `gitleaks` и `scripts/ci/private_data_scan.sh`).
 
-> **Важно (D-22):** KMS/Vault, версионирования и автоматической ротации/перешифровки ключей в v1.2 нет — это отдельный этап v1.3. Не меняйте `APP_MASTER_KEY`/`CREDENTIAL_ENCRYPTION_KEY`/`JWT_SECRET`/`TRACKING_SECRET` «на всякий случай»: без перешифровки секреты в БД/захваченные значения/сессии/старые трекинг-ссылки станут нечитаемыми; планируйте ротацию между кампаниями и с повторным вводом секретов.
+> **Важно (D-22):** KMS/Vault, версионирования и автоматической ротации/перешифровки ключей в v1.4.1 нет. Не меняйте `APP_MASTER_KEY`/`CREDENTIAL_ENCRYPTION_KEY`/`JWT_SECRET`/`TRACKING_SECRET` «на всякий случай»: без перешифровки секреты в БД/захваченные значения/сессии/старые трекинг-ссылки станут нечитаемыми; планируйте ротацию между кампаниями и с повторным вводом секретов.
 
 ## 7. Проверка OIDC и SMTP TLS на стенде
 

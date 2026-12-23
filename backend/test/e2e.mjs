@@ -3209,6 +3209,18 @@ async function main() {
         assert.equal(emptyOverview.body.responseTime.clickMedianMinutes, null);
         assert.equal(emptyOverview.body.coverage.sentTargets, 0);
 
+        assert.ok(overview.body.coverage.percent <= 100);
+        const reportsOverviewWide = await api(
+          'GET',
+          `/api/reports/overview?${wide}`,
+          { token: operatorToken },
+        );
+        assert.equal(reportsOverviewWide.status, 200);
+        assert.ok(
+          Number.isInteger(reportsOverviewWide.body.events.submittedEmployees) &&
+            reportsOverviewWide.body.events.submittedEmployees >= 1,
+          'submittedEmployees — целое число уникальных сотрудников',
+        );
         const reportsOverview = await api(
           'GET',
           `/api/reports/overview?${empty}`,
@@ -3216,6 +3228,7 @@ async function main() {
         );
         assert.equal(reportsOverview.status, 200);
         assert.equal(reportsOverview.body.events.sent, 0);
+        assert.equal(reportsOverview.body.events.submittedEmployees, 0);
         const timelineEmpty = await api(
           'GET',
           `/api/reports/timeline?${empty}`,
@@ -3265,6 +3278,8 @@ async function main() {
         assert.ok(buh.activeMembers >= 2, 'вложенная группа учитывается');
         assert.ok(buh.incidents >= 1, 'инциденты участников вложенной группы');
         assert.ok(buh.rate > 0);
+        assert.ok(buh.rate <= 100 && buh.prevRate <= 100);
+        assert.ok(buh.incidentTargets <= buh.activeMembers);
         assert.ok(buh.share > 0);
 
         const gsEmpty = await api(

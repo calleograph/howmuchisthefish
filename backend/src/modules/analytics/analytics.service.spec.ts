@@ -406,10 +406,113 @@ describe('AnalyticsService — агрегации дашбордов', () => {
         },
       ]);
       expect(res.coverage).toEqual({
-        sentTargets: 4,
+        sentTargets: 3,
         activeEmployees: 10,
-        percent: 40,
+        percent: 30,
       });
+    });
+
+    it('v1.4.1: охват и «Топ подразделений» на обзоре считают уникальных людей и ≤100%', async () => {
+      prisma.employee.count.mockResolvedValue(2);
+      prisma.campaignTarget.findMany.mockResolvedValue([
+        {
+          id: 't1',
+          campaignId: 'c1',
+          employee: {
+            id: 'e1',
+            email: 'a@example.org',
+            firstName: 'Анна',
+            lastName: 'А',
+            department: 'Продажи',
+            isActive: true,
+          },
+          events: [
+            {
+              type: 'EMAIL_SENT',
+              geoInternal: true,
+              createdAt: new Date('2026-12-01T10:00:00Z'),
+            },
+            {
+              type: 'FORM_SUBMITTED',
+              geoInternal: true,
+              createdAt: new Date('2026-12-01T10:20:00Z'),
+              credentials: [],
+            },
+          ],
+        },
+        {
+          id: 't2',
+          campaignId: 'c2',
+          employee: {
+            id: 'e1',
+            email: 'a@example.org',
+            firstName: 'Анна',
+            lastName: 'А',
+            department: 'Продажи',
+            isActive: true,
+          },
+          events: [
+            {
+              type: 'EMAIL_SENT',
+              geoInternal: true,
+              createdAt: new Date('2026-12-02T10:00:00Z'),
+            },
+          ],
+        },
+        {
+          id: 't3',
+          campaignId: 'c1',
+          employee: {
+            id: 'e-off',
+            email: 'off@example.org',
+            firstName: 'Уволен',
+            lastName: 'У',
+            department: 'Продажи',
+            isActive: false,
+          },
+          events: [
+            {
+              type: 'EMAIL_SENT',
+              geoInternal: true,
+              createdAt: new Date('2026-12-02T10:00:00Z'),
+            },
+            {
+              type: 'FORM_SUBMITTED',
+              geoInternal: true,
+              createdAt: new Date('2026-12-02T10:10:00Z'),
+              credentials: [],
+            },
+          ],
+        },
+        {
+          id: 't4',
+          campaignId: 'c1',
+          employee: {
+            id: 'e2',
+            email: 'b@example.org',
+            firstName: 'Борис',
+            lastName: 'Б',
+            department: 'Продажи',
+            isActive: true,
+          },
+          events: [
+            {
+              type: 'EMAIL_SENT',
+              geoInternal: true,
+              createdAt: new Date('2026-12-03T10:00:00Z'),
+            },
+          ],
+        },
+      ]);
+      const res = await service.overview();
+      expect(res.coverage).toEqual({
+        sentTargets: 2,
+        activeEmployees: 2,
+        percent: 100,
+      });
+      const dept = res.departments.find((d) => d.department === 'Продажи');
+      // 3 уникальных сотрудника в целях (e1, e2, e-off), ввели форму 2 (e1 и e-off).
+      expect(dept).toMatchObject({ total: 3, submitted: 2, rate: 66.7 });
     });
 
     it('all-time: гранулярность month и period = null', async () => {

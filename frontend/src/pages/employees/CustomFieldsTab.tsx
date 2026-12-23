@@ -86,9 +86,8 @@ export function CustomFieldsTab() {
     <div className="flex flex-col gap-4">
       <div className="flex items-start justify-between gap-4">
         <p className="max-w-prose text-sm text-muted-foreground">
-          Дополнительные атрибуты сотрудников (табельный номер, локация офиса и т.п.) — доступны для персонализации
-          писем через <code className="rounded bg-muted px-1">{'{{customField.ключ}}'}</code> и для точного таргетинга
-          кампаний.
+          Дополнительные атрибуты сотрудников (табельный номер, код затрат и т.п.) — подставляются в текст и тему письма
+          по ключу поля, например <code className="rounded bg-muted px-1">{'{{costCenter}}'}</code>.
         </p>
         {canManage && (
         <Dialog

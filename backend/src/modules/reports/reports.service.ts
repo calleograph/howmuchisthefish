@@ -79,14 +79,15 @@ export class ReportsService {
       eventCounts,
       firstCampaign,
       compromisedTargets,
+      submittedEmpRows,
     ] = await Promise.all([
-      this.prisma.campaign.count(),
+      this.prisma.campaign.count({ where: { deletedAt: null } }),
       this.prisma.employee.count({ where: { isActive: true } }),
       this.prisma.group.count(),
       this.prisma.campaignEvent.groupBy({
         by: ['type'],
         _count: true,
-        ...(eventWhere ? { where: eventWhere } : {}),
+        where: { ...(eventWhere ?? {}), campaign: { deletedAt: null } },
       }),
       // Первая когда-либо созданная кампания — честная нижняя граница для
       // дефолтного диапазона дашборда (см. timeline()): не показываем
@@ -101,14 +102,26 @@ export class ReportsService {
       // (сотрудник, подобравший 3 варианта пароля подряд, всё равно один
       // человек, не три инцидента). distinct по targetId через группировку.
       this.prisma.campaignTarget.count({
-        where: eventWhere
-          ? {
-              events: {
-                some: { ...eventWhere, credentials: { some: {} } },
-              },
-            }
-          : { events: { some: { credentials: { some: {} } } } },
+        where: {
+          campaign: { deletedAt: null },
+          events: {
+            some: { ...(eventWhere ?? {}), credentials: { some: {} } },
+          },
+        },
       }),
+      // Уникальные сотрудники, отправившие форму за период: то же множество
+      // людей, что и в срезе user-stats с filter=submitted (без учёта того,
+      // включён ли захват значений формы).
+      this.prisma.$queryRaw<Array<{ count: number | bigint }>>(Prisma.sql`
+        SELECT COUNT(DISTINCT t."employeeId")::int AS count
+        FROM "campaign_events" ev
+        JOIN "campaign_targets" t ON t."id" = ev."targetId"
+        WHERE ev."type" = 'FORM_SUBMITTED'::"CampaignEventType"
+          AND t."employeeId" IS NOT NULL
+          ${this.liveCampaignSql()}
+          ${from ? Prisma.sql`AND ev."createdAt" >= ${from}` : Prisma.empty}
+          ${to ? Prisma.sql`AND ev."createdAt" <= ${to}` : Prisma.empty}
+      `),
     ]);
     const byType: Record<string, number> = {};
     for (const row of eventCounts) byType[row.type] = row._count;
@@ -127,6 +140,7 @@ export class ReportsService {
         opened: byType.EMAIL_OPENED ?? 0,
         clicked: byType.LINK_CLICKED ?? 0,
         submitted: byType.FORM_SUBMITTED ?? 0,
+        submittedEmployees: Number(submittedEmpRows?.[0]?.count ?? 0),
         reportedPhishing: byType.REPORTED_PHISHING ?? 0,
         // Честно НЕ "проверенная реальная компрометация" (как и просил
         // пользователь — на этапе отчёта не перепроверяем, реально ли пароль
@@ -403,6 +417,7 @@ export class ReportsService {
         from = new Date(Date.now() - days * PERIOD_DAY_MS);
       } else {
         const firstCampaign = await this.prisma.campaign.findFirst({
+          where: { deletedAt: null },
           orderBy: { createdAt: 'asc' },
           select: { createdAt: true },
         });
@@ -429,6 +444,7 @@ export class ReportsService {
         COUNT(*) FILTER (WHERE ev."type" = 'REPORTED_PHISHING') AS "reportedPhishing"
       FROM "campaign_events" ev
       WHERE ev."type" IN (${this.enumIn(USER_EVENT_TYPES)})
+        ${this.liveCampaignSql()}
         ${this.periodSql(Prisma.raw('ev."createdAt"'), from, to)}
       GROUP BY 1
       ORDER BY 1 ASC
@@ -550,6 +566,11 @@ export class ReportsService {
       : Prisma.empty;
   }
 
+  /** Исключает события мягко удалённых кампаний — как список кампаний и /analytics/overview. */
+  private liveCampaignSql(): Prisma.Sql {
+    return Prisma.sql`AND EXISTS (SELECT 1 FROM "campaigns" c WHERE c."id" = ev."campaignId" AND c."deletedAt" IS NULL)`;
+  }
+
   private enumIn(types: readonly string[]): Prisma.Sql {
     return Prisma.join(
       types.map((type) => Prisma.sql`${type}::"CampaignEventType"`),
@@ -595,16 +616,15 @@ export class ReportsService {
           Array<{
             employeeId: string;
             incidents: bigint;
-            incidentTargets: bigint;
           }>
         >(Prisma.sql`
           SELECT
             t."employeeId" AS "employeeId",
-            COUNT(DISTINCT (ev."targetId", ev."campaignId")) AS "incidents",
-            COUNT(DISTINCT ev."targetId") AS "incidentTargets"
+            COUNT(DISTINCT (ev."targetId", ev."campaignId")) AS "incidents"
           FROM "campaign_events" ev
           JOIN "campaign_targets" t ON t."id" = ev."targetId"
           WHERE t."employeeId" IS NOT NULL
+            ${this.liveCampaignSql()}
             AND ev."type" IN (${this.enumIn(INCIDENT_TYPES)})
             ${currentFilter}
           GROUP BY t."employeeId"
@@ -619,6 +639,7 @@ export class ReportsService {
               FROM "campaign_events" ev
               JOIN "campaign_targets" t ON t."id" = ev."targetId"
               WHERE t."employeeId" IS NOT NULL
+                ${this.liveCampaignSql()}
                 AND ev."type" IN (${this.enumIn(INCIDENT_TYPES)})
                 ${this.periodSql(
                   Prisma.raw('ev."createdAt"'),
@@ -635,6 +656,7 @@ export class ReportsService {
             COUNT(DISTINCT (ev."targetId", ev."campaignId")) AS "total"
           FROM "campaign_events" ev
           WHERE ev."type" IN (${this.enumIn(INCIDENT_TYPES)})
+            ${this.liveCampaignSql()}
             ${currentFilter}
         `),
       ]);
@@ -676,15 +698,9 @@ export class ReportsService {
       return result;
     };
 
-    const currentByEmployee = new Map<
-      string,
-      { incidents: number; incidentTargets: number }
-    >();
+    const currentByEmployee = new Map<string, number>();
     for (const row of currentRows) {
-      currentByEmployee.set(row.employeeId, {
-        incidents: Number(row.incidents ?? 0),
-        incidentTargets: Number(row.incidentTargets ?? 0),
-      });
+      currentByEmployee.set(row.employeeId, Number(row.incidents ?? 0));
     }
     const prevTargetsByEmployee = new Map<string, number>();
     for (const row of previousRows) {
@@ -698,21 +714,22 @@ export class ReportsService {
       let activeMembers = 0;
       let incidents = 0;
       let incidentTargets = 0;
-      let prevTargetIds = 0;
+      let prevActiveTargets = 0;
       for (const employeeId of memberIds) {
-        if (employeeActive.get(employeeId)) activeMembers++;
-        const cur = currentByEmployee.get(employeeId);
-        if (cur) {
-          incidents += cur.incidents;
-          incidentTargets += cur.incidentTargets;
-        }
-        prevTargetIds += prevTargetsByEmployee.get(employeeId) ?? 0;
+        incidents += currentByEmployee.get(employeeId) ?? 0;
+        if (!employeeActive.get(employeeId)) continue;
+        activeMembers++;
+        // Числитель rate — уникальные активные сотрудники с инцидентом (а не
+        // цели разных кампаний): иначе при 2+ кампаниях rate превышал 100%.
+        if ((currentByEmployee.get(employeeId) ?? 0) > 0) incidentTargets++;
+        if ((prevTargetsByEmployee.get(employeeId) ?? 0) > 0)
+          prevActiveTargets++;
       }
       const rate =
         activeMembers > 0 ? round1((incidentTargets / activeMembers) * 100) : 0;
       const prevRate =
         activeMembers > 0 && period.previous
-          ? round1((prevTargetIds / activeMembers) * 100)
+          ? round1((prevActiveTargets / activeMembers) * 100)
           : 0;
       return {
         groupId: group.id,
@@ -820,6 +837,7 @@ export class ReportsService {
           FROM "campaign_events" ev
           JOIN "campaign_targets" t ON t."id" = ev."targetId"
           WHERE t."employeeId" IS NOT NULL
+            ${this.liveCampaignSql()}
             AND ev."type" IN (${this.enumIn(USER_EVENT_TYPES)})
             ${currentFilter}
           GROUP BY t."employeeId"
@@ -834,6 +852,7 @@ export class ReportsService {
               FROM "campaign_events" ev
               JOIN "campaign_targets" t ON t."id" = ev."targetId"
               WHERE t."employeeId" IS NOT NULL
+                ${this.liveCampaignSql()}
                 AND ev."type" IN (${this.enumIn(INCIDENT_TYPES)})
                 ${this.periodSql(
                   Prisma.raw('ev."createdAt"'),
@@ -850,6 +869,7 @@ export class ReportsService {
             COUNT(DISTINCT (ev."targetId", ev."campaignId")) AS "total"
           FROM "campaign_events" ev
           WHERE ev."type" IN (${this.enumIn(INCIDENT_TYPES)})
+            ${this.liveCampaignSql()}
             ${currentFilter}
         `),
       ],

@@ -40,6 +40,7 @@ interface Overview {
     opened: number
     clicked: number
     submitted: number
+    submittedEmployees?: number
     reportedPhishing: number
     compromised: number
   }
@@ -234,14 +235,13 @@ export default function DashboardPage() {
             tone="warning"
             to={`/reports${periodQuery}&filter=submitted`}
           />
-          {/* "Ввели данные" = уникальные сотрудники, введшие данные формы
-              (не количество попыток) — факт ввода, не проверенная реальная
-              компрометация. Отдельного фильтра на /reports нет — ближайший
-              эквивалент "submitted" (ввод формы), ведёт туда же. */}
+          {/* "Ввели данные" = уникальные сотрудники с отправленной формой
+              за период — то же множество людей, что в срезе filter=submitted;
+              не зависит от включения захвата значений формы. */}
           <StatCard
             title="Ввели данные"
-            hint="Уникальные получатели, введшие данные на тестовой странице"
-            value={data?.events.compromised}
+            hint="Уникальные сотрудники, отправившие форму на учебной странице"
+            value={data?.events.submittedEmployees}
             icon={KeyRound}
             loading={isLoading}
             tone="danger"

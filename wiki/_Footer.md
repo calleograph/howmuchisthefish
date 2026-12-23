@@ -1,0 +1,1 @@
+[Главная](Home) · [Репозиторий](https://github.com/calleograph/howmuchisthefish) · [Выпуски](https://github.com/calleograph/howmuchisthefish/releases) · [Сообщить о проблеме](https://github.com/calleograph/howmuchisthefish/issues) · [Лицензия Apache 2.0](https://github.com/calleograph/howmuchisthefish/blob/main/LICENSE)

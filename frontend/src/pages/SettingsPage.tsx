@@ -41,9 +41,14 @@ export default function SettingsPage() {
   const queryClient = useQueryClient()
   const { hasPermission } = useAuth()
   const canManageSmtp = hasPermission('smtp:manage')
+  const canManageSettings = hasPermission('settings:manage')
+  const canAdminUpdate = hasPermission('admin:update')
   const [searchParams, setSearchParams] = useSearchParams()
   const rawTab = searchParams.get('tab')
-  const tab: SettingsTab = (SETTINGS_TABS as readonly string[]).includes(rawTab ?? '')
+  const allowedTabs = SETTINGS_TABS.filter(
+    (t) => (t !== 'maintenance' || canManageSettings) && (t !== 'update' || canAdminUpdate),
+  )
+  const tab: SettingsTab = (allowedTabs as readonly string[]).includes(rawTab ?? '')
     ? (rawTab as SettingsTab)
     : 'system'
 
@@ -112,8 +117,8 @@ export default function SettingsPage() {
           <TabsTrigger value="system">Система</TabsTrigger>
           <TabsTrigger value="smtp">SMTP</TabsTrigger>
           <TabsTrigger value="integrations">Интеграции</TabsTrigger>
-          <TabsTrigger value="maintenance">Обслуживание</TabsTrigger>
-          <TabsTrigger value="update">Обновление</TabsTrigger>
+          {canManageSettings && <TabsTrigger value="maintenance">Обслуживание</TabsTrigger>}
+          {canAdminUpdate && <TabsTrigger value="update">Обновление</TabsTrigger>}
           <TabsTrigger value="learning">Курс и предупреждение</TabsTrigger>
         </TabsList>
 
@@ -188,13 +193,17 @@ export default function SettingsPage() {
           </div>
         </TabsContent>
 
-        <TabsContent value="maintenance">
-          <MaintenanceTab />
-        </TabsContent>
+        {canManageSettings && (
+          <TabsContent value="maintenance">
+            <MaintenanceTab />
+          </TabsContent>
+        )}
 
-        <TabsContent value="update">
-          <UpdateTab />
-        </TabsContent>
+        {canAdminUpdate && (
+          <TabsContent value="update">
+            <UpdateTab />
+          </TabsContent>
+        )}
 
         <TabsContent value="learning">
           <LearningTab />
