@@ -66,6 +66,8 @@ export interface AnalyticsData {
     compromised: number
   }
   stages: AnalyticsStages[]
+  /** Сумма значений в stages (в обзоре — цели с отправленным письмом за период). */
+  stagesTotal?: number
   funnel: AnalyticsFunnelStage[]
   departments: AnalyticsDepartment[]
   countries: AnalyticsCountry[]
@@ -73,6 +75,8 @@ export interface AnalyticsData {
   points: AnalyticsCity[]
   geoSummary: { internalEvents: number; locatedEvents: number; unlocatedEvents: number }
   compromised: AnalyticsCompromisedRow[]
+  /** Полное число записей «ввели данные» до ограничения массива compromised. */
+  compromisedTotal?: number
   hotSpots: { cities: AnalyticsCity[]; departments: AnalyticsDepartment[] }
 }
 
@@ -132,6 +136,8 @@ export interface OverviewAnalytics extends AnalyticsData {
   sentSeries: AnalyticsSentSeries
   responseTime: AnalyticsResponseTime
   repeatOffenders: AnalyticsRepeatOffender[]
+  /** Полное число повторных нарушителей до ограничения массива repeatOffenders (100). */
+  repeatOffendersTotal?: number
   coverage: AnalyticsCoverage
 }
 
@@ -214,6 +220,16 @@ export type UserStatsFilter = 'sent' | 'opened' | 'clicked' | 'submitted' | 'rep
 
 export const REVIEW_STATUS_LABEL: Record<string, string> = {
   UNREVIEWED: 'Не проверен',
-  ACTIVE: 'Пароль активен',
-  INACTIVE: 'Пароль неактивен',
+  ACTIVE: 'Отмечен действующим',
+  INACTIVE: 'Отмечен недействующим',
+}
+
+/** Пояснение для title/tooltip: статус ручной отметки, а не автоматической проверки пароля. */
+export const REVIEW_STATUS_HINT: Record<string, string> = {
+  UNREVIEWED:
+    'Ручная отметка ещё не ставилась. Платформа не проверяет пароль против рабочей учётной записи.',
+  ACTIVE:
+    'Ручная отметка администратора: значение признано действующим. Автоматическая проверка не выполнялась.',
+  INACTIVE:
+    'Ручная отметка администратора: значение признано недействующим. Автоматическая проверка не выполнялась.',
 }

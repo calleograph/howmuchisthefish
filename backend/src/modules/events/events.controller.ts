@@ -12,6 +12,23 @@ export class EventsController {
 
   @Permissions('campaigns:read')
   @Header('Cache-Control', 'no-store')
+  @Get('page')
+  page(
+    @Param('campaignId') campaignId: string,
+    @Request() req: { user: Principal },
+    @Query('limit') limit?: string,
+    @Query('offset') offset?: string,
+    @Query('type') type?: string,
+  ) {
+    return this.events.pageForCampaign(campaignId, req.user, {
+      limit,
+      offset,
+      type,
+    });
+  }
+
+  @Permissions('campaigns:read')
+  @Header('Cache-Control', 'no-store')
   @Get()
   list(
     @Param('campaignId') campaignId: string,

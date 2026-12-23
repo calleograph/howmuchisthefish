@@ -215,6 +215,15 @@ export class CampaignsController {
     return this.campaigns.archive(id, req.user.id, req.ip);
   }
 
+  @Permissions('campaigns:manage')
+  @Post(':id/unarchive')
+  unarchive(
+    @Param('id') id: string,
+    @Req() req: Request & { user: Principal },
+  ) {
+    return this.campaigns.unarchive(id, req.user.id, req.ip);
+  }
+
   @Permissions('delivery:manage')
   @Post(':id/dispatches/retry')
   retryDispatchesBatch(

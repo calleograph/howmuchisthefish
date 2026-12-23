@@ -28,6 +28,7 @@ const STANDARD_COLUMNS = new Set([
   'position',
   'groupName',
   'groupNames',
+  'isActive',
 ]);
 const MAX_ROWS = 20_000; // shortcut: защита от случайной загрузки гигантского файла, поднять при реальной потребности
 
@@ -50,7 +51,9 @@ export class CsvImportService {
   async importFromBuffer(
     buffer: Buffer,
     actorUserId: string | null,
+    opts: { syncGroups?: boolean } = {},
   ): Promise<CsvImportResult> {
+    const syncGroups = opts.syncGroups === true;
     const result: CsvImportResult = {
       totalRows: 0,
       created: 0,
@@ -145,6 +148,27 @@ export class CsvImportService {
         continue;
       }
 
+      let isActive: boolean | undefined;
+      if (headers.includes('isActive')) {
+        const rawActive = row.isActive?.trim() ?? '';
+        if (rawActive !== '') {
+          const normalized = rawActive.toLowerCase();
+          if (['true', '1', 'да', 'yes'].includes(normalized)) {
+            isActive = true;
+          } else if (['false', '0', 'нет', 'no'].includes(normalized)) {
+            isActive = false;
+          } else {
+            result.errors.push({
+              row: rowNum,
+              email,
+              reason: 'Некорректное значение isActive: ожидается true/false',
+            });
+            result.skipped++;
+            continue;
+          }
+        }
+      }
+
       // Дополнительные поля: валидация по типу из CustomFieldDef.
       const parsedCustom: Record<string, unknown> = {};
       let customError: string | null = null;
@@ -204,52 +228,77 @@ export class CsvImportService {
           ? (existing.customFields as Record<string, unknown>)
           : {};
       const customFields = { ...existingCustom, ...parsedCustom };
-      const data = { ...baseData, customFields: customFields as never };
+      const data = {
+        ...baseData,
+        ...(isActive !== undefined ? { isActive } : {}),
+        customFields: customFields as never,
+      };
+      const hasGroupColumn =
+        headers.includes('groupName') || headers.includes('groupNames');
+      const shouldSyncGroups = syncGroups && hasGroupColumn;
 
-      let employeeId: string;
-      if (existing) {
-        await this.prisma.employee.update({ where: { email }, data });
-        await this.prisma.employeeHistory.create({
-          data: {
-            employeeId: existing.id,
-            changedBy: actorUserId,
-            changeType: 'imported',
-            diff: data,
-          },
-        });
-        employeeId = existing.id;
-        result.updated++;
-      } else {
-        const created = await this.prisma.employee.create({ data });
-        await this.prisma.employeeHistory.create({
-          data: {
-            employeeId: created.id,
-            changedBy: actorUserId,
-            changeType: 'imported',
-            diff: data,
-          },
-        });
-        employeeId = created.id;
-        result.created++;
-      }
-
-      for (const groupName of groupNames) {
-        let group = await this.prisma.group.findUnique({
-          where: { name: groupName },
-        });
-        if (!group) {
-          group = await this.prisma.group.create({
-            data: { name: groupName, source: 'csv' },
+      let rowGroupsCreated = 0;
+      let rowGroupsAssigned = 0;
+      await this.prisma.$transaction(async (tx: any) => {
+        let employeeId: string;
+        if (existing) {
+          await tx.employee.update({ where: { email }, data });
+          await tx.employeeHistory.create({
+            data: {
+              employeeId: existing.id,
+              changedBy: actorUserId,
+              changeType: 'imported',
+              diff: data,
+            },
           });
-          result.groupsCreated++;
+          employeeId = existing.id;
+          result.updated++;
+        } else {
+          const created = await tx.employee.create({ data });
+          await tx.employeeHistory.create({
+            data: {
+              employeeId: created.id,
+              changedBy: actorUserId,
+              changeType: 'imported',
+              diff: data,
+            },
+          });
+          employeeId = created.id;
+          result.created++;
         }
-        await this.prisma.employeeGroup.upsert({
-          where: { employeeId_groupId: { employeeId, groupId: group.id } },
-          create: { employeeId, groupId: group.id },
-          update: {},
-        });
-        result.groupsAssigned++;
-      }
+
+        const keptGroupIds: string[] = [];
+        for (const groupName of groupNames) {
+          let group = await tx.group.findUnique({
+            where: { name: groupName },
+          });
+          if (!group) {
+            group = await tx.group.create({
+              data: { name: groupName, source: 'csv' },
+            });
+            rowGroupsCreated++;
+          }
+          keptGroupIds.push(group.id);
+          await tx.employeeGroup.upsert({
+            where: { employeeId_groupId: { employeeId, groupId: group.id } },
+            create: { employeeId, groupId: group.id },
+            update: {},
+          });
+          rowGroupsAssigned++;
+        }
+        if (shouldSyncGroups) {
+          await tx.employeeGroup.deleteMany({
+            where: {
+              employeeId,
+              ...(keptGroupIds.length
+                ? { groupId: { notIn: keptGroupIds } }
+                : {}),
+            },
+          });
+        }
+      });
+      result.groupsCreated += rowGroupsCreated;
+      result.groupsAssigned += rowGroupsAssigned;
     }
 
     return result;

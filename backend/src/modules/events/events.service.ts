@@ -8,6 +8,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { CampaignEventType } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { CryptoService } from '../crypto/crypto.service';
 import { TrackingSignerService } from '../auth/tracking-signer.service';
@@ -601,6 +602,31 @@ export class EventsService {
     };
   }
 
+  private readonly campaignEventInclude = {
+    target: { include: { employee: true, group: true } },
+    credentials: {
+      select: { id: true, fieldName: true, createdAt: true },
+    },
+  } as const;
+
+  private mapCampaignEvent(ev: any, canReveal: boolean) {
+    return {
+      ...ev,
+      ipAddress: canReveal ? ev.ipAddress : maskIp(ev.ipAddress),
+      ipMasked: maskIp(ev.ipAddress),
+      geo: {
+        internal: ev.geoInternal,
+        country: ev.geoCountry,
+        region: ev.geoRegion,
+        city: ev.geoCity,
+        timezone: ev.geoTimezone,
+        ...(canReveal ? { lat: ev.geoLat, lon: ev.geoLon } : {}),
+      },
+      geoLat: canReveal ? ev.geoLat : null,
+      geoLon: canReveal ? ev.geoLon : null,
+    };
+  }
+
   async listForCampaign(campaignId: string, actor?: Principal, limit?: string) {
     let take: number | undefined;
     if (limit !== undefined) {
@@ -623,26 +649,81 @@ export class EventsService {
       where: { campaignId },
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       ...(take !== undefined ? { take } : {}),
-      include: {
-        target: { include: { employee: true, group: true } },
-        credentials: { select: { id: true, fieldName: true, createdAt: true } },
-      },
+      include: this.campaignEventInclude,
     });
-    return rows.map((ev) => ({
-      ...ev,
-      ipAddress: canReveal ? ev.ipAddress : maskIp(ev.ipAddress),
-      ipMasked: maskIp(ev.ipAddress),
-      geo: {
-        internal: ev.geoInternal,
-        country: ev.geoCountry,
-        region: ev.geoRegion,
-        city: ev.geoCity,
-        timezone: ev.geoTimezone,
-        ...(canReveal ? { lat: ev.geoLat, lon: ev.geoLon } : {}),
-      },
-      geoLat: canReveal ? ev.geoLat : null,
-      geoLon: canReveal ? ev.geoLon : null,
-    }));
+    return rows.map((ev) => this.mapCampaignEvent(ev, canReveal));
+  }
+
+  async pageForCampaign(
+    campaignId: string,
+    actor: Principal | undefined,
+    opts: { limit?: string; offset?: string; type?: string } = {},
+  ) {
+    const parseLimit = (raw?: string) => {
+      if (raw === undefined) return 20;
+      if (typeof raw !== 'string') {
+        throw new BadRequestException('Некорректный параметр limit');
+      }
+      const trimmed = raw.trim();
+      if (!trimmed) return 20;
+      if (!/^\d+$/.test(trimmed)) {
+        throw new BadRequestException('Некорректный параметр limit');
+      }
+      const value = Number(trimmed);
+      if (value < 1 || value > 200) {
+        throw new BadRequestException('Некорректный параметр limit');
+      }
+      return value;
+    };
+    const parseOffset = (raw?: string) => {
+      if (raw === undefined) return 0;
+      if (typeof raw !== 'string') {
+        throw new BadRequestException('Некорректный параметр offset');
+      }
+      const trimmed = raw.trim();
+      if (!trimmed) return 0;
+      if (!/^\d+$/.test(trimmed)) {
+        throw new BadRequestException('Некорректный параметр offset');
+      }
+      const value = Number(trimmed);
+      if (!Number.isSafeInteger(value) || value < 0) {
+        throw new BadRequestException('Некорректный параметр offset');
+      }
+      return value;
+    };
+    const limit = parseLimit(opts.limit);
+    const offset = parseOffset(opts.offset);
+    const typeRaw = typeof opts.type === 'string' ? opts.type.trim() : '';
+    let typeValue: CampaignEventType | undefined;
+    if (typeRaw) {
+      const allowed = Object.values(CampaignEventType) as string[];
+      if (!allowed.includes(typeRaw)) {
+        throw new BadRequestException('Некорректный параметр type');
+      }
+      typeValue = typeRaw as CampaignEventType;
+    }
+    const where = {
+      campaignId,
+      campaign: { deletedAt: null },
+      ...(typeValue ? { type: typeValue } : {}),
+    };
+    const canReveal = actor ? this.canReveal(actor) : false;
+    const [rows, total] = await Promise.all([
+      this.prisma.campaignEvent.findMany({
+        where,
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        skip: offset,
+        take: limit,
+        include: this.campaignEventInclude,
+      }),
+      this.prisma.campaignEvent.count({ where }),
+    ]);
+    return {
+      items: rows.map((ev) => this.mapCampaignEvent(ev, canReveal)),
+      total,
+      limit,
+      offset,
+    };
   }
 
   getTrackingPixel() {
@@ -827,7 +908,7 @@ export class EventsService {
     const take = Math.min(Math.max(pageSize || 50, 1), 100);
     const skip = (Math.max(page || 1, 1) - 1) * take;
     const canReveal = this.canReveal(actor);
-    const where = { target: { employeeId } };
+    const where = { target: { employeeId }, campaign: { deletedAt: null } };
     const [events, total, targets] = await Promise.all([
       this.prisma.campaignEvent.findMany({
         where,

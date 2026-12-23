@@ -109,6 +109,12 @@ export default function ReportsPage() {
 
       <PeriodSelector value={{ from, to }} onChange={setPeriod} allowAll />
 
+      {tab === 'employees' && filter && (
+        <p className="-mt-3 text-xs text-muted-foreground">
+          Показаны сотрудники со счётчиком больше 0 за выбранный период (по людям, не по числу событий).
+        </p>
+      )}
+
       <div className="flex flex-wrap items-center gap-2">
         <Button
           variant="outline"
@@ -173,29 +179,58 @@ const REPORT_TYPE_LABEL: Record<string, string> = {
   'audit-log': 'Журнал аудита',
 }
 
+const REPORT_FILTER_KEY_LABEL: Record<string, string> = {
+  from: 'С',
+  to: 'По',
+  since: 'С',
+  filter: 'Фильтр',
+  search: 'Поиск',
+  tab: 'Вкладка',
+  status: 'Статус',
+  department: 'Подразделение',
+  group: 'Группа',
+  format: 'Формат',
+}
+
 function reportFiltersText(filters: Record<string, unknown> | null | undefined) {
   if (!filters || typeof filters !== 'object') return 'за всё время'
   const from = typeof filters.from === 'string' ? filters.from : ''
   const to = typeof filters.to === 'string' ? filters.to : ''
   const parts: string[] = []
   if (from && to) parts.push(`${from} – ${to}`)
-  else if (from) parts.push(`с ${from}`)
-  else if (to) parts.push(`по ${to}`)
-  else if (typeof filters.since === 'string' && filters.since) parts.push(`с ${filters.since}`)
+  else if (from) parts.push(`${REPORT_FILTER_KEY_LABEL.from} ${from}`)
+  else if (to) parts.push(`${REPORT_FILTER_KEY_LABEL.to} ${to}`)
+  else if (typeof filters.since === 'string' && filters.since)
+    parts.push(`${REPORT_FILTER_KEY_LABEL.since} ${filters.since}`)
   else parts.push('за всё время')
   for (const [key, value] of Object.entries(filters)) {
     if (key === 'from' || key === 'to' || key === 'since') continue
-    if (typeof value === 'string' && value.trim()) parts.push(`${key}: ${value}`)
-    else if (typeof value === 'number' || typeof value === 'boolean') parts.push(`${key}: ${value}`)
+    const label = REPORT_FILTER_KEY_LABEL[key] ?? key
+    if (typeof value === 'string' && value.trim()) {
+      const rendered =
+        key === 'filter' && Object.prototype.hasOwnProperty.call(FILTER_CONFIG, value)
+          ? FILTER_CONFIG[value as UserStatsFilter].label
+          : value
+      parts.push(`${label}: ${rendered}`)
+    } else if (typeof value === 'number' || typeof value === 'boolean') {
+      parts.push(`${label}: ${value}`)
+    }
   }
   return parts.join(' · ')
 }
 
 function ReportHistory() {
-  const { data: jobs, isLoading, isError, error, refetch } = useQuery({
+  const {
+    data: jobs,
+    isLoading,
+    isError,
+    error,
+    refetch,
+  } = useQuery({
     queryKey: ['report-jobs'],
     queryFn: () => api.get<ReportJobRow[]>('/report-jobs').then((r) => r.data),
-    refetchInterval: (q) => (q.state.data?.some((j) => j.status === 'pending' || j.status === 'running') ? 2000 : false),
+    refetchInterval: (q) =>
+      q.state.data?.some((j) => j.status === 'pending' || j.status === 'running') ? 2000 : false,
   })
   return (
     <Card className="overflow-visible">
@@ -213,7 +248,9 @@ function ReportHistory() {
         <TableBody>
           {isLoading && (
             <TableRow>
-              <TableCell colSpan={6} className="py-6 text-center text-muted-foreground">Загрузка…</TableCell>
+              <TableCell colSpan={6} className="py-6 text-center text-muted-foreground">
+                Загрузка…
+              </TableCell>
             </TableRow>
           )}
           {isError && !isLoading && (
@@ -233,32 +270,40 @@ function ReportHistory() {
               </TableCell>
             </TableRow>
           )}
-          {!isLoading && !isError && jobs?.map((j) => (
-            <TableRow key={j.id}>
-              <TableCell className="font-medium">{REPORT_TYPE_LABEL[j.type] ?? j.type}</TableCell>
-              <TableCell className="max-w-72 whitespace-normal text-muted-foreground">
-                {reportFiltersText(j.filters)}
-              </TableCell>
-              <TableCell>{j.format.toUpperCase()}</TableCell>
-              <TableCell className="max-w-72 whitespace-normal">
-                <Badge variant={j.status === 'failed' ? 'destructive' : 'secondary'}>
-                  {JOB_STATUS_LABEL[j.status] ?? j.status}
-                </Badge>
-                {j.status === 'failed' && j.errorMessage && (
-                  <div className="mt-1 text-xs text-destructive">{j.errorMessage}</div>
-                )}
-              </TableCell>
-              <TableCell>{new Date(j.createdAt).toLocaleString('ru-RU')}</TableCell>
-              <TableCell className="text-right">
-                {j.status === 'done' && (
-                  <Button variant="ghost" size="sm" onClick={() => downloadFile(`/report-jobs/${j.id}/download`, `${j.type}-report.${j.format}`)}>
-                    <Download className="size-3.5" />
-                    Скачать
-                  </Button>
-                )}
-              </TableCell>
-            </TableRow>
-          ))}
+          {!isLoading &&
+            !isError &&
+            jobs?.map((j) => (
+              <TableRow key={j.id}>
+                <TableCell className="font-medium">{REPORT_TYPE_LABEL[j.type] ?? j.type}</TableCell>
+                <TableCell className="max-w-72 whitespace-normal text-muted-foreground">
+                  {reportFiltersText(j.filters)}
+                </TableCell>
+                <TableCell>{j.format.toUpperCase()}</TableCell>
+                <TableCell className="max-w-72 whitespace-normal">
+                  <Badge variant={j.status === 'failed' ? 'destructive' : 'secondary'}>
+                    {JOB_STATUS_LABEL[j.status] ?? j.status}
+                  </Badge>
+                  {j.status === 'failed' && j.errorMessage && (
+                    <div className="mt-1 text-xs text-destructive">{j.errorMessage}</div>
+                  )}
+                </TableCell>
+                <TableCell>{new Date(j.createdAt).toLocaleString('ru-RU')}</TableCell>
+                <TableCell className="text-right">
+                  {j.status === 'done' && (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() =>
+                        downloadFile(`/report-jobs/${j.id}/download`, `${j.type}-report.${j.format}`)
+                      }
+                    >
+                      <Download className="size-3.5" />
+                      Скачать
+                    </Button>
+                  )}
+                </TableCell>
+              </TableRow>
+            ))}
         </TableBody>
       </Table>
     </Card>

@@ -1,227 +1,232 @@
-import { useMemo, useState } from 'react'
-import { useParams, Link } from 'react-router-dom'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { api, errorMessage } from '@/lib/api'
-import { useAuth } from '@/hooks/use-auth'
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
-import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
-import { Skeleton } from '@/components/ui/skeleton'
+import { useMemo, useState } from "react";
+import { useParams, Link } from "react-router-dom";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { api, errorMessage } from "@/lib/api";
+import { useAuth } from "@/hooks/use-auth";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Skeleton } from "@/components/ui/skeleton";
 import {
   EmployeeDialog,
   type CustomFieldDef,
   type EmployeeFormValues,
-} from './employees/EmployeeDialog'
+} from "./employees/EmployeeDialog";
 import {
   CheckCircle2,
   XCircle,
   ArrowLeft,
   Eye,
   EyeOff,
-  Globe,
-  Monitor,
   Pencil,
   UserX,
   UserCheck,
   ChevronDown,
   ChevronUp,
-} from 'lucide-react'
-import { toast } from 'sonner'
+} from "lucide-react";
+import { toast } from "sonner";
+import { REVIEW_STATUS_HINT, REVIEW_STATUS_LABEL } from "@/lib/analytics-types";
 
 const CAMPAIGN_STATUS_LABEL: Record<string, string> = {
-  DRAFT: 'Черновик',
-  SCHEDULED: 'Запланирована',
-  RUNNING: 'Запущена',
-  PAUSED: 'На паузе',
-  FINISHED: 'Завершена',
-  FAILED: 'Ошибка',
-}
+  DRAFT: "Черновик",
+  SCHEDULED: "Запланирована",
+  RUNNING: "Запущена",
+  PAUSED: "На паузе",
+  FINISHED: "Завершена",
+  FAILED: "Ошибка",
+};
 
 type ActionType =
-  | 'EMAIL_SENT'
-  | 'EMAIL_OPENED'
-  | 'LINK_CLICKED'
-  | 'FORM_SUBMITTED'
-  | 'WARNING_VIEWED'
-  | 'COURSE_VIEWED'
-  | 'NOTIFICATION_SENT'
-  | 'REPORTED_PHISHING'
+  | "EMAIL_SENT"
+  | "EMAIL_OPENED"
+  | "LINK_CLICKED"
+  | "FORM_SUBMITTED"
+  | "WARNING_VIEWED"
+  | "COURSE_VIEWED"
+  | "NOTIFICATION_SENT"
+  | "REPORTED_PHISHING";
 
 interface Action {
-  type: ActionType
-  occurred: boolean
-  at: string | null
-  ipAddress: string | null
-  ipMasked?: string | null
-  userAgent: string | null
-  isSuspiciousAutomated: boolean | null
+  type: ActionType;
+  occurred: boolean;
+  at: string | null;
+  ipAddress: string | null;
+  ipMasked?: string | null;
+  userAgent: string | null;
+  isSuspiciousAutomated: boolean | null;
   geo?: {
-    internal: boolean
-    country: string | null
-    region: string | null
-    city: string | null
-  } | null
+    internal: boolean;
+    country: string | null;
+    region: string | null;
+    city: string | null;
+  } | null;
 }
 
 interface CapturedVariant {
-  fieldName: string
-  valueHash: string
-  firstSeenAt: string
-  credentialId: string
+  fieldName: string;
+  valueHash: string;
+  firstSeenAt: string;
+  credentialId: string;
 }
 
 interface CampaignHistory {
-  targetId: string
-  campaignId: string
-  campaignName: string
-  campaignStatus: string
-  reviewStatus: string
-  notifiedAt: string | null
-  actions: Action[]
-  capturedVariants: CapturedVariant[]
+  targetId: string;
+  campaignId: string;
+  campaignName: string;
+  campaignStatus: string;
+  reviewStatus: string;
+  notifiedAt: string | null;
+  actions: Action[];
+  capturedVariants: CapturedVariant[];
 }
 
 interface EmployeeDetail {
-  employeeId: string
-  email: string
-  firstName: string
-  lastName: string
-  fullName: string
-  department: string | null
-  position: string | null
-  isActive: boolean
-  source: string
-  sourceId: string | null
-  customFields: Record<string, unknown> | null
-  tags?: string[]
-  importedAt: string
-  updatedAt: string
-  groups: string[]
-  groupIds: string[]
-  campaigns: CampaignHistory[]
+  employeeId: string;
+  email: string;
+  firstName: string;
+  lastName: string;
+  fullName: string;
+  department: string | null;
+  position: string | null;
+  isActive: boolean;
+  source: string;
+  sourceId: string | null;
+  customFields: Record<string, unknown> | null;
+  tags?: string[];
+  importedAt: string;
+  updatedAt: string;
+  groups: string[];
+  groupIds: string[];
+  campaigns: CampaignHistory[];
 }
 
 interface EmployeeHistoryEntry {
-  id: string
-  changedBy: string | null
-  changeType: string
-  diff: unknown
-  createdAt: string
+  id: string;
+  changedBy: string | null;
+  changeType: string;
+  diff: unknown;
+  createdAt: string;
 }
 
 const SOURCE_LABEL: Record<string, string> = {
-  manual: 'Вручную',
-  csv: 'Импорт из CSV',
-  ldap: 'LDAP',
-  odata: 'OData',
-}
+  manual: "Вручную",
+  csv: "Импорт из CSV",
+  ldap: "LDAP",
+  odata: "OData",
+};
 
 const CHANGE_TYPE_LABEL: Record<string, string> = {
-  created: 'Создан',
-  updated: 'Обновлён',
-  deactivated: 'Деактивирован',
-  reactivated: 'Активирован',
-  imported: 'Импортирован',
-}
+  created: "Создан",
+  updated: "Обновлён",
+  deactivated: "Деактивирован",
+  reactivated: "Активирован",
+  imported: "Импортирован",
+};
 
 function formatDiff(diff: unknown): string | null {
-  if (!diff || typeof diff !== 'object' || Array.isArray(diff)) return null
+  if (!diff || typeof diff !== "object" || Array.isArray(diff)) return null;
   const entries = Object.entries(diff as Record<string, unknown>).filter(
     ([, value]) => value !== undefined,
-  )
-  if (entries.length === 0) return null
+  );
+  if (entries.length === 0) return null;
   return entries
     .map(([key, value]) => {
-      if (value === null) return `${key}: —`
-      if (typeof value === 'object') return `${key}: ${JSON.stringify(value)}`
-      return `${key}: ${String(value)}`
+      if (value === null) return `${key}: —`;
+      if (typeof value === "object") return `${key}: ${JSON.stringify(value)}`;
+      return `${key}: ${String(value)}`;
     })
-    .join('; ')
+    .join("; ");
 }
 
 function formatFieldValue(value: unknown): string {
-  if (value === null || value === undefined || value === '') return '—'
-  if (typeof value === 'boolean') return value ? 'Да' : 'Нет'
-  if (typeof value === 'object') return JSON.stringify(value)
-  return String(value)
+  if (value === null || value === undefined || value === "") return "—";
+  if (typeof value === "boolean") return value ? "Да" : "Нет";
+  if (typeof value === "object") return JSON.stringify(value);
+  return String(value);
 }
 
 const ACTION_LABEL: Record<ActionType, string> = {
-  EMAIL_SENT: 'Письмо отправлено',
-  EMAIL_OPENED: 'Письмо открыто',
-  LINK_CLICKED: 'Переход по ссылке',
-  FORM_SUBMITTED: 'Форма отправлена',
-  WARNING_VIEWED: 'Страница предупреждения',
-  COURSE_VIEWED: 'Курс обучения пройден',
-  NOTIFICATION_SENT: 'Письмо после кампании',
-  REPORTED_PHISHING: 'Сообщил о фишинге',
-}
+  EMAIL_SENT: "Письмо отправлено",
+  EMAIL_OPENED: "Письмо открыто",
+  LINK_CLICKED: "Переход по ссылке",
+  FORM_SUBMITTED: "Форма отправлена",
+  WARNING_VIEWED: "Страница предупреждения",
+  COURSE_VIEWED: "Обучение открыто",
+  NOTIFICATION_SENT: "Письмо после кампании",
+  REPORTED_PHISHING: "Сообщил о фишинге",
+};
 
 interface EmployeeTimelineEvent {
-  id: string
-  type: string
-  createdAt: string
-  ip: string | null
-  geo: { internal: boolean; country: string | null; region: string | null; city: string | null }
-  campaignId: string
-  campaignName: string
-  targetId: string
-  credentials: { id: string; fieldName: string }[]
+  id: string;
+  type: string;
+  createdAt: string;
+  ip: string | null;
+  geo: {
+    internal: boolean;
+    country: string | null;
+    region: string | null;
+    city: string | null;
+  };
+  campaignId: string;
+  campaignName: string;
+  targetId: string;
+  credentials: { id: string; fieldName: string }[];
 }
 
 interface EmployeeTimelineResponse {
-  events: EmployeeTimelineEvent[]
-  total: number
-  page?: number
-  pageSize?: number
+  events: EmployeeTimelineEvent[];
+  total: number;
+  page?: number;
+  pageSize?: number;
   campaigns: {
-    targetId: string
-    campaignId: string
-    campaignName: string
-    campaignStatus: string
-    reviewStatus: string
-    notifiedAt: string | null
-  }[]
-}
-
-const REVIEW_LABEL: Record<string, string> = {
-  UNREVIEWED: 'Не проверен',
-  ACTIVE: 'Пароль активен',
-  INACTIVE: 'Пароль неактивен',
+    targetId: string;
+    campaignId: string;
+    campaignName: string;
+    campaignStatus: string;
+    reviewStatus: string;
+    notifiedAt: string | null;
+  }[];
 }
 
 export default function EmployeeDetailPage() {
-  const { id } = useParams<{ id: string }>()
-  const { hasPermission } = useAuth()
-  const canManage = hasPermission('employees:manage')
-  const queryClient = useQueryClient()
-  const [editOpen, setEditOpen] = useState(false)
-  const [timelineState, setTimelineState] = useState<{ id?: string; open: boolean; page: number }>({
+  const { id } = useParams<{ id: string }>();
+  const { hasPermission } = useAuth();
+  const canManage = hasPermission("employees:manage");
+  const queryClient = useQueryClient();
+  const [editOpen, setEditOpen] = useState(false);
+  const [timelineState, setTimelineState] = useState<{
+    id?: string;
+    open: boolean;
+    page: number;
+  }>({
     open: false,
     page: 1,
-  })
-  const timelineOpen = !!id && timelineState.id === id && timelineState.open
-  const timelinePage = timelineState.id === id ? timelineState.page : 1
+  });
+  const timelineOpen = !!id && timelineState.id === id && timelineState.open;
+  const timelinePage = timelineState.id === id ? timelineState.page : 1;
 
   function toggleTimeline() {
-    setTimelineState({ id, open: !timelineOpen, page: 1 })
+    setTimelineState({ id, open: !timelineOpen, page: 1 });
   }
 
   function changeTimelinePage(next: number) {
-    setTimelineState({ id, open: true, page: Math.max(1, next) })
+    setTimelineState({ id, open: true, page: Math.max(1, next) });
   }
 
   const { data, isLoading, error } = useQuery({
-    queryKey: ['employees', id, 'detail'],
-    queryFn: () => api.get<EmployeeDetail>(`/reports/employees/${id}/detail`).then((r) => r.data),
+    queryKey: ["employees", id, "detail"],
+    queryFn: () =>
+      api
+        .get<EmployeeDetail>(`/reports/employees/${id}/detail`)
+        .then((r) => r.data),
     enabled: !!id,
-  })
+  });
   const {
     data: timeline,
     isLoading: timelineLoading,
     error: timelineError,
   } = useQuery({
-    queryKey: ['employees', id, 'timeline', timelinePage],
+    queryKey: ["employees", id, "timeline", timelinePage],
     queryFn: () =>
       api
         .get<EmployeeTimelineResponse>(`/employees/${id}/timeline`, {
@@ -229,60 +234,72 @@ export default function EmployeeDetailPage() {
         })
         .then((r) => r.data),
     enabled: !!id && timelineOpen,
-  })
+  });
   const { data: fieldDefs = [] } = useQuery({
-    queryKey: ['custom-fields'],
-    queryFn: () => api.get<CustomFieldDef[]>('/custom-fields').then((r) => r.data),
-  })
+    queryKey: ["custom-fields"],
+    queryFn: () =>
+      api.get<CustomFieldDef[]>("/custom-fields").then((r) => r.data),
+  });
   const { data: history = [] } = useQuery({
-    queryKey: ['employees', id, 'history'],
-    queryFn: () => api.get<EmployeeHistoryEntry[]>(`/employees/${id}/history`).then((r) => r.data),
-    enabled: !!id,
-  })
-
-  const canReadUsers = hasPermission('users:read')
-  const { data: users = [] } = useQuery({
-    queryKey: ['users'],
+    queryKey: ["employees", id, "history"],
     queryFn: () =>
       api
-        .get<{ id: string; email: string; firstName: string; lastName: string }[]>('/users')
+        .get<EmployeeHistoryEntry[]>(`/employees/${id}/history`)
+        .then((r) => r.data),
+    enabled: !!id,
+  });
+
+  const canReadUsers = hasPermission("users:read");
+  const { data: users = [] } = useQuery({
+    queryKey: ["users"],
+    queryFn: () =>
+      api
+        .get<
+          { id: string; email: string; firstName: string; lastName: string }[]
+        >("/users")
         .then((r) => r.data),
     enabled: canReadUsers && history.some((h) => !!h.changedBy),
-  })
+  });
   const userNameById = useMemo(() => {
-    const map = new Map<string, string>()
+    const map = new Map<string, string>();
     for (const u of users) {
-      const name = `${u.firstName} ${u.lastName}`.trim()
-      map.set(u.id, name ? `${name} (${u.email})` : u.email)
+      const name = `${u.firstName} ${u.lastName}`.trim();
+      map.set(u.id, name ? `${name} (${u.email})` : u.email);
     }
-    return map
-  }, [users])
+    return map;
+  }, [users]);
 
   const deactivateMutation = useMutation({
     mutationFn: () => api.post(`/employees/${id}/deactivate`),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['employees'] })
-      toast.success('Сотрудник деактивирован')
+      queryClient.invalidateQueries({ queryKey: ["employees"] });
+      toast.success("Сотрудник деактивирован");
     },
-    onError: (err) => toast.error(errorMessage(err, 'Не удалось деактивировать сотрудника')),
-  })
+    onError: (err) =>
+      toast.error(errorMessage(err, "Не удалось деактивировать сотрудника")),
+  });
 
   const activateMutation = useMutation({
     mutationFn: () => api.patch(`/employees/${id}`, { isActive: true }),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['employees'] })
-      toast.success('Сотрудник активирован')
+      queryClient.invalidateQueries({ queryKey: ["employees"] });
+      toast.success("Сотрудник активирован");
     },
-    onError: (err) => toast.error(errorMessage(err, 'Не удалось активировать сотрудника')),
-  })
+    onError: (err) =>
+      toast.error(errorMessage(err, "Не удалось активировать сотрудника")),
+  });
 
-  const timelineCurrentPage = timeline?.page ?? timelinePage
-  const timelinePageSize = timeline?.pageSize ?? 25
-  const timelineFrom = timeline ? (timelineCurrentPage - 1) * timelinePageSize + 1 : 0
-  const timelineTo = timeline ? Math.min(timelineCurrentPage * timelinePageSize, timeline.total) : 0
+  const timelineCurrentPage = timeline?.page ?? timelinePage;
+  const timelinePageSize = timeline?.pageSize ?? 25;
+  const timelineFrom = timeline
+    ? (timelineCurrentPage - 1) * timelinePageSize + 1
+    : 0;
+  const timelineTo = timeline
+    ? Math.min(timelineCurrentPage * timelinePageSize, timeline.total)
+    : 0;
 
   const editEmployee = useMemo<EmployeeFormValues | null>(() => {
-    if (!data) return null
+    if (!data) return null;
     return {
       id: data.employeeId,
       email: data.email,
@@ -292,23 +309,29 @@ export default function EmployeeDetailPage() {
       position: data.position,
       groupIds: data.groupIds ?? [],
       customFields:
-        data.customFields && typeof data.customFields === 'object' && !Array.isArray(data.customFields)
+        data.customFields &&
+        typeof data.customFields === "object" &&
+        !Array.isArray(data.customFields)
           ? data.customFields
           : {},
-    }
-  }, [data])
+    };
+  }, [data]);
 
   const customFields =
-    data?.customFields && typeof data.customFields === 'object' && !Array.isArray(data.customFields)
+    data?.customFields &&
+    typeof data.customFields === "object" &&
+    !Array.isArray(data.customFields)
       ? data.customFields
-      : {}
+      : {};
   const customEntries = Object.entries(customFields)
-    .filter(([, value]) => value !== undefined && value !== null && value !== '')
+    .filter(
+      ([, value]) => value !== undefined && value !== null && value !== "",
+    )
     .map(([key, value]) => ({
       key,
       label: fieldDefs.find((def) => def.key === key)?.label ?? key,
       value,
-    }))
+    }));
 
   return (
     <div className="flex flex-col gap-6">
@@ -328,17 +351,19 @@ export default function EmployeeDetailPage() {
           ) : (
             <>
               <div className="flex flex-wrap items-center gap-2">
-                <h1 className="text-2xl leading-tight font-semibold tracking-tight">{data?.fullName}</h1>
+                <h1 className="text-2xl leading-tight font-semibold tracking-tight">
+                  {data?.fullName}
+                </h1>
                 {data && (
-                  <Badge variant={data.isActive ? 'default' : 'outline'}>
-                    {data.isActive ? 'Активен' : 'Неактивен'}
+                  <Badge variant={data.isActive ? "default" : "outline"}>
+                    {data.isActive ? "Активен" : "Неактивен"}
                   </Badge>
                 )}
               </div>
               <p className="mt-1 text-sm text-muted-foreground">
                 {data?.email}
-                {data?.department ? ` · ${data.department}` : ''}
-                {data?.position ? ` · ${data.position}` : ''}
+                {data?.department ? ` · ${data.department}` : ""}
+                {data?.position ? ` · ${data.position}` : ""}
               </p>
               {data && data.groups.length > 0 && (
                 <div className="mt-2 flex flex-wrap gap-1">
@@ -354,7 +379,11 @@ export default function EmployeeDetailPage() {
         </div>
         {canManage && data && (
           <div className="flex flex-wrap items-center gap-2">
-            <Button variant="outline" className="min-h-11" onClick={() => setEditOpen(true)}>
+            <Button
+              variant="outline"
+              className="min-h-11"
+              onClick={() => setEditOpen(true)}
+            >
               <Pencil className="size-4" />
               Редактировать
             </Button>
@@ -365,7 +394,7 @@ export default function EmployeeDetailPage() {
                 disabled={deactivateMutation.isPending}
                 onClick={() => {
                   if (confirm(`Деактивировать сотрудника ${data.fullName}?`)) {
-                    deactivateMutation.mutate()
+                    deactivateMutation.mutate();
                   }
                 }}
               >
@@ -388,7 +417,7 @@ export default function EmployeeDetailPage() {
 
       {error && (
         <p className="rounded-lg border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive">
-          {errorMessage(error, 'Не удалось загрузить сотрудника')}
+          {errorMessage(error, "Не удалось загрузить сотрудника")}
         </p>
       )}
 
@@ -402,19 +431,23 @@ export default function EmployeeDetailPage() {
               <div className="text-xs text-muted-foreground">Источник</div>
               <div className="mt-1 text-sm">
                 {SOURCE_LABEL[data.source] ?? data.source}
-                {data.sourceId ? ` · ${data.sourceId}` : ''}
+                {data.sourceId ? ` · ${data.sourceId}` : ""}
               </div>
             </div>
             <div>
               <div className="text-xs text-muted-foreground">Добавлен</div>
               <div className="mt-1 text-sm tabular-nums">
-                {data.importedAt ? new Date(data.importedAt).toLocaleString('ru-RU') : '—'}
+                {data.importedAt
+                  ? new Date(data.importedAt).toLocaleString("ru-RU")
+                  : "—"}
               </div>
             </div>
             <div>
               <div className="text-xs text-muted-foreground">Обновлён</div>
               <div className="mt-1 text-sm tabular-nums">
-                {data.updatedAt ? new Date(data.updatedAt).toLocaleString('ru-RU') : '—'}
+                {data.updatedAt
+                  ? new Date(data.updatedAt).toLocaleString("ru-RU")
+                  : "—"}
               </div>
             </div>
           </CardContent>
@@ -428,13 +461,19 @@ export default function EmployeeDetailPage() {
           </CardHeader>
           <CardContent>
             {customEntries.length === 0 ? (
-              <p className="text-sm text-muted-foreground">Доп. поля не заполнены.</p>
+              <p className="text-sm text-muted-foreground">
+                Доп. поля не заполнены.
+              </p>
             ) : (
               <dl className="grid gap-3 sm:grid-cols-2">
                 {customEntries.map((entry) => (
                   <div key={entry.key}>
-                    <dt className="text-xs text-muted-foreground">{entry.label}</dt>
-                    <dd className="mt-1 text-sm">{formatFieldValue(entry.value)}</dd>
+                    <dt className="text-xs text-muted-foreground">
+                      {entry.label}
+                    </dt>
+                    <dd className="mt-1 text-sm">
+                      {formatFieldValue(entry.value)}
+                    </dd>
                   </div>
                 ))}
               </dl>
@@ -450,23 +489,35 @@ export default function EmployeeDetailPage() {
           </CardHeader>
           <CardContent>
             {history.length === 0 ? (
-              <p className="text-sm text-muted-foreground">Изменений пока нет.</p>
+              <p className="text-sm text-muted-foreground">
+                Изменений пока нет.
+              </p>
             ) : (
               <ul className="flex flex-col divide-y">
                 {history.map((entry) => {
-                  const diff = formatDiff(entry.diff)
+                  const diff = formatDiff(entry.diff);
                   return (
-                    <li key={entry.id} className="flex flex-col gap-1 py-2.5 first:pt-0 last:pb-0">
+                    <li
+                      key={entry.id}
+                      className="flex flex-col gap-1 py-2.5 first:pt-0 last:pb-0"
+                    >
                       <div className="flex flex-wrap items-center gap-2">
                         <Badge variant="outline">
-                          {CHANGE_TYPE_LABEL[entry.changeType] ?? entry.changeType}
+                          {CHANGE_TYPE_LABEL[entry.changeType] ??
+                            entry.changeType}
                         </Badge>
                         <span className="text-xs text-muted-foreground tabular-nums">
-                          {new Date(entry.createdAt).toLocaleString('ru-RU')}
+                          {new Date(entry.createdAt).toLocaleString("ru-RU")}
                         </span>
                         {(() => {
-                          const actor = entry.changedBy ? userNameById.get(entry.changedBy) : undefined
-                          return actor ? <span className="text-xs text-muted-foreground">кто: {actor}</span> : null
+                          const actor = entry.changedBy
+                            ? userNameById.get(entry.changedBy)
+                            : undefined;
+                          return actor ? (
+                            <span className="text-xs text-muted-foreground">
+                              кто: {actor}
+                            </span>
+                          ) : null;
                         })()}
                       </div>
                       {diff && (
@@ -475,7 +526,7 @@ export default function EmployeeDetailPage() {
                         </code>
                       )}
                     </li>
-                  )
+                  );
                 })}
               </ul>
             )}
@@ -492,7 +543,9 @@ export default function EmployeeDetailPage() {
               aria-expanded={timelineOpen}
               onClick={toggleTimeline}
             >
-              <CardTitle className="text-base">Лента активности по всем кампаниям</CardTitle>
+              <CardTitle className="text-base">
+                Лента активности по всем кампаниям
+              </CardTitle>
               {timelineOpen ? (
                 <ChevronUp className="size-4 shrink-0 text-muted-foreground" />
               ) : (
@@ -502,16 +555,23 @@ export default function EmployeeDetailPage() {
           </CardHeader>
           {timelineOpen && (
             <CardContent>
-              {timelineLoading && <p className="text-sm text-muted-foreground">Загрузка…</p>}
+              {timelineLoading && (
+                <p className="text-sm text-muted-foreground">Загрузка…</p>
+              )}
               {timelineError && (
                 <p className="text-sm text-destructive">
-                  {errorMessage(timelineError, 'Не удалось загрузить ленту активности')}
+                  {errorMessage(
+                    timelineError,
+                    "Не удалось загрузить ленту активности",
+                  )}
                 </p>
               )}
               {!timelineLoading && !timelineError && timeline && (
                 <>
                   {timeline.total === 0 ? (
-                    <p className="text-sm text-muted-foreground">Активности пока нет.</p>
+                    <p className="text-sm text-muted-foreground">
+                      Активности пока нет.
+                    </p>
                   ) : (
                     <ul className="flex flex-col divide-y">
                       {timeline.events.map((ev) => (
@@ -531,18 +591,27 @@ export default function EmployeeDetailPage() {
                             </Link>
                             {ev.credentials.length > 0 && (
                               <Badge variant="outline">
-                                полей: {ev.credentials.map((c) => c.fieldName).join(', ')}
+                                полей:{" "}
+                                {ev.credentials
+                                  .map((c) => c.fieldName)
+                                  .join(", ")}
                               </Badge>
                             )}
                           </div>
                           <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
-                            <span className="tabular-nums">{new Date(ev.createdAt).toLocaleString('ru-RU')}</span>
+                            <span className="tabular-nums">
+                              {new Date(ev.createdAt).toLocaleString("ru-RU")}
+                            </span>
                             <span>
                               {ev.geo.internal
-                                ? 'Внутренняя сеть'
-                                : [ev.geo.city, ev.geo.country].filter(Boolean).join(', ') || 'Гео нет'}
+                                ? "Внутренняя сеть"
+                                : [ev.geo.city, ev.geo.country]
+                                    .filter(Boolean)
+                                    .join(", ") || "Гео нет"}
                             </span>
-                            {ev.ip && <span className="tabular-nums">{ev.ip}</span>}
+                            {ev.ip && (
+                              <span className="tabular-nums">{ev.ip}</span>
+                            )}
                             <Link
                               to={`/campaigns/${ev.campaignId}/participants/${ev.targetId}`}
                               className="text-primary hover:underline"
@@ -564,7 +633,9 @@ export default function EmployeeDetailPage() {
                           variant="outline"
                           size="sm"
                           disabled={timelineCurrentPage <= 1}
-                          onClick={() => changeTimelinePage(timelineCurrentPage - 1)}
+                          onClick={() =>
+                            changeTimelinePage(timelineCurrentPage - 1)
+                          }
                         >
                           Назад
                         </Button>
@@ -572,7 +643,9 @@ export default function EmployeeDetailPage() {
                           variant="outline"
                           size="sm"
                           disabled={timelineTo >= timeline.total}
-                          onClick={() => changeTimelinePage(timelineCurrentPage + 1)}
+                          onClick={() =>
+                            changeTimelinePage(timelineCurrentPage + 1)
+                          }
                         >
                           Вперёд
                         </Button>
@@ -588,16 +661,22 @@ export default function EmployeeDetailPage() {
 
       {isLoading && <Skeleton className="h-64 w-full" />}
       {!isLoading && data?.campaigns.length === 0 && (
-        <p className="text-muted-foreground">Этот сотрудник ещё не участвовал в кампаниях.</p>
+        <p className="text-muted-foreground">
+          Этот сотрудник ещё не участвовал в кампаниях.
+        </p>
       )}
       {data?.campaigns.map((campaign) => (
         <CampaignHistoryCard key={campaign.targetId} campaign={campaign} />
       ))}
       {canManage && editOpen && (
-        <EmployeeDialog open={editOpen} onOpenChange={setEditOpen} employee={editEmployee} />
+        <EmployeeDialog
+          open={editOpen}
+          onOpenChange={setEditOpen}
+          employee={editEmployee}
+        />
       )}
     </div>
-  )
+  );
 }
 
 function CampaignHistoryCard({ campaign }: { campaign: CampaignHistory }) {
@@ -606,36 +685,51 @@ function CampaignHistoryCard({ campaign }: { campaign: CampaignHistory }) {
       <CardHeader>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <CardTitle className="flex flex-wrap items-center gap-2 text-base">
-            <Link to={`/campaigns/${campaign.campaignId}`} className="hover:underline">
+            <Link
+              to={`/campaigns/${campaign.campaignId}`}
+              className="hover:underline"
+            >
               {campaign.campaignName}
             </Link>
-            <Badge variant="outline">{CAMPAIGN_STATUS_LABEL[campaign.campaignStatus] ?? campaign.campaignStatus}</Badge>
+            <Badge variant="outline">
+              {CAMPAIGN_STATUS_LABEL[campaign.campaignStatus] ??
+                campaign.campaignStatus}
+            </Badge>
             <Badge
               variant={
-                campaign.reviewStatus === 'ACTIVE'
-                  ? 'destructive'
-                  : campaign.reviewStatus === 'INACTIVE'
-                    ? 'secondary'
-                    : 'outline'
+                campaign.reviewStatus === "ACTIVE"
+                  ? "destructive"
+                  : campaign.reviewStatus === "INACTIVE"
+                    ? "outline"
+                    : "secondary"
               }
+              title={REVIEW_STATUS_HINT[campaign.reviewStatus] ?? ""}
             >
-              {REVIEW_LABEL[campaign.reviewStatus] ?? campaign.reviewStatus}
+              {REVIEW_STATUS_LABEL[campaign.reviewStatus] ??
+                campaign.reviewStatus}
             </Badge>
           </CardTitle>
           <Button
             variant="outline"
             size="sm"
             nativeButton={false}
-            render={<Link to={`/campaigns/${campaign.campaignId}/participants/${campaign.targetId}`} />}
+            render={
+              <Link
+                to={`/campaigns/${campaign.campaignId}/participants/${campaign.targetId}`}
+              />
+            }
           >
             Лента активности
           </Button>
         </div>
       </CardHeader>
       <CardContent className="flex flex-col gap-3">
-        <div className="flex flex-col divide-y">
+        <div
+          className="grid grid-cols-2 gap-x-2 gap-y-1.5 sm:grid-cols-3"
+          title="Кратко: время наведения — в подсказке каждой строки; полная лента с IP и браузером — по кнопке «Лента активности»"
+        >
           {campaign.actions.map((action) => (
-            <ActionRow key={action.type} action={action} />
+            <ActionChip key={action.type} action={action} />
           ))}
         </div>
 
@@ -657,66 +751,97 @@ function CampaignHistoryCard({ campaign }: { campaign: CampaignHistory }) {
         )}
       </CardContent>
     </Card>
-  )
+  );
 }
 
-function ActionRow({ action }: { action: Action }) {
+function ActionChip({ action }: { action: Action }) {
+  const occurred = action.occurred && !!action.at;
+  const label = ACTION_LABEL[action.type];
+  const geoText = action.geo
+    ? action.geo.internal
+      ? "Внутренняя сеть"
+      : [action.geo.city, action.geo.country].filter(Boolean).join(", ") ||
+        "Гео нет"
+    : "";
+  const fullAt = occurred ? new Date(action.at!).toLocaleString("ru-RU") : "";
+  const title = occurred
+    ? [
+        `${label}: ${fullAt}`,
+        geoText,
+        action.ipMasked
+          ? `IP: ${action.ipMasked}`
+          : action.ipAddress
+            ? `IP: ${action.ipAddress}`
+            : "",
+        action.userAgent ? `Браузер: ${action.userAgent}` : "",
+        action.isSuspiciousAutomated ? "похоже на сканер" : "",
+      ]
+        .filter(Boolean)
+        .join(" · ")
+    : `${label}: не происходило`;
+  const shortAt = occurred
+    ? new Date(action.at!).toLocaleString("ru-RU", {
+        day: "2-digit",
+        month: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+      })
+    : null;
   return (
-    <div className="flex flex-col gap-1 py-2 sm:flex-row sm:items-center sm:justify-between">
-      <div className="flex items-center gap-2">
-        {action.occurred ? (
-          <CheckCircle2 className="size-4 shrink-0 text-success" />
-        ) : (
-          <XCircle className="size-4 shrink-0 text-muted-foreground" />
-        )}
-        <span className={action.occurred ? 'font-medium' : 'text-muted-foreground'}>
-          {ACTION_LABEL[action.type]}
+    <div
+      className={`flex min-w-0 items-center gap-1.5 rounded-md px-1.5 py-1 text-xs ${
+        occurred ? "bg-muted/50" : "text-muted-foreground/70"
+      }`}
+      title={title}
+    >
+      {occurred ? (
+        <CheckCircle2 className="size-3.5 shrink-0 text-success" />
+      ) : (
+        <XCircle className="size-3.5 shrink-0 text-muted-foreground/40" />
+      )}
+      <span
+        className={`min-w-0 truncate ${occurred ? "font-medium text-foreground" : ""}`}
+      >
+        {label}
+      </span>
+      {shortAt && (
+        <span className="ml-auto shrink-0 text-[11px] text-muted-foreground tabular-nums">
+          {shortAt}
         </span>
-        {action.isSuspiciousAutomated && (
-          <Badge variant="outline" className="text-xs">
-            похоже на сканер
-          </Badge>
-        )}
-      </div>
-      {action.occurred && (
-        <div className="flex flex-wrap items-center gap-3 text-sm text-muted-foreground">
-          <span>{new Date(action.at!).toLocaleString('ru-RU')}</span>
-          {action.geo && (
-            <span>
-              {action.geo.internal
-                ? 'Внутренняя сеть'
-                : [action.geo.city, action.geo.country].filter(Boolean).join(', ') || 'Гео нет'}
-            </span>
-          )}
-          {action.ipAddress && (
-            <span className="flex items-center gap-1 tabular-nums">
-              <Globe className="size-3.5" />
-              {action.ipAddress}
-            </span>
-          )}
-          {action.userAgent && (
-            <span className="flex max-w-[280px] items-center gap-1 truncate" title={action.userAgent}>
-              <Monitor className="size-3.5 shrink-0" />
-              {action.userAgent}
-            </span>
-          )}
-        </div>
+      )}
+      {occurred && action.isSuspiciousAutomated && (
+        <Badge variant="outline" className="shrink-0 text-[10px]">
+          бот?
+        </Badge>
       )}
     </div>
-  )
+  );
 }
 
-function CredentialRevealRow({ campaignId, variant }: { campaignId: string; variant: CapturedVariant }) {
-  const [revealed, setRevealed] = useState<string | null>(null)
+function CredentialRevealRow({
+  campaignId,
+  variant,
+}: {
+  campaignId: string;
+  variant: CapturedVariant;
+}) {
+  const [revealed, setRevealed] = useState<string | null>(null);
+  const { hasPermission } = useAuth();
+  const canReveal = hasPermission("secrets:reveal");
 
   const revealMutation = useMutation({
     mutationFn: () =>
       api
-        .get<{ fieldName: string; value: string }>(`/campaigns/${campaignId}/events/credentials/${variant.credentialId}`)
+        .get<{ fieldName: string; value: string }>(
+          `/campaigns/${campaignId}/events/credentials/${variant.credentialId}`,
+        )
         .then((r) => r.data),
     onSuccess: (result) => setRevealed(result.value),
-    onError: (err: any) => toast.error(err.response?.data?.message ?? 'Не удалось расшифровать значение'),
-  })
+    onError: (err: any) =>
+      toast.error(
+        err.response?.data?.message ?? "Не удалось расшифровать значение",
+      ),
+  });
 
   return (
     <div className="flex items-center justify-between gap-2 rounded-md bg-background px-3 py-2 text-sm">
@@ -730,18 +855,33 @@ function CredentialRevealRow({ campaignId, variant }: { campaignId: string; vari
       </div>
       <div className="flex items-center gap-2">
         <span className="text-xs text-muted-foreground">
-          {new Date(variant.firstSeenAt).toLocaleString('ru-RU')}
+          {new Date(variant.firstSeenAt).toLocaleString("ru-RU")}
         </span>
-        <Button
-          variant="ghost"
-          size="sm"
-          onClick={() => (revealed !== null ? setRevealed(null) : revealMutation.mutate())}
-          disabled={revealMutation.isPending}
-        >
-          {revealed !== null ? <EyeOff className="size-3.5" /> : <Eye className="size-3.5" />}
-          {revealed !== null ? 'Скрыть' : 'Показать'}
-        </Button>
+        {canReveal ? (
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() =>
+              revealed !== null ? setRevealed(null) : revealMutation.mutate()
+            }
+            disabled={revealMutation.isPending}
+          >
+            {revealed !== null ? (
+              <EyeOff className="size-3.5" />
+            ) : (
+              <Eye className="size-3.5" />
+            )}
+            {revealed !== null ? "Скрыть" : "Показать"}
+          </Button>
+        ) : (
+          <span
+            className="text-xs text-muted-foreground"
+            title="Раскрытие требует права secrets:reveal (только ADMIN)"
+          >
+            Скрыто (нужно право secrets:reveal)
+          </span>
+        )}
       </div>
     </div>
-  )
+  );
 }

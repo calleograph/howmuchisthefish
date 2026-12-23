@@ -15,7 +15,7 @@ import {
   DefaultValuePipe,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
-import { ApiBearerAuth, ApiConsumes, ApiTags } from '@nestjs/swagger';
+import { ApiBearerAuth, ApiBody, ApiConsumes, ApiTags } from '@nestjs/swagger';
 import type { Response } from 'express';
 import { Permissions } from '../auth/permissions.decorator';
 import { EmployeesService } from './employees.service';
@@ -44,11 +44,15 @@ export class EmployeesController {
     @Query('groupId') groupId?: string,
     @Query('page', new DefaultValuePipe(1), ParseIntPipe) page = 1,
     @Query('pageSize', new DefaultValuePipe(25), ParseIntPipe) pageSize = 25,
+    @Query('isActive') isActive?: string,
+    @Query('includeSubgroups') includeSubgroups?: string,
   ) {
     return this.employees.list({
       search,
       groupId,
-      page,
+      isActive,
+      includeSubgroups,
+      page: Math.max(page, 1),
       pageSize: Math.min(pageSize, 200),
     });
   }
@@ -58,14 +62,35 @@ export class EmployeesController {
   @Permissions('employees:read')
   @Header('Content-Type', 'text/csv; charset=utf-8')
   @Header('Content-Disposition', 'attachment; filename="employees.csv"')
-  async exportCsv(@Res() res: Response, @Request() req: any) {
-    const csv = await this.employees.exportCsv();
+  async exportCsv(
+    @Query('search') search: string | undefined,
+    @Query('groupId') groupId: string | undefined,
+    @Query('isActive') isActive: string | undefined,
+    @Query('includeSubgroups') includeSubgroups: string | undefined,
+    @Res() res: Response,
+    @Request() req: any,
+  ) {
+    const csv = await this.employees.exportCsv({
+      search,
+      groupId,
+      isActive,
+      includeSubgroups,
+    });
     await this.auth.audit(
       req.user?.id ?? null,
       'export.employees',
       'Employee',
       null,
-      { format: 'csv', actor: req.user?.email ?? null },
+      {
+        format: 'csv',
+        actor: req.user?.email ?? null,
+        filters: {
+          search: search ?? null,
+          groupId: groupId ?? null,
+          isActive: isActive ?? null,
+          includeSubgroups: includeSubgroups ?? null,
+        },
+      },
       req.ip,
     );
     res.send(csv);
@@ -131,13 +156,37 @@ export class EmployeesController {
 
   @Permissions('employees:manage')
   @ApiConsumes('multipart/form-data')
+  @ApiBody({
+    schema: {
+      type: 'object',
+      required: ['file'],
+      properties: {
+        file: {
+          type: 'string',
+          format: 'binary',
+          description: 'CSV-файл сотрудников (до 10 МБ)',
+        },
+        syncGroups: {
+          type: 'string',
+          enum: ['true', 'false'],
+          default: 'false',
+          description:
+            'false — группы из groupNames добавляются к существующим; true — заменяют список групп (только если колонка groupNames есть в файле; пустая ячейка очищает группы)',
+        },
+      },
+    },
+  })
   @UseInterceptors(
     FileInterceptor('file', {
       limits: { fileSize: 10 * 1024 * 1024 }, // 10MB — защита от чрезмерной загрузки
     }),
   )
   @Post('import-csv')
-  importCsv(@UploadedFile() file: Express.Multer.File, @Request() req: any) {
+  importCsv(
+    @UploadedFile() file: Express.Multer.File,
+    @Body('syncGroups') syncGroups: string | boolean | undefined,
+    @Request() req: any,
+  ) {
     if (!file) {
       return {
         totalRows: 0,
@@ -147,6 +196,8 @@ export class EmployeesController {
         errors: [{ row: 0, reason: 'Файл не передан' }],
       };
     }
-    return this.csvImport.importFromBuffer(file.buffer, req.user?.id ?? null);
+    return this.csvImport.importFromBuffer(file.buffer, req?.user?.id ?? null, {
+      syncGroups: syncGroups === true || syncGroups === 'true',
+    });
   }
 }

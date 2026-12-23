@@ -462,14 +462,108 @@ describe('ReportsService — срезы group-stats и user-stats (V12-11)', () 
     });
   });
 
+  describe('v1.4.2 — односторонний период: delta = 0 без фейкового роста', () => {
+    it('groupStats: from без to → period.previous = null, delta = 0', async () => {
+      const prisma: any = {
+        group: {
+          findMany: jest
+            .fn()
+            .mockResolvedValue([
+              { id: 'g1', name: 'Продажи', parentGroupId: null },
+            ]),
+        },
+        employee: {
+          findMany: jest.fn().mockResolvedValue([
+            { id: 'e1', isActive: true, groups: [{ groupId: 'g1' }] },
+            { id: 'e2', isActive: true, groups: [{ groupId: 'g1' }] },
+          ]),
+        },
+        $queryRaw: jest.fn().mockImplementation((query: any) => {
+          const sql: string = query.sql;
+          if (sql.includes('"prevTargetIds"')) {
+            return Promise.reject(new Error('previous query must not run'));
+          }
+          if (sql.includes('AS "incidents"')) {
+            return Promise.resolve([{ employeeId: 'e1', incidents: 1n }]);
+          }
+          return Promise.resolve([{ total: 1n }]);
+        }),
+      };
+      const service = new ReportsService(prisma);
+      const res = await service.groupStats({ from: '2026-12-01' });
+      expect(res.period).toEqual({
+        from: '2026-12-01T00:00:00.000Z',
+        to: null,
+      });
+      expect(res.items[0]).toMatchObject({
+        activeMembers: 2,
+        incidentTargets: 1,
+        rate: 50,
+        prevRate: 0,
+        delta: 0,
+      });
+      expect(prisma.$queryRaw).toHaveBeenCalledTimes(2);
+    });
+
+    it('userStats: to без from → period.previous = null, delta = 0', async () => {
+      const prisma: any = {
+        employee: {
+          findMany: jest.fn().mockResolvedValue([
+            {
+              id: 'e1',
+              email: 'a@example.org',
+              firstName: 'Анна',
+              lastName: 'Иванова',
+              department: 'Продажи',
+              position: 'Менеджер',
+              isActive: true,
+            },
+          ]),
+        },
+        employeeGroup: { findMany: jest.fn().mockResolvedValue([]) },
+        $queryRaw: jest.fn().mockImplementation((query: any) => {
+          const sql: string = query.sql;
+          if (sql.includes('"prevIncidents"')) {
+            return Promise.reject(new Error('previous query must not run'));
+          }
+          if (sql.includes('"sentCampaigns"')) {
+            return Promise.resolve([
+              {
+                employeeId: 'e1',
+                sent: 2n,
+                opened: 1n,
+                clicked: 2n,
+                submitted: 1n,
+                reportedPhishing: 0n,
+                incidents: 2n,
+                sentCampaigns: 2n,
+              },
+            ]);
+          }
+          return Promise.resolve([{ total: 2n }]);
+        }),
+      };
+      const service = new ReportsService(prisma);
+      const res = await service.userStats({ to: '2026-12-31' });
+      expect(res.period).toEqual({
+        from: null,
+        to: '2026-12-31T23:59:59.999Z',
+      });
+      expect(res.totalIncidents).toBe(2);
+      expect(res.items[0]).toMatchObject({
+        incidents: 2,
+        prevIncidents: 0,
+        delta: 0,
+        campaignsReceived: 2,
+      });
+      expect(prisma.$queryRaw).toHaveBeenCalledTimes(2);
+    });
+  });
+
   describe('timeline', () => {
     it('агрегирует по дням через SQL и возвращает числа по возрастанию дат', async () => {
       const prisma: any = {
-        campaign: {
-          findFirst: jest.fn().mockResolvedValue({
-            createdAt: new Date('2026-12-01T00:00:00Z'),
-          }),
-        },
+        campaign: { findFirst: jest.fn() },
         $queryRaw: jest.fn().mockResolvedValue([
           {
             date: '2026-12-02',
@@ -490,7 +584,11 @@ describe('ReportsService — срезы group-stats и user-stats (V12-11)', () 
         ]),
       };
       const service = new ReportsService(prisma);
-      const res = await service.timeline();
+      const res = await service.timeline(
+        undefined,
+        new Date('2026-12-01T00:00:00.000Z'),
+        new Date('2026-12-02T23:59:59.999Z'),
+      );
       expect(res).toEqual([
         {
           date: '2026-12-01',
@@ -513,8 +611,161 @@ describe('ReportsService — срезы group-stats и user-stats (V12-11)', () 
       expect(query.sql).toContain(`to_char(ev."createdAt", 'YYYY-MM-DD')`);
       expect(query.sql).toContain('GROUP BY 1');
       expect(query.sql).toContain('"createdAt"');
-      expect(prisma.campaign.findFirst).toHaveBeenCalledTimes(1);
+      expect(prisma.campaign.findFirst).not.toHaveBeenCalled();
       await expect(service.timeline(0)).rejects.toThrow('days');
+    });
+
+    it('дополняет пропущенные дни нулями между событиями', async () => {
+      const prisma: any = {
+        $queryRaw: jest.fn().mockResolvedValue([
+          {
+            date: '2026-12-01',
+            sent: 1n,
+            opened: 0n,
+            clicked: 0n,
+            submitted: 0n,
+            reportedPhishing: 0n,
+          },
+          {
+            date: '2026-12-05',
+            sent: 2n,
+            opened: 1n,
+            clicked: 0n,
+            submitted: 1n,
+            reportedPhishing: 0n,
+          },
+        ]),
+      };
+      const service = new ReportsService(prisma);
+      const res = await service.timeline(
+        undefined,
+        new Date('2026-12-01T00:00:00.000Z'),
+        new Date('2026-12-05T23:59:59.999Z'),
+      );
+      expect(res.map((r) => r.date)).toEqual([
+        '2026-12-01',
+        '2026-12-02',
+        '2026-12-03',
+        '2026-12-04',
+        '2026-12-05',
+      ]);
+      expect(res[1]).toEqual({
+        date: '2026-12-02',
+        sent: 0,
+        opened: 0,
+        clicked: 0,
+        submitted: 0,
+        reportedPhishing: 0,
+      });
+      expect(res[3].sent).toBe(0);
+      expect(res[4]).toMatchObject({ sent: 2, opened: 1, submitted: 1 });
+    });
+
+    it('пустой результат SQL → [] (без нулевых точек)', async () => {
+      const prisma: any = { $queryRaw: jest.fn().mockResolvedValue([]) };
+      const service = new ReportsService(prisma);
+      const res = await service.timeline(
+        undefined,
+        new Date('2026-12-01T00:00:00.000Z'),
+        new Date('2026-12-03T23:59:59.999Z'),
+      );
+      expect(res).toEqual([]);
+    });
+
+    it('без периода: from = первая кампания, конец = сегодня UTC, пропуски нулевые', async () => {
+      const DAY = 86_400_000;
+      const todayStart = Date.UTC(
+        new Date().getUTCFullYear(),
+        new Date().getUTCMonth(),
+        new Date().getUTCDate(),
+      );
+      const start = todayStart - 2 * DAY;
+      const format = (ms: number) => new Date(ms).toISOString().slice(0, 10);
+      const prisma: any = {
+        campaign: {
+          findFirst: jest.fn().mockResolvedValue({
+            createdAt: new Date(start + 10 * 3600_000),
+          }),
+        },
+        $queryRaw: jest.fn().mockResolvedValue([
+          {
+            date: format(start),
+            sent: 1n,
+            opened: 0n,
+            clicked: 0n,
+            submitted: 0n,
+            reportedPhishing: 0n,
+          },
+          {
+            date: format(todayStart),
+            sent: 2n,
+            opened: 1n,
+            clicked: 0n,
+            submitted: 0n,
+            reportedPhishing: 0n,
+          },
+        ]),
+      };
+      const service = new ReportsService(prisma);
+      const res = await service.timeline();
+      expect(prisma.campaign.findFirst).toHaveBeenCalledTimes(1);
+      expect(res.map((r) => r.date)).toEqual([
+        format(start),
+        format(start + DAY),
+        format(todayStart),
+      ]);
+      expect(res[0].sent).toBe(1);
+      expect(res[1]).toMatchObject({
+        sent: 0,
+        opened: 0,
+        clicked: 0,
+        submitted: 0,
+        reportedPhishing: 0,
+      });
+      expect(res[2]).toMatchObject({ sent: 2, opened: 1 });
+    });
+
+    it('диапазон >400 дней: сгруппировано по неделям (пн YYYY-MM-DD) с нулевыми неделями', async () => {
+      const prisma: any = {
+        $queryRaw: jest.fn().mockResolvedValue([
+          {
+            date: '2024-01-03',
+            sent: 5n,
+            opened: 1n,
+            clicked: 0n,
+            submitted: 0n,
+            reportedPhishing: 0n,
+          },
+          {
+            date: '2024-01-08',
+            sent: 1n,
+            opened: 0n,
+            clicked: 0n,
+            submitted: 0n,
+            reportedPhishing: 0n,
+          },
+        ]),
+      };
+      const service = new ReportsService(prisma);
+      const res = await service.timeline(
+        undefined,
+        new Date('2024-01-01T00:00:00.000Z'),
+        new Date('2025-12-31T23:59:59.999Z'),
+      );
+      // Понедельники с 2024-01-01 по 2025-12-29 включительно = 105 недель.
+      expect(res).toHaveLength(105);
+      expect(res[0]).toMatchObject({ date: '2024-01-01', sent: 5, opened: 1 });
+      expect(res[1]).toMatchObject({ date: '2024-01-08', sent: 1 });
+      expect(res[2]).toMatchObject({ date: '2024-01-15', sent: 0 });
+      for (let i = 0; i < res.length; i++) {
+        expect(new Date(`${res[i].date}T00:00:00Z`).getUTCDay()).toBe(1);
+        if (i > 0) {
+          expect(
+            Date.parse(`${res[i].date}T00:00:00Z`) -
+              Date.parse(`${res[i - 1].date}T00:00:00Z`),
+          ).toBe(7 * 86_400_000);
+        }
+      }
     });
   });
 
@@ -540,15 +791,18 @@ describe('ReportsService — срезы group-stats и user-stats (V12-11)', () 
           ]),
         },
         campaignEvent: {
-          groupBy: jest.fn().mockResolvedValue([
-            { campaignId: 'c1', type: 'EMAIL_SENT', _count: { _all: 4 } },
-            {
-              campaignId: 'c1',
-              type: 'FORM_SUBMITTED',
-              _count: { _all: 1 },
-            },
-            { campaignId: 'c1', type: 'COURSE_VIEWED', _count: { _all: 2 } },
-          ]),
+          groupBy: jest
+            .fn()
+            .mockResolvedValueOnce([
+              { campaignId: 'c1', type: 'EMAIL_SENT', _count: { _all: 4 } },
+              {
+                campaignId: 'c1',
+                type: 'FORM_SUBMITTED',
+                _count: { _all: 1 },
+              },
+              { campaignId: 'c1', type: 'COURSE_VIEWED', _count: { _all: 2 } },
+            ])
+            .mockResolvedValueOnce([{ campaignId: 'c1', targetId: 't1' }]),
         },
       };
       const service = new ReportsService(prisma);
@@ -564,13 +818,21 @@ describe('ReportsService — срезы group-stats и user-stats (V12-11)', () 
         },
         orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
       });
-      expect(prisma.campaignEvent.groupBy).toHaveBeenCalledWith({
+      expect(prisma.campaignEvent.groupBy).toHaveBeenNthCalledWith(1, {
         by: ['campaignId', 'type'],
         where: {
           campaignId: { in: ['c1', 'c2'] },
           createdAt: { gte: from, lte: to },
         },
         _count: { _all: true },
+      });
+      expect(prisma.campaignEvent.groupBy).toHaveBeenNthCalledWith(2, {
+        by: ['campaignId', 'targetId'],
+        where: {
+          campaignId: { in: ['c1', 'c2'] },
+          type: 'FORM_SUBMITTED',
+          createdAt: { gte: from, lte: to },
+        },
       });
       expect(res).toEqual([
         {
@@ -600,6 +862,41 @@ describe('ReportsService — срезы group-stats и user-stats (V12-11)', () 
       ]);
     });
 
+    it('повторные FORM_SUBMITTED одной цели не дают submissionRate > 100%', async () => {
+      const prisma: any = {
+        campaign: {
+          findMany: jest.fn().mockResolvedValue([
+            {
+              id: 'c1',
+              name: 'Кампания 1',
+              status: 'FINISHED',
+              _count: { targets: 4 },
+            },
+          ]),
+        },
+        campaignEvent: {
+          groupBy: jest
+            .fn()
+            .mockResolvedValueOnce([
+              {
+                campaignId: 'c1',
+                type: 'FORM_SUBMITTED',
+                _count: { _all: 5 },
+              },
+            ])
+            .mockResolvedValueOnce([
+              { campaignId: 'c1', targetId: 't1' },
+              { campaignId: 'c1', targetId: 't2' },
+            ]),
+        },
+      };
+      const service = new ReportsService(prisma);
+      const res = await service.compareCampaigns();
+      expect(res[0].submitted).toBe(5);
+      expect(res[0].submissionRate).toBe(50);
+      expect(res[0].submissionRate).toBeLessThanOrEqual(100);
+    });
+
     it('пустой список кампаний не вызывает groupBy', async () => {
       const prisma: any = {
         campaign: { findMany: jest.fn().mockResolvedValue([]) },
@@ -609,6 +906,87 @@ describe('ReportsService — срезы group-stats и user-stats (V12-11)', () 
       await expect(service.compareCampaigns()).resolves.toEqual([]);
       expect(prisma.campaignEvent.groupBy).not.toHaveBeenCalled();
     });
+  });
+});
+
+describe('ReportsService — CSV пользователей кампании и employeeDetail (v1.4.2)', () => {
+  it('exportCampaignUsersCsv: старые колонки первыми, новые в конце и экранированы', async () => {
+    const prisma: any = {
+      campaignTarget: {
+        findMany: jest.fn().mockResolvedValue([
+          {
+            employee: {
+              email: 'a@example.org',
+              firstName: '=1+1',
+              lastName: 'Иванов, Пётр',
+              department: 'ИТ',
+              position: '+нач',
+            },
+            reviewStatus: 'ACTIVE',
+            notifiedAt: new Date('2026-12-20T10:00:00Z'),
+            dispatch: { state: 'SENT' },
+            events: [{ type: 'EMAIL_SENT' }],
+          },
+          {
+            employee: null,
+            reviewStatus: undefined,
+            notifiedAt: null,
+            dispatch: null,
+            events: [],
+          },
+        ]),
+      },
+    };
+    const service = new ReportsService(prisma);
+    const csv = await service.exportCampaignUsersCsv('c1');
+    expect(prisma.campaignTarget.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { campaignId: 'c1' },
+        include: expect.objectContaining({
+          dispatch: { select: { state: true } },
+        }),
+      }),
+    );
+    const lines = csv.split('\n');
+    expect(lines[0]).toBe(
+      'email,sent,opened,clicked,submitted,reported_phishing,firstName,lastName,department,position,reviewStatus,notifiedAt,dispatchState',
+    );
+    expect(lines[1]).toBe(
+      `a@example.org,true,false,false,false,false,"'=1+1","Иванов, Пётр",ИТ,"'+нач",ACTIVE,2026-12-20T10:00:00.000Z,SENT`,
+    );
+    expect(lines[2]).toBe(',false,false,false,false,false,,,,,UNREVIEWED,,');
+  });
+
+  it('employeeDetail исключает мягко удалённые кампании', async () => {
+    const prisma: any = {
+      employee: {
+        findUnique: jest.fn().mockResolvedValue({
+          id: 'e1',
+          email: 'a@example.org',
+          firstName: 'Анна',
+          lastName: 'Иванова',
+          department: 'Продажи',
+          position: 'Менеджер',
+          isActive: true,
+          source: 'manual',
+          sourceId: null,
+          customFields: {},
+          tags: [],
+          importedAt: new Date('2026-01-01T00:00:00Z'),
+          updatedAt: new Date('2026-01-01T00:00:00Z'),
+          groups: [],
+        }),
+      },
+      campaignTarget: { findMany: jest.fn().mockResolvedValue([]) },
+    };
+    const service = new ReportsService(prisma);
+    const res = await service.employeeDetail('e1');
+    expect(prisma.campaignTarget.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { employeeId: 'e1', campaign: { deletedAt: null } },
+      }),
+    );
+    expect(res.campaigns).toEqual([]);
   });
 });
 

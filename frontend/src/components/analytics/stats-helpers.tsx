@@ -40,7 +40,7 @@ export function SortableHead({
     <TableHead className={cn('h-auto p-0', className)}>
       <Button
         variant="ghost"
-        className="min-h-11 gap-1 px-2 font-medium text-muted-foreground hover:text-foreground"
+        className="min-h-11 gap-0.5 px-1.5 font-medium text-muted-foreground hover:text-foreground"
         onClick={() => onSort(column)}
         aria-label={`Сортировать по «${label}»`}
         title={title}

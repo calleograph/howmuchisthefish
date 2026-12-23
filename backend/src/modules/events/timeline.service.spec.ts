@@ -213,6 +213,17 @@ describe('EventsService — timeline, ручная проверка, экспо�
         type: 'EMAIL_OPENED',
       }),
     );
+    expect(prisma.campaignEvent.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          target: { employeeId: 'emp1' },
+          campaign: { deletedAt: null },
+        },
+      }),
+    );
+    expect(prisma.campaignEvent.count).toHaveBeenCalledWith({
+      where: { target: { employeeId: 'emp1' }, campaign: { deletedAt: null } },
+    });
     await expect(
       events.timelineForEmployee('missing', OPERATOR),
     ).rejects.toThrow('Сотрудник не найден');

@@ -1,8 +1,7 @@
-import { Fragment, useEffect, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { Search } from 'lucide-react'
 import { api, errorMessage } from '@/lib/api'
-import { cn } from '@/lib/utils'
 import type { UserStatRow, UserStatSortBy, UserStatsFilter, UserStatsResponse } from '@/lib/analytics-types'
 import { Badge } from '@/components/ui/badge'
 import { Card } from '@/components/ui/card'
@@ -11,38 +10,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { DeltaCell, SortableHead, TablePagination } from './stats-helpers'
 import { formatNumber, formatPercent, PAGE_SIZE } from './stats-format'
 
-const COLUMNS: { key: UserStatSortBy; label: string; numeric?: boolean; hint?: string }[] = [
-  { key: 'fullName', label: 'Сотрудник' },
-  {
-    key: 'incidents',
-    label: 'Инциденты',
-    numeric: true,
-    hint: 'Уникальные пары «сотрудник + кампания» с переходом по ссылке или вводом данных',
-  },
-  {
-    key: 'delta',
-    label: 'Δ, инцидентов',
-    numeric: true,
-    hint: 'Разница с предыдущим периодом равной длины; для «Всё время» — 0',
-  },
-  {
-    key: 'share',
-    label: 'Доля инцидентов, %',
-    numeric: true,
-    hint: 'Инциденты сотрудника / все инциденты периода × 100%',
-  },
-  {
-    key: 'rate',
-    label: 'Rate, % от писем',
-    numeric: true,
-    hint: 'Инциденты сотрудника / полученные им кампании × 100%',
-  },
-  { key: 'sent', label: 'Отправлено', numeric: true },
-  { key: 'opened', label: 'Открыто', numeric: true },
-  { key: 'clicked', label: 'Переходы', numeric: true },
-  { key: 'submitted', label: 'Отправлено форм', numeric: true },
-  { key: 'reportedPhishing', label: 'Сообщили о фишинге', numeric: true },
-]
+const DELTA_UNAVAILABLE = 'Для выбранного периода предыдущий интервал не задан — сравнение не выполняется'
 
 export function UserStatsTable({
   from,
@@ -102,8 +70,15 @@ export function UserStatsTable({
   }
 
   const items = data?.items ?? []
+  const noDelta = all || !from || !to
   const emptyMessage =
     debouncedSearch || search || filter ? 'Ничего не найдено' : 'За выбранный период инцидентов не найдено'
+  const headProps = {
+    sortBy,
+    sortDir,
+    onSort: handleSort,
+  }
+  const numericCell = 'text-right tabular-nums'
 
   return (
     <div className="flex flex-col gap-3">
@@ -119,106 +94,206 @@ export function UserStatsTable({
       </div>
 
       <Card className="overflow-visible">
-        <Table className="min-w-[1120px]">
+        <Table>
           <TableHeader>
             <TableRow>
-              {COLUMNS.map((c, i) => (
-                <Fragment key={c.key}>
-                  <SortableHead
-                    label={c.label}
-                    column={c.key}
-                    sortBy={sortBy}
-                    sortDir={sortDir}
-                    onSort={handleSort}
-                    title={c.hint}
-                    className={cn(
-                      i === 0 ? 'sticky left-0 z-20 bg-background' : c.numeric ? 'text-right' : undefined,
-                    )}
-                  />
-                  {i === 0 && <TableHead className="h-auto px-2">Группы</TableHead>}
-                </Fragment>
-              ))}
+              <SortableHead
+                {...headProps}
+                label="Сотрудник"
+                column="fullName"
+                className="sticky left-0 z-20 bg-background"
+              />
+              <TableHead className="h-auto px-2">Группы</TableHead>
+              <SortableHead
+                {...headProps}
+                label="Инциденты"
+                column="incidents"
+                title="Уникальные пары «сотрудник + кампания» с переходом по ссылке или вводом данных"
+                className="text-right"
+              />
+              <SortableHead
+                {...headProps}
+                label="Δ"
+                column="delta"
+                title="Изменение числа инцидентов к предыдущему равному периоду"
+                className="text-right"
+              />
+              <SortableHead
+                {...headProps}
+                label="Доля, %"
+                column="share"
+                title="Инциденты сотрудника / все инциденты периода × 100%"
+                className="text-right"
+              />
+              <TableHead
+                className="text-right"
+                title="Кампании, в которых сотруднику отправлено письмо за период (знаменатель Rate)"
+              >
+                Кампаний
+              </TableHead>
+              <SortableHead
+                {...headProps}
+                label="Rate, %"
+                column="rate"
+                title="Инциденты сотрудника / кампании с отправленным письмом × 100%"
+                className="text-right"
+              />
+              <SortableHead
+                {...headProps}
+                label="Отправлено"
+                column="sent"
+                title="Отправлено писем за период"
+                className="text-right"
+              />
+              <SortableHead
+                {...headProps}
+                label="Открыто"
+                column="opened"
+                title="Открытия писем за период"
+                className="text-right"
+              />
+              <SortableHead
+                {...headProps}
+                label="Переходы"
+                column="clicked"
+                title="Переходы по ссылке за период"
+                className="text-right"
+              />
+              <SortableHead
+                {...headProps}
+                label="Формы"
+                column="submitted"
+                title="Отправлено форм"
+                className="text-right"
+              />
+              <SortableHead
+                {...headProps}
+                label="Жалобы"
+                column="reportedPhishing"
+                title="Сообщили о фишинге"
+                className="text-right"
+              />
             </TableRow>
           </TableHeader>
           <TableBody>
             {isLoading && (
               <TableRow>
-                <TableCell colSpan={COLUMNS.length + 1} className="py-6 text-center text-muted-foreground">
+                <TableCell colSpan={12} className="py-6 text-center text-muted-foreground">
                   Загрузка…
                 </TableCell>
               </TableRow>
             )}
             {isError && !isLoading && (
               <TableRow>
-                <TableCell colSpan={COLUMNS.length + 1} className="py-6 text-center text-destructive">
+                <TableCell colSpan={12} className="py-6 text-center text-destructive">
                   {errorMessage(error, 'Не удалось загрузить статистику по сотрудникам')}
                 </TableCell>
               </TableRow>
             )}
             {!isLoading && !isError && items.length === 0 && (
               <TableRow>
-                <TableCell colSpan={COLUMNS.length + 1} className="py-6 text-center text-muted-foreground">
+                <TableCell colSpan={12} className="py-6 text-center text-muted-foreground">
                   {emptyMessage}
                 </TableCell>
               </TableRow>
             )}
-            {!isLoading && !isError && items.map((row: UserStatRow) => (
-              <TableRow key={row.employeeId} className="group">
-                <TableCell className="sticky left-0 z-10 min-w-56 whitespace-normal bg-background group-hover:bg-muted/50">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="font-medium">{row.fullName}</span>
-                    {!row.isActive && <Badge variant="outline">Неактивен</Badge>}
-                  </div>
-                  <div className="text-sm text-muted-foreground">{row.email}</div>
-                  {(row.department || row.position) && (
-                    <div className="text-xs text-muted-foreground">
-                      {[row.department, row.position].filter(Boolean).join(' · ')}
-                    </div>
-                  )}
-                </TableCell>
-                <TableCell className="max-w-60 whitespace-normal">
-                  {row.groups.length ? (
-                    <div className="flex flex-wrap gap-1">
-                      {row.groups.map((g) => (
-                        <Badge key={g} variant="secondary" className="font-normal">
-                          {g}
+            {!isLoading &&
+              !isError &&
+              items.map((row: UserStatRow) => {
+                const groups = row.groups ?? []
+                const visibleGroups = groups.slice(0, 1)
+                const restGroups = groups.length - visibleGroups.length
+                const allGroups = groups.join(', ')
+                const employeeTitle = [row.fullName, row.department, row.position].filter(Boolean).join(' · ')
+                return (
+                  <TableRow key={row.employeeId} className="group">
+                    <TableCell className="sticky left-0 z-10 bg-background group-hover:bg-muted/50">
+                      <div className="w-[110px]">
+                        <div className="flex items-center gap-1">
+                          <span className="min-w-0 truncate font-medium" title={employeeTitle}>
+                            {row.fullName}
+                          </span>
+                          {!row.isActive && (
+                            <Badge variant="outline" className="h-4 shrink-0 px-1 text-[10px]">
+                              Неактивен
+                            </Badge>
+                          )}
+                        </div>
+                        <div
+                          className="truncate text-xs leading-snug text-muted-foreground"
+                          title={row.email}
+                        >
+                          {row.email}
+                        </div>
+                      </div>
+                    </TableCell>
+                    <TableCell>
+                      {groups.length ? (
+                        <div className="flex items-center gap-1" title={allGroups}>
+                          {visibleGroups.map((g) => (
+                            <Badge key={g} variant="secondary" className="max-w-[56px] font-normal" title={g}>
+                              <span className="min-w-0 truncate">{g}</span>
+                            </Badge>
+                          ))}
+                          {restGroups > 0 && (
+                            <Badge variant="outline" className="font-normal" title={allGroups}>
+                              +{restGroups}
+                            </Badge>
+                          )}
+                        </div>
+                      ) : (
+                        <span className="text-muted-foreground">—</span>
+                      )}
+                    </TableCell>
+                    <TableCell className={`${numericCell} font-medium`}>
+                      {formatNumber(row.incidents)}
+                    </TableCell>
+                    <TableCell className="text-right">
+                      {noDelta ? (
+                        <span className="text-muted-foreground" title={DELTA_UNAVAILABLE}>
+                          —
+                        </span>
+                      ) : (
+                        <DeltaCell value={row.delta} />
+                      )}
+                    </TableCell>
+                    <TableCell className={numericCell}>{formatPercent(row.share)}</TableCell>
+                    <TableCell className={numericCell}>{formatNumber(row.campaignsReceived)}</TableCell>
+                    <TableCell className={numericCell}>{formatPercent(row.rate)}</TableCell>
+                    <TableCell className={numericCell}>{formatNumber(row.sent)}</TableCell>
+                    <TableCell className={numericCell}>{formatNumber(row.opened)}</TableCell>
+                    <TableCell className={numericCell}>{formatNumber(row.clicked)}</TableCell>
+                    <TableCell className="text-right tabular-nums">
+                      {row.submitted > 0 ? (
+                        <Badge variant="destructive" className="tabular-nums">
+                          {formatNumber(row.submitted)}
                         </Badge>
-                      ))}
-                    </div>
-                  ) : (
-                    <span className="text-muted-foreground">—</span>
-                  )}
-                </TableCell>
-                <TableCell className="text-right font-medium tabular-nums">{formatNumber(row.incidents)}</TableCell>
-                <TableCell className="text-right">
-                  <DeltaCell value={row.delta} />
-                </TableCell>
-                <TableCell className="text-right tabular-nums">{formatPercent(row.share)}</TableCell>
-                <TableCell className="text-right tabular-nums">{formatPercent(row.rate)}</TableCell>
-                <TableCell className="text-right tabular-nums">{formatNumber(row.sent)}</TableCell>
-                <TableCell className="text-right tabular-nums">{formatNumber(row.opened)}</TableCell>
-                <TableCell className="text-right tabular-nums">{formatNumber(row.clicked)}</TableCell>
-                <TableCell className="text-right tabular-nums">
-                  {row.submitted > 0 ? (
-                    <Badge variant="destructive" className="tabular-nums">{formatNumber(row.submitted)}</Badge>
-                  ) : (
-                    <span className="text-muted-foreground">0</span>
-                  )}
-                </TableCell>
-                <TableCell className="text-right tabular-nums">
-                  {row.reportedPhishing > 0 ? (
-                    <Badge className="bg-success text-success-foreground tabular-nums">
-                      {formatNumber(row.reportedPhishing)}
-                    </Badge>
-                  ) : (
-                    <span className="text-muted-foreground">0</span>
-                  )}
-                </TableCell>
-              </TableRow>
-            ))}
+                      ) : (
+                        <span className="text-muted-foreground">0</span>
+                      )}
+                    </TableCell>
+                    <TableCell className="text-right tabular-nums">
+                      {row.reportedPhishing > 0 ? (
+                        <Badge className="bg-success text-success-foreground tabular-nums">
+                          {formatNumber(row.reportedPhishing)}
+                        </Badge>
+                      ) : (
+                        <span className="text-muted-foreground">0</span>
+                      )}
+                    </TableCell>
+                  </TableRow>
+                )
+              })}
           </TableBody>
         </Table>
       </Card>
+
+      {data && !isError && (
+        <p className="text-sm text-muted-foreground tabular-nums">
+          Всего инцидентов за период: {formatNumber(data.totalIncidents)} · Найдено сотрудников:{' '}
+          {formatNumber(data.total)}
+        </p>
+      )}
 
       <TablePagination page={page} total={data?.total ?? 0} onPage={setPage} />
     </div>

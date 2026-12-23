@@ -707,6 +707,25 @@ export class CampaignsService {
     return updated;
   }
 
+  async unarchive(id: string, actorId?: string, ip?: string) {
+    const campaign = await this.get(id);
+    if (!campaign.archivedAt) return campaign;
+    const updated = await this.prisma.campaign.update({
+      where: { id },
+      data: { archivedAt: null },
+    });
+    if (actorId)
+      await this.auth.audit(
+        actorId,
+        'campaign.unarchived',
+        'Campaign',
+        id,
+        null,
+        ip,
+      );
+    return updated;
+  }
+
   async softDelete(id: string, actorId?: string, ip?: string) {
     const campaign = await this.get(id);
     if (campaign.status === 'RUNNING' || campaign.status === 'PAUSED') {
@@ -870,12 +889,30 @@ export class CampaignsService {
         events: { some: { credentials: { some: {} } } },
       },
     });
-    const [submittedTargets, notifiedTargets] = await Promise.all([
+    const [
+      submittedTargets,
+      notifiedTargets,
+      openedTargets,
+      clickedTargets,
+      reportedPhishingTargets,
+    ] = await Promise.all([
       this.prisma.campaignTarget.count({
         where: { campaignId: id, events: { some: { type: 'FORM_SUBMITTED' } } },
       }),
       this.prisma.campaignTarget.count({
         where: { campaignId: id, notifiedAt: { not: null } },
+      }),
+      this.prisma.campaignTarget.count({
+        where: { campaignId: id, events: { some: { type: 'EMAIL_OPENED' } } },
+      }),
+      this.prisma.campaignTarget.count({
+        where: { campaignId: id, events: { some: { type: 'LINK_CLICKED' } } },
+      }),
+      this.prisma.campaignTarget.count({
+        where: {
+          campaignId: id,
+          events: { some: { type: 'REPORTED_PHISHING' } },
+        },
       }),
     ]);
     const pct = (n: number) =>
@@ -888,6 +925,9 @@ export class CampaignsService {
       submitted,
       submittedTargets,
       notifiedTargets,
+      openedTargets,
+      clickedTargets,
+      reportedPhishingTargets,
       warningViewed: countByType.WARNING_VIEWED ?? 0,
       courseViewed: countByType.COURSE_VIEWED ?? 0,
       notificationsSent: countByType.NOTIFICATION_SENT ?? 0,
@@ -924,7 +964,7 @@ export class CampaignsService {
         },
         {
           stage: 'course',
-          label: 'Прошли обучение',
+          label: 'Открыли обучение',
           count: countByType.COURSE_VIEWED ?? 0,
           percent: pct(countByType.COURSE_VIEWED ?? 0),
         },
@@ -1079,6 +1119,7 @@ export class CampaignsService {
               targetId: { in: pageIds },
               type: {
                 in: [
+                  'EMAIL_SENT',
                   'EMAIL_OPENED',
                   'LINK_CLICKED',
                   'FORM_SUBMITTED',
@@ -1113,6 +1154,7 @@ export class CampaignsService {
             clicked: !!types?.has('LINK_CLICKED'),
             submitted: !!types?.has('FORM_SUBMITTED'),
             reported: !!types?.has('REPORTED_PHISHING'),
+            sent: !!types?.has('EMAIL_SENT'),
           },
         };
       }),
@@ -1182,18 +1224,21 @@ export class CampaignsService {
           'requestId уже использован с другими параметрами повтора',
         );
       }
-      return existing.result;
+      const saved = (existing.result ?? {}) as Record<string, unknown>;
+      return { ...saved, remaining: saved.remaining ?? 0 };
     }
     if (campaign.status !== 'RUNNING') {
       throw new BadRequestException(
         'Повтор возможен только для запущенной кампании',
       );
     }
+    const requestedBatch = requestedIds.slice(0, 500);
     const candidates: Array<{ id: string; state: string }> =
       requestedIds.length > 0
         ? await this.prisma.emailDispatch.findMany({
-            where: { campaignId, id: { in: requestedIds } },
+            where: { campaignId, id: { in: requestedBatch } },
             select: { id: true, state: true },
+            take: 500,
           })
         : await this.prisma.emailDispatch.findMany({
             where: {
@@ -1202,9 +1247,10 @@ export class CampaignsService {
             },
             select: { id: true, state: true },
             orderBy: { createdAt: 'asc' },
+            take: 500,
           });
     const retriedIds: string[] = [];
-    let skipped = Math.max(0, requestedIds.length - candidates.length);
+    let skipped = Math.max(0, requestedBatch.length - candidates.length);
     for (const c of candidates) {
       if (c.state !== 'FAILED' && c.state !== 'UNCERTAIN') {
         skipped++;
@@ -1214,12 +1260,17 @@ export class CampaignsService {
       if (r.retried) retriedIds.push(c.id);
       else skipped++;
     }
+    const remaining = await this.prisma.emailDispatch.count({
+      where: { campaignId, state: { in: ['FAILED', 'UNCERTAIN'] } },
+    });
     const result = {
       requestId: dto.requestId,
-      requested: requestedIds.length || candidates.length,
+      requested:
+        requestedIds.length > 0 ? requestedBatch.length : candidates.length,
       retried: retriedIds.length,
       skipped,
       dispatchIds: retriedIds,
+      remaining,
     };
     try {
       await this.prisma.emailDispatchRetryRequest.create({
@@ -1244,7 +1295,8 @@ export class CampaignsService {
               'requestId уже использован с другими параметрами повтора',
             );
           }
-          return raced.result;
+          const saved = (raced.result ?? {}) as Record<string, unknown>;
+          return { ...saved, remaining: saved.remaining ?? 0 };
         }
       }
       throw err;
@@ -1382,7 +1434,12 @@ export class CampaignsService {
     actorId: string,
     ip?: string,
   ) {
-    await this.get(parentId);
+    const parent = await this.get(parentId);
+    if (parent.status !== 'RUNNING' && parent.status !== 'FINISHED') {
+      throw new BadRequestException(
+        'Правило последующей кампании можно создать только для запущенной или завершённой кампании (RUNNING/FINISHED)',
+      );
+    }
     const delayHours = dto.delayHours ?? 24;
     const rule = await this.prisma.followUpRule.create({
       data: {
@@ -1484,6 +1541,7 @@ export class CampaignsService {
     });
     if (!rule || rule.status !== 'PENDING') return null;
     const parent = rule.parentCampaign;
+    if (!parent || parent.status !== 'FINISHED') return null;
     try {
       const candidateIds = await this.resolveFollowUpEmployeeIds(
         parent.id,
@@ -1610,7 +1668,11 @@ export class CampaignsService {
       }
     }
     const rules = await this.prisma.followUpRule.findMany({
-      where: { status: 'PENDING', runAt: { lte: now } },
+      where: {
+        status: 'PENDING',
+        runAt: { lte: now },
+        parentCampaign: { status: 'FINISHED' },
+      },
       orderBy: { runAt: 'asc' },
       take: 50,
     });

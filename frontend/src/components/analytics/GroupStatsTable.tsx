@@ -12,23 +12,41 @@ import { formatNumber, formatPercent, PAGE_SIZE } from './stats-format'
 
 const COLUMNS: { key: GroupStatSortBy; label: string; hint?: string }[] = [
   { key: 'groupName', label: 'Группа' },
-  { key: 'activeMembers', label: 'Активные участники' },
-  { key: 'incidentTargets', label: 'Сотрудники с инцидентом' },
-  { key: 'incidents', label: 'Инциденты' },
-  { key: 'rate', label: 'Rate, % участников', hint: 'Активные сотрудники группы с инцидентом / активные участники группы × 100%' },
-  { key: 'delta', label: 'Δ, п.п.', hint: 'Разница с предыдущим периодом в процентных пунктах; для «Всё время» — 0' },
-  { key: 'share', label: 'Доля инцидентов, %', hint: 'Инциденты группы / все инциденты периода × 100%' },
+  {
+    key: 'activeMembers',
+    label: 'Участники',
+    hint: 'Активные участники группы с учётом вложенных',
+  },
+  {
+    key: 'incidentTargets',
+    label: 'С инцидентом',
+    hint: 'Уникальные активные сотрудники группы с инцидентом за период',
+  },
+  {
+    key: 'incidents',
+    label: 'Инциденты',
+    hint: 'Уникальные пары «цель + кампания» по всем участникам группы, включая неактивных',
+  },
+  {
+    key: 'rate',
+    label: 'Rate, %',
+    hint: 'Сотрудники с инцидентом / Активные участники × 100%',
+  },
+  {
+    key: 'delta',
+    label: 'Δ, п.п.',
+    hint: 'Разница с предыдущим периодом в процентных пунктах; без полного периода сравнение не выполняется',
+  },
+  {
+    key: 'share',
+    label: 'Доля, %',
+    hint: 'Доля инцидентов группы во всех инцидентах периода; у вложенных групп сумма долей по строкам может превышать 100%, так как группы пересекаются',
+  },
 ]
 
-export function GroupStatsTable({
-  from,
-  to,
-  all = false,
-}: {
-  from: string
-  to: string
-  all?: boolean
-}) {
+const DELTA_UNAVAILABLE = 'Для выбранного периода предыдущий интервал не задан — сравнение не выполняется'
+
+export function GroupStatsTable({ from, to, all = false }: { from: string; to: string; all?: boolean }) {
   const [search, setSearch] = useState('')
   const [debouncedSearch, setDebouncedSearch] = useState('')
   const [sortBy, setSortBy] = useState<GroupStatSortBy>('rate')
@@ -75,6 +93,7 @@ export function GroupStatsTable({
   }
 
   const items = data?.items ?? []
+  const noDelta = all || !from || !to
   const emptyMessage =
     debouncedSearch || search ? 'Ничего не найдено' : 'За выбранный период инцидентов не найдено'
 
@@ -92,7 +111,7 @@ export function GroupStatsTable({
       </div>
 
       <Card className="overflow-visible">
-        <Table className="min-w-[860px]">
+        <Table>
           <TableHeader>
             <TableRow>
               {COLUMNS.map((c, i) => (
@@ -133,21 +152,34 @@ export function GroupStatsTable({
                 </TableCell>
               </TableRow>
             )}
-            {!isLoading && !isError && items.map((row: GroupStatRow) => (
-              <TableRow key={row.groupId} className="group">
-                <TableCell className="sticky left-0 z-10 bg-background font-medium group-hover:bg-muted/50">
-                  {row.groupName}
-                </TableCell>
-                <TableCell className="text-right tabular-nums">{formatNumber(row.activeMembers)}</TableCell>
-                <TableCell className="text-right tabular-nums">{formatNumber(row.incidentTargets)}</TableCell>
-                <TableCell className="text-right tabular-nums">{formatNumber(row.incidents)}</TableCell>
-                <TableCell className="text-right tabular-nums">{formatPercent(row.rate)}</TableCell>
-                <TableCell className="text-right">
-                  <DeltaCell value={row.delta} unit="п.п." />
-                </TableCell>
-                <TableCell className="text-right tabular-nums">{formatPercent(row.share)}</TableCell>
-              </TableRow>
-            ))}
+            {!isLoading &&
+              !isError &&
+              items.map((row: GroupStatRow) => (
+                <TableRow key={row.groupId} className="group">
+                  <TableCell
+                    className="sticky left-0 z-10 max-w-[260px] truncate bg-background font-medium group-hover:bg-muted/50"
+                    title={row.groupName}
+                  >
+                    {row.groupName}
+                  </TableCell>
+                  <TableCell className="text-right tabular-nums">{formatNumber(row.activeMembers)}</TableCell>
+                  <TableCell className="text-right tabular-nums">
+                    {formatNumber(row.incidentTargets)}
+                  </TableCell>
+                  <TableCell className="text-right tabular-nums">{formatNumber(row.incidents)}</TableCell>
+                  <TableCell className="text-right tabular-nums">{formatPercent(row.rate)}</TableCell>
+                  <TableCell className="text-right">
+                    {noDelta ? (
+                      <span className="text-muted-foreground" title={DELTA_UNAVAILABLE}>
+                        —
+                      </span>
+                    ) : (
+                      <DeltaCell value={row.delta} unit="п.п." />
+                    )}
+                  </TableCell>
+                  <TableCell className="text-right tabular-nums">{formatPercent(row.share)}</TableCell>
+                </TableRow>
+              ))}
           </TableBody>
         </Table>
       </Card>
