@@ -5,7 +5,7 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { mkdir, readFile, writeFile } from 'fs/promises';
+import { mkdir, readFile, rename, unlink, writeFile } from 'fs/promises';
 import { join } from 'path';
 import { UPDATE_ACTIONS } from './dto/request-update-action.dto';
 
@@ -99,7 +99,18 @@ export class UpdateService {
   private async readJsonIfExists<T>(path: string): Promise<T | null> {
     try {
       const raw = await readFile(path, 'utf8');
-      return JSON.parse(raw) as T;
+      const parsed: unknown = JSON.parse(raw);
+      // Плейсхолдеры safe_exchange.py init — пустые объекты {}: семантически это
+      // «данных пока нет», а не объект status/report (UI ждёт report.outcome и др.).
+      if (
+        parsed !== null &&
+        typeof parsed === 'object' &&
+        !Array.isArray(parsed) &&
+        Object.keys(parsed).length === 0
+      ) {
+        return null;
+      }
+      return parsed as T;
     } catch {
       return null;
     }
@@ -206,10 +217,25 @@ export class UpdateService {
       );
     }
 
-    await writeFile(
-      requestPath,
-      JSON.stringify({ action, requestedAt: new Date().toISOString() }),
+    // Атомарная запись request.json через временный файл в том же каталоге и rename(2):
+    // root-helper никогда не прочитает наполовину записанный JSON, а временное имя
+    // случайно (защита от предсказуемых временных файлов). В sticky-каталоге 1770
+    // uid 10001 переименовывает свой временный файл в новое имя request.json.
+    const tmpRequest = join(
+      dir,
+      `.request-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}.tmp`,
     );
+    try {
+      await writeFile(
+        tmpRequest,
+        JSON.stringify({ action, requestedAt: new Date().toISOString() }),
+        { mode: 0o640, flag: 'wx' },
+      );
+      await rename(tmpRequest, requestPath);
+    } catch (err) {
+      await unlink(tmpRequest).catch(() => undefined);
+      throw err;
+    }
     this.logger.log(`Запрошено действие root-helper: ${action}`);
     return { requested: action };
   }

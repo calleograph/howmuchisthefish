@@ -250,7 +250,7 @@ export function UpdateTab() {
             </div>
           </CardHeader>
           <CardContent className="flex flex-col gap-3">
-            {ov?.status && (
+            {ov?.status && ov.status.state && (
               <div className="flex flex-col gap-1.5">
                 <div className="h-2 w-full overflow-hidden rounded-full bg-muted">
                   <div
@@ -277,7 +277,7 @@ export function UpdateTab() {
         </Card>
       )}
 
-      {ov?.report && (
+      {ov?.report && ov.report.outcome && typeof ov.report.outcome === 'object' && (
         <Card>
           <CardHeader>
             <CardTitle className="text-base">
