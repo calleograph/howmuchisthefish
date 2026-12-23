@@ -63,7 +63,7 @@ export class ReportDataService {
   ): Promise<ReportTable> {
     switch (type) {
       case 'overview':
-        return this.buildOverview();
+        return this.buildOverview(filters);
       case 'campaigns':
         return this.buildCampaigns(filters);
       case 'employees':
@@ -79,7 +79,7 @@ export class ReportDataService {
       case 'smtp':
         return this.buildSmtp();
       case 'analytics':
-        return this.buildAnalytics();
+        return this.buildAnalytics(filters);
       case 'audit-log':
         return this.buildAuditLog(filters);
       default:
@@ -87,12 +87,33 @@ export class ReportDataService {
     }
   }
 
-  private async buildOverview(): Promise<ReportTable> {
+  private async buildOverview(
+    filters: Record<string, unknown> = {},
+  ): Promise<ReportTable> {
+    // Как /reports/overview (ReportsService.overview): кампании без deletedAt,
+    // активные сотрудники, события живых кампаний за выбранный период from/to.
+    const fromRaw = typeof filters.from === 'string' ? filters.from : undefined;
+    const toRaw = typeof filters.to === 'string' ? filters.to : undefined;
+    const period = parsePeriodQuery(fromRaw, toRaw);
+    const createdAt =
+      period.from || period.to
+        ? {
+            ...(period.from ? { gte: period.from } : {}),
+            ...(period.to ? { lte: period.to } : {}),
+          }
+        : undefined;
     const [campaigns, employees, groups, events] = await Promise.all([
-      this.prisma.campaign.count(),
-      this.prisma.employee.count(),
+      this.prisma.campaign.count({ where: { deletedAt: null } }),
+      this.prisma.employee.count({ where: { isActive: true } }),
       this.prisma.group.count(),
-      this.prisma.campaignEvent.groupBy({ by: ['type'], _count: true }),
+      this.prisma.campaignEvent.groupBy({
+        by: ['type'],
+        _count: true,
+        where: {
+          campaign: { deletedAt: null },
+          ...(createdAt ? { createdAt } : {}),
+        },
+      }),
     ]);
     const eventCounts = Object.fromEntries(
       events.map((e) => [e.type, e._count]),
@@ -272,27 +293,67 @@ export class ReportDataService {
     };
   }
 
-  private async buildAnalytics(): Promise<ReportTable> {
-    // Срез "по сотрудникам" — тот же набор данных, что ReportsPage.tsx
-    // byEmployee(), но как самостоятельный отчёт со своей историей.
+  private async buildAnalytics(
+    filters: Record<string, unknown> = {},
+  ): Promise<ReportTable> {
+    // Срез «по сотрудникам» согласован с экраном «Аналитика» (userStats):
+    // только живые кампании (deletedAt IS NULL), события за период from/to,
+    // счётчики событий и опциональный фильтр filter (sent/opened/clicked/submitted/reportedPhishing).
+    const fromRaw = typeof filters.from === 'string' ? filters.from : undefined;
+    const toRaw = typeof filters.to === 'string' ? filters.to : undefined;
+    const period = parsePeriodQuery(fromRaw, toRaw);
+    const filterRaw =
+      typeof filters.filter === 'string' && filters.filter.trim()
+        ? filters.filter.trim()
+        : undefined;
+    const allowedFilters = [
+      'sent',
+      'opened',
+      'clicked',
+      'submitted',
+      'reportedPhishing',
+    ];
+    if (filterRaw && !allowedFilters.includes(filterRaw)) {
+      throw new BadRequestException(
+        `Некорректный параметр filter: ${filterRaw}`,
+      );
+    }
+    const createdAt =
+      period.from || period.to
+        ? {
+            ...(period.from ? { gte: period.from } : {}),
+            ...(period.to ? { lte: period.to } : {}),
+          }
+        : undefined;
     const targets = await this.prisma.campaignTarget.findMany({
-      where: { employeeId: { not: null } },
-      include: { employee: true, events: { select: { type: true } } },
+      where: {
+        employeeId: { not: null },
+        campaign: { deletedAt: null },
+      },
+      include: {
+        employee: true,
+        events: {
+          select: { type: true },
+          where: {
+            ...(createdAt ? { createdAt } : {}),
+          },
+        },
+      },
     });
-    const byEmployee = new Map<
-      string,
-      {
-        email: string;
-        name: string;
-        department: string;
-        opened: number;
-        clicked: number;
-        submitted: number;
-        warning: number;
-        course: number;
-        reported: number;
-      }
-    >();
+    type Agg = {
+      email: string;
+      name: string;
+      department: string;
+      sent: number;
+      opened: number;
+      clicked: number;
+      submitted: number;
+      warning: number;
+      course: number;
+      reported: number;
+      reportedPhishing: number;
+    };
+    const byEmployee = new Map<string, Agg>();
     const departments = new Map<string, number>();
     const totals = {
       opened: 0,
@@ -305,44 +366,63 @@ export class ReportDataService {
     for (const t of targets) {
       if (!t.employee) continue;
       const dept = (t.employee.department ?? '').trim() || 'Не определено';
-      const entry = byEmployee.get(t.employee.id) ?? {
+      const entry: Agg = byEmployee.get(t.employee.id) ?? {
         email: t.employee.email,
         name: `${t.employee.firstName} ${t.employee.lastName}`,
         department: dept,
+        sent: 0,
         opened: 0,
         clicked: 0,
         submitted: 0,
         warning: 0,
         course: 0,
         reported: 0,
+        reportedPhishing: 0,
       };
-      const has = (type: string) => t.events.some((ev) => ev.type === type);
-      if (has('EMAIL_OPENED')) {
-        entry.opened++;
-        totals.opened++;
-      }
-      if (has('LINK_CLICKED')) {
-        entry.clicked++;
-        totals.clicked++;
-      }
-      if (has('FORM_SUBMITTED')) {
-        entry.submitted++;
-        totals.submitted++;
-        departments.set(dept, (departments.get(dept) ?? 0) + 1);
-      }
-      if (has('WARNING_VIEWED')) {
-        entry.warning++;
-        totals.warning++;
-      }
-      if (has('COURSE_VIEWED')) {
-        entry.course++;
-        totals.course++;
-      }
-      if (has('REPORTED_PHISHING')) {
-        entry.reported++;
-        totals.reported++;
+      for (const ev of t.events) {
+        switch (ev.type) {
+          case 'EMAIL_SENT':
+            entry.sent++;
+            break;
+          case 'EMAIL_OPENED':
+            entry.opened++;
+            break;
+          case 'LINK_CLICKED':
+            entry.clicked++;
+            break;
+          case 'FORM_SUBMITTED':
+            entry.submitted++;
+            break;
+          case 'WARNING_VIEWED':
+            entry.warning++;
+            break;
+          case 'COURSE_VIEWED':
+            entry.course++;
+            break;
+          case 'REPORTED_PHISHING':
+            entry.reported++;
+            break;
+          default:
+            break;
+        }
       }
       byEmployee.set(t.employee.id, entry);
+    }
+
+    const filtered = [...byEmployee.values()].filter(
+      (e) =>
+        !filterRaw || (e as unknown as Record<string, number>)[filterRaw] > 0,
+    );
+    for (const e of filtered) {
+      totals.opened += e.opened;
+      totals.clicked += e.clicked;
+      totals.submitted += e.submitted;
+      totals.warning += e.warning;
+      totals.course += e.course;
+      totals.reported += e.reported;
+      if (e.submitted > 0) {
+        departments.set(e.department, (departments.get(e.department) ?? 0) + 1);
+      }
     }
     const maxDept = 8;
     const deptItems = [...departments.entries()]
@@ -361,7 +441,7 @@ export class ReportDataService {
         'course_viewed',
         'reported_phishing',
       ],
-      rows: [...byEmployee.values()].map((e) => [
+      rows: filtered.map((e) => [
         e.email,
         e.name,
         e.department,

@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, downloadFile, errorMessage } from "@/lib/api";
 import { useAuth } from "@/hooks/use-auth";
@@ -146,6 +146,7 @@ export default function EmployeesPage() {
   }
   // Фильтры живут в URL: ссылку на срез можно сохранить, а «Назад» из карточки сотрудника их не теряет.
   const search = searchParams.get("search") ?? "";
+  const [searchInput, setSearchInput] = useState(search);
   const groupId = searchParams.get("groupId") ?? "";
   const isActiveFilter: "all" | "active" | "inactive" =
     searchParams.get("isActive") === "true"
@@ -237,6 +238,22 @@ export default function EmployeesPage() {
     setPage(1);
     setSelectedIds([]);
   }
+
+  // Debounce поиска 300 мс: не дёргаем URL и API на каждый нажатый символ.
+  useEffect(() => {
+    setSearchInput(search);
+  }, [search]);
+
+  useEffect(() => {
+    const next = searchInput.trim();
+    if (next === search) return;
+    const t = window.setTimeout(() => {
+      updateFilters({ search: next || null });
+      resetView();
+    }, 300);
+    return () => window.clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchInput]);
 
   const importMutation = useMutation({
     mutationFn: ({
@@ -523,11 +540,8 @@ export default function EmployeesPage() {
                     placeholder="Поиск по ФИО или email…"
                     aria-label="Поиск сотрудников по ФИО или email"
                     className="pl-9"
-                    value={search}
-                    onChange={(e) => {
-                      updateFilters({ search: e.target.value || null });
-                      resetView();
-                    }}
+                    value={searchInput}
+                    onChange={(e) => setSearchInput(e.target.value)}
                   />
                 </div>
                 <Select
@@ -675,6 +689,7 @@ export default function EmployeesPage() {
                     <TableHead className="w-10">
                       <label className="flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center">
                         <Checkbox
+                          aria-label="Выбрать всех сотрудников на текущей странице"
                           checked={allVisibleSelected}
                           onCheckedChange={(c) => toggleSelectAll(!!c)}
                         />
@@ -729,6 +744,7 @@ export default function EmployeesPage() {
                       <TableCell>
                         <label className="flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center">
                           <Checkbox
+                            aria-label={`Выбрать сотрудника ${emp.firstName} ${emp.lastName}`}
                             checked={selectedIds.includes(emp.id)}
                             onCheckedChange={(c) => toggleSelected(emp.id, !!c)}
                           />
@@ -1105,9 +1121,9 @@ function GroupsTab() {
   const saveMutation = useMutation({
     mutationFn: () => {
       const payload = {
-        name,
-        description: description || undefined,
-        parentGroupId: parentGroupId || undefined,
+        name: name.trim(),
+        description: description.trim() || undefined,
+        parentGroupId: parentGroupId || (editingId ? null : undefined),
       };
       return editingId
         ? api.patch(`/groups/${editingId}`, payload)
@@ -1139,9 +1155,32 @@ function GroupsTab() {
       ),
   });
 
-  // Кандидаты в родители — сама группа и её потомки исключены (цикл всё
-  // равно отклонит backend, но проще не предлагать заведомо невалидный выбор).
-  const parentCandidates = groups?.filter((g) => g.id !== editingId) ?? [];
+  // Кандидаты в родители — сама группа и ВСЕ её потомки исключены (иначе диалог
+  // предлагает заведомо циклическую вложенность, которую потом отклонит backend).
+  const excludedIds = new Set<string>();
+  if (editingId) {
+    excludedIds.add(editingId);
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (const g of groups ?? []) {
+        if (
+          g.parentGroupId &&
+          excludedIds.has(g.parentGroupId) &&
+          !excludedIds.has(g.id)
+        ) {
+          excludedIds.add(g.id);
+          changed = true;
+        }
+      }
+    }
+  }
+  const parentCandidates = buildGroupOptions(groups ?? [])
+    .filter(({ group }) => !excludedIds.has(group.id))
+    .map(({ group, depth }) => ({
+      group,
+      label: `${"— ".repeat(depth)}${group.name}`,
+    }));
 
   return (
     <div className="flex flex-col gap-4">
@@ -1187,23 +1226,28 @@ function GroupsTab() {
                   />
                 </div>
                 <div className="flex flex-col gap-2">
-                  <Label>Родительская группа</Label>
+                  <Label id="group-parent-label">Родительская группа</Label>
                   <Select
-                    value={parentGroupId}
-                    onValueChange={(v) => setParentGroupId(v ?? "")}
+                    value={parentGroupId || "root"}
+                    onValueChange={(v) =>
+                      setParentGroupId(!v || v === "root" ? "" : String(v))
+                    }
                   >
-                    <SelectTrigger>
-                      <SelectValue placeholder="Нет (группа верхнего уровня)">
+                    <SelectTrigger aria-labelledby="group-parent-label" className="w-full">
+                      <SelectValue placeholder="Нет (верхний уровень)">
                         {(v: string) =>
-                          parentCandidates.find((g) => g.id === v)?.name ??
-                          "Нет (группа верхнего уровня)"
+                          !v || v === "root"
+                            ? "Нет (верхний уровень)"
+                            : (parentCandidates.find((c) => c.group.id === v)
+                                ?.label ?? "Нет (верхний уровень)")
                         }
                       </SelectValue>
                     </SelectTrigger>
                     <SelectContent>
-                      {parentCandidates.map((g) => (
-                        <SelectItem key={g.id} value={g.id}>
-                          {g.name}
+                      <SelectItem value="root">Нет (верхний уровень)</SelectItem>
+                      {parentCandidates.map(({ group, label }) => (
+                        <SelectItem key={group.id} value={group.id}>
+                          {label}
                         </SelectItem>
                       ))}
                     </SelectContent>
@@ -1215,7 +1259,7 @@ function GroupsTab() {
                 </div>
                 <Button
                   onClick={() => saveMutation.mutate()}
-                  disabled={!name || saveMutation.isPending}
+                  disabled={!name.trim() || saveMutation.isPending}
                 >
                   <Plus className="size-4" />
                   {editingId ? "Сохранить" : "Создать"}

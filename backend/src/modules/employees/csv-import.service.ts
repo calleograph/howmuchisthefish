@@ -38,6 +38,44 @@ type CustomFieldDef = {
   options: unknown;
 };
 
+type PreparedRow = {
+  baseData: {
+    email: string;
+    firstName: string;
+    lastName: string;
+    department: string | null;
+    position: string | null;
+  };
+  isActive?: boolean;
+  parsedCustom: Record<string, unknown>;
+  groupNames: string[];
+};
+
+const IMPORT_BATCH_SIZE = 500;
+
+// Пакетное обновление разных значений одним SQL-запросом ($1 — JSON-параметр, без
+// интерполяции значений). isActive = NULL означает «ячейка пустая — не менять статус».
+const BATCH_UPDATE_EMPLOYEES_SQL = `
+UPDATE "employees" AS e
+SET "firstName" = v."firstName",
+    "lastName" = v."lastName",
+    department = v.department,
+    position = v.position,
+    "customFields" = v."customFields"::jsonb,
+    "isActive" = COALESCE(v."isActive"::boolean, e."isActive"),
+    "updatedAt" = NOW()
+FROM jsonb_to_recordset($1::jsonb) AS v(
+  "email" text,
+  "firstName" text,
+  "lastName" text,
+  "department" text,
+  "position" text,
+  "customFields" text,
+  "isActive" text
+)
+WHERE e.email = v.email
+`;
+
 @Injectable()
 export class CsvImportService {
   constructor(private readonly prisma: PrismaService) {}
@@ -114,6 +152,10 @@ export class CsvImportService {
 
     result.totalRows = records.length;
     const seenEmails = new Set<string>();
+    const validRows: PreparedRow[] = [];
+    const hasGroupColumn =
+      headers.includes('groupName') || headers.includes('groupNames');
+    const shouldSyncGroups = syncGroups && hasGroupColumn;
 
     for (let i = 0; i < records.length; i++) {
       const rowNum = i + 2; // +1 заголовок, +1 для человекочитаемой нумерации с 1
@@ -210,95 +252,195 @@ export class CsvImportService {
       }
 
       seenEmails.add(email);
-      const baseData = {
-        email,
-        firstName: row.firstName.trim(),
-        lastName: row.lastName.trim(),
-        department: row.department?.trim() || null,
-        position: row.position?.trim() || null,
-      };
-
-      const existing = await this.prisma.employee.findUnique({
-        where: { email },
+      validRows.push({
+        baseData: {
+          email,
+          firstName: row.firstName.trim(),
+          lastName: row.lastName.trim(),
+          department: row.department?.trim() || null,
+          position: row.position?.trim() || null,
+        },
+        isActive,
+        parsedCustom,
+        groupNames,
       });
-      const existingCustom =
-        existing &&
-        existing.customFields &&
-        typeof existing.customFields === 'object'
-          ? (existing.customFields as Record<string, unknown>)
-          : {};
-      const customFields = { ...existingCustom, ...parsedCustom };
-      const data = {
-        ...baseData,
-        ...(isActive !== undefined ? { isActive } : {}),
-        customFields: customFields as never,
-      };
-      const hasGroupColumn =
-        headers.includes('groupName') || headers.includes('groupNames');
-      const shouldSyncGroups = syncGroups && hasGroupColumn;
+    }
 
-      let rowGroupsCreated = 0;
-      let rowGroupsAssigned = 0;
-      await this.prisma.$transaction(async (tx: any) => {
-        let employeeId: string;
-        if (existing) {
-          await tx.employee.update({ where: { email }, data });
-          await tx.employeeHistory.create({
-            data: {
-              employeeId: existing.id,
-              changedBy: actorUserId,
-              changeType: 'imported',
-              diff: data,
-            },
-          });
-          employeeId = existing.id;
-          result.updated++;
-        } else {
-          const created = await tx.employee.create({ data });
-          await tx.employeeHistory.create({
-            data: {
-              employeeId: created.id,
-              changedBy: actorUserId,
-              changeType: 'imported',
-              diff: data,
-            },
-          });
-          employeeId = created.id;
-          result.created++;
-        }
+    // Батчирование: одна транзакция и пакетные запросы на пачку из 500 строк вместо
+    // транзакции + findUnique + upsert групп + history.create на каждую строку.
+    for (let start = 0; start < validRows.length; start += IMPORT_BATCH_SIZE) {
+      const batch = validRows.slice(start, start + IMPORT_BATCH_SIZE);
+      const emails = batch.map((r) => r.baseData.email);
+      const groupNamesInBatch = [
+        ...new Set(batch.flatMap((r) => r.groupNames)),
+      ];
 
-        const keptGroupIds: string[] = [];
-        for (const groupName of groupNames) {
-          let group = await tx.group.findUnique({
-            where: { name: groupName },
+      const batchStats = await this.prisma.$transaction(
+        async (tx: any) => {
+          const existingRows = await tx.employee.findMany({
+            where: { email: { in: emails } },
           });
-          if (!group) {
-            group = await tx.group.create({
-              data: { name: groupName, source: 'csv' },
+          const existingByEmail = new Map<string, any>(
+            existingRows.map((e: any) => [e.email, e]),
+          );
+
+          const groupIdByName = new Map<string, string>();
+          let groupsCreated = 0;
+          if (groupNamesInBatch.length > 0) {
+            let groups = await tx.group.findMany({
+              where: { name: { in: groupNamesInBatch } },
             });
-            rowGroupsCreated++;
+            const knownNames = new Set(groups.map((g: any) => g.name));
+            const missingNames = groupNamesInBatch.filter(
+              (n) => !knownNames.has(n),
+            );
+            if (missingNames.length > 0) {
+              const createdGroups = await tx.group.createMany({
+                data: missingNames.map((name) => ({ name, source: 'csv' })),
+                skipDuplicates: true,
+              });
+              groupsCreated = createdGroups.count;
+              groups = await tx.group.findMany({
+                where: { name: { in: groupNamesInBatch } },
+              });
+            }
+            for (const g of groups) groupIdByName.set(g.name, g.id);
           }
-          keptGroupIds.push(group.id);
-          await tx.employeeGroup.upsert({
-            where: { employeeId_groupId: { employeeId, groupId: group.id } },
-            create: { employeeId, groupId: group.id },
-            update: {},
-          });
-          rowGroupsAssigned++;
-        }
-        if (shouldSyncGroups) {
-          await tx.employeeGroup.deleteMany({
-            where: {
-              employeeId,
-              ...(keptGroupIds.length
-                ? { groupId: { notIn: keptGroupIds } }
+
+          const dataByEmail = new Map<string, any>();
+          const updatePayload: Array<Record<string, string | null>> = [];
+          for (const item of batch) {
+            const email = item.baseData.email;
+            const existing = existingByEmail.get(email);
+            const existingCustom =
+              existing &&
+              existing.customFields &&
+              typeof existing.customFields === 'object'
+                ? (existing.customFields as Record<string, unknown>)
+                : {};
+            const customFields = { ...existingCustom, ...item.parsedCustom };
+            dataByEmail.set(email, {
+              ...item.baseData,
+              ...(item.isActive !== undefined
+                ? { isActive: item.isActive }
                 : {}),
-            },
+              customFields,
+            });
+            if (existing) {
+              updatePayload.push({
+                email,
+                firstName: item.baseData.firstName,
+                lastName: item.baseData.lastName,
+                department: item.baseData.department,
+                position: item.baseData.position,
+                customFields: JSON.stringify(customFields),
+                isActive:
+                  item.isActive !== undefined ? String(item.isActive) : null,
+              });
+            }
+          }
+
+          const createData = batch
+            .filter((i) => !existingByEmail.has(i.baseData.email))
+            .map((i) => dataByEmail.get(i.baseData.email));
+
+          const employeeIdByEmail = new Map<string, string>();
+          if (createData.length > 0) {
+            const createdRows = await tx.employee.createManyAndReturn({
+              data: createData,
+            });
+            for (const e of createdRows) employeeIdByEmail.set(e.email, e.id);
+          }
+          if (updatePayload.length > 0) {
+            await tx.$executeRawUnsafe(
+              BATCH_UPDATE_EMPLOYEES_SQL,
+              JSON.stringify(updatePayload),
+            );
+            for (const row of updatePayload) {
+              employeeIdByEmail.set(
+                row.email!,
+                existingByEmail.get(row.email!)!.id,
+              );
+            }
+          }
+
+          await tx.employeeHistory.createMany({
+            data: batch.map((item) => ({
+              employeeId: employeeIdByEmail.get(item.baseData.email)!,
+              changedBy: actorUserId,
+              changeType: 'imported',
+              diff: dataByEmail.get(item.baseData.email),
+            })),
           });
-        }
-      });
-      result.groupsCreated += rowGroupsCreated;
-      result.groupsAssigned += rowGroupsAssigned;
+
+          const pairs = new Map<
+            string,
+            { employeeId: string; groupId: string }
+          >();
+          for (const item of batch) {
+            const employeeId = employeeIdByEmail.get(item.baseData.email)!;
+            for (const name of item.groupNames) {
+              const groupId = groupIdByName.get(name);
+              if (groupId) {
+                pairs.set(`${employeeId}:${groupId}`, { employeeId, groupId });
+              }
+            }
+          }
+          if (pairs.size > 0) {
+            await tx.employeeGroup.createMany({
+              data: [...pairs.values()],
+              skipDuplicates: true,
+            });
+          }
+
+          if (shouldSyncGroups) {
+            const byKept = new Map<
+              string,
+              { employeeIds: string[]; keptGroupIds: string[] }
+            >();
+            for (const item of batch) {
+              const keptGroupIds = item.groupNames
+                .map((n) => groupIdByName.get(n))
+                .filter((id): id is string => Boolean(id));
+              const key = [...keptGroupIds].sort().join(' ');
+              const entry = byKept.get(key) ?? {
+                employeeIds: [],
+                keptGroupIds,
+              };
+              entry.employeeIds.push(
+                employeeIdByEmail.get(item.baseData.email)!,
+              );
+              byKept.set(key, entry);
+            }
+            for (const { employeeIds, keptGroupIds } of byKept.values()) {
+              await tx.employeeGroup.deleteMany({
+                where: {
+                  employeeId: { in: employeeIds },
+                  ...(keptGroupIds.length
+                    ? { groupId: { notIn: keptGroupIds } }
+                    : {}),
+                },
+              });
+            }
+          }
+
+          return {
+            created: createData.length,
+            updated: updatePayload.length,
+            groupsCreated,
+            groupsAssigned: batch.reduce(
+              (sum, item) => sum + item.groupNames.length,
+              0,
+            ),
+          };
+        },
+        { timeout: 60_000 },
+      );
+
+      result.created += batchStats.created;
+      result.updated += batchStats.updated;
+      result.groupsCreated += batchStats.groupsCreated;
+      result.groupsAssigned += batchStats.groupsAssigned;
     }
 
     return result;

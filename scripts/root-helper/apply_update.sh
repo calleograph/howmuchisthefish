@@ -30,10 +30,12 @@ cd "$DEPLOY_DIR"
 # shellcheck disable=SC2046
 COMPOSE="docker compose $(hmf_compose_files "$DEPLOY_DIR")"
 LOG_FILE="$EXCHANGE_DIR/update.log"
+SAFE_EXCHANGE="$SCRIPT_DIR/safe_exchange.py"
 STEP_TOTAL=6
 STEP_NO=0
 
-: > "$LOG_FILE" # новый прогон — новый журнал, UI определяет это по сбросу offset
+python3 -I "$SAFE_EXCHANGE" init "$EXCHANGE_DIR"
+python3 -I "$SAFE_EXCHANGE" truncate "$EXCHANGE_DIR" update.log # атомарная замена inode, без перехода по symlink
 
 log() {
   echo "[$(date -Is)] $1" | tee -a "$LOG_FILE" >&2
@@ -41,9 +43,7 @@ log() {
 
 write_status() {
   local state="$1" step_name="$2"
-  cat > "$EXCHANGE_DIR/status.json" <<EOF
-{"state":"$state","stepNo":$STEP_NO,"stepTotal":$STEP_TOTAL,"stepName":"$step_name","ts":"$(date -Is)"}
-EOF
+  python3 -I "$SAFE_EXCHANGE" write-json "$EXCHANGE_DIR" status.json "state=$state" "stepNo=i:$STEP_NO" "stepTotal=i:$STEP_TOTAL" "stepName=$step_name" "ts=$(date -Is)"
 }
 
 step() {
@@ -54,16 +54,12 @@ step() {
 
 write_history() {
   local result="$1" message="$2"
-  cat >> "$EXCHANGE_DIR/history.ndjson" <<EOF
-{"at":"$(date -Is)","fromVersion":"$current_version","toVersion":"$target_version","result":"$result","message":"$message"}
-EOF
+  python3 -I "$SAFE_EXCHANGE" append-json "$EXCHANGE_DIR" history.ndjson "at=$(date -Is)" "fromVersion=$current_version" "toVersion=$target_version" "result=$result" "message=$message"
 }
 
 write_report() {
   local outcome_update="$1" outcome_deploy="$2" outcome_health="$3" message="$4"
-  cat > "$EXCHANGE_DIR/report.json" <<EOF
-{"fromVersion":"$current_version","toVersion":"$target_version","finishedAt":"$(date -Is)","outcome":{"update":"$outcome_update","deploy":"$outcome_deploy","healthcheck":"$outcome_health"},"message":"$message"}
-EOF
+  python3 -I "$SAFE_EXCHANGE" write-json "$EXCHANGE_DIR" report.json "fromVersion=$current_version" "toVersion=$target_version" "finishedAt=$(date -Is)" "outcome.update=$outcome_update" "outcome.deploy=$outcome_deploy" "outcome.healthcheck=$outcome_health" "message=$message"
 }
 
 fail() {
@@ -75,11 +71,15 @@ fail() {
   exit 1
 }
 
-current_version=$(cat "$PROJECT_ROOT/VERSION" 2>/dev/null || echo "unknown")
-target_version=$(python3 -I -c "import json; print(json.load(open('$EXCHANGE_DIR/version_info.json')).get('latestVersion',''))" 2>/dev/null || echo "")
+current_version=$(cat "$PROJECT_ROOT/VERSION" 2>/dev/null || echo "")
+if [[ ! "$current_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  echo "Некорректный VERSION в репозитории — обновление отменено" >&2
+  exit 1
+fi
+target_version=$(python3 -I "$SAFE_EXCHANGE" get-target-version "$EXCHANGE_DIR" 2>/dev/null || echo "")
 
-if [ -z "$target_version" ]; then
-  fail "Нет данных о целевой версии — сначала запустите проверку обновлений" "skipped" "skipped" "skipped"
+if [[ ! "$target_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  fail "Некорректные или отсутствующие данные о целевой версии (ожидался semver x.y.z) — обновление отклонено" "skipped" "skipped" "skipped"
 fi
 if [ "$target_version" = "$current_version" ]; then
   log "Уже на последней версии ($current_version) — обновление не требуется"
@@ -95,12 +95,12 @@ fi
 # checkout на более старую версию.
 is_version_newer() {
   local candidate="$1" current="$2"
-  python3 -I -c "
+  python3 -I -c '
 import sys
-def parts(v): return [int(x) if x.isdigit() else 0 for x in v.split('.')[:3]] + [0,0,0]
-c, u = parts('$candidate'), parts('$current')
+def parts(v): return [int(x) if x.isdigit() else 0 for x in v.split(".")[:3]] + [0,0,0]
+c, u = parts(sys.argv[1]), parts(sys.argv[2])
 sys.exit(0 if c[:3] > u[:3] else 1)
-"
+' "$candidate" "$current"
 }
 if ! is_version_newer "$target_version" "$current_version"; then
   fail "Целевая версия $target_version не новее установленной $current_version — обновление отклонено (защита от отката)" "skipped" "skipped" "skipped"

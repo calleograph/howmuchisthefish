@@ -19,14 +19,16 @@ DEPLOY_DIR="$PROJECT_ROOT/deployment"
 source "$SCRIPT_DIR/../lib/composelib.sh"
 CIPHER_PATH="$HMF_BACKUP_KEY_FILE"
 
-# Каталог обмена: непривилегированный контейнер (uid 10001, см.
-# backend/Dockerfile) пишет сюда, root-служба читает. Права 700, владелец
-# 10001:10001 (как в install.sh): другие локальные пользователи хоста не
-# читают статусы и не могут подменить запрос/результат.
+# Каталог обмена: root:10001 с sticky bit 1770 — backend (uid/gid 10001) создаёт
+# свой request.json, но НЕ может удалять/переименовывать/подменять симлинками
+# файлы root. Все файлы root предсоздаются safe_exchange.py (0640, root:10001).
 EXCHANGE_DIR="${SAP_EXCHANGE_DIR:-/var/lib/howmuchisthefish/updater}"
 REQUEST_FILE="$EXCHANGE_DIR/request.json"
 RESULT_FILE="$EXCHANGE_DIR/result.json"
 LOG_FILE="$EXCHANGE_DIR/updater.log"
+SAFE_EXCHANGE="$SCRIPT_DIR/safe_exchange.py"
+mkdir -p "$EXCHANGE_DIR"
+python3 -I "$SAFE_EXCHANGE" init "$EXCHANGE_DIR"
 
 # Белый список действий — единственный источник правды о том, что вообще
 # можно запросить. Ничего не выполняется, если action не входит сюда.
@@ -46,24 +48,6 @@ is_action_allowed() {
   return 1
 }
 
-# Запрос принимается только от доверенного владельца файла: root, сам этот
-# процесс, или известный uid контейнера backend (10001, см. Dockerfile).
-# Symlink отклоняется явно — нельзя подсунуть запрос через подмену пути.
-validate_request_file() {
-  local file="$1"
-  if [ -L "$file" ]; then
-    log "ОТКАЗ: $file — symlink, обработка отклонена"
-    return 1
-  fi
-  local owner_uid
-  owner_uid=$(stat -c '%u' "$file")
-  if [ "$owner_uid" != "10001" ] && [ "$owner_uid" != "0" ]; then
-    log "ОТКАЗ: $file принадлежит неизвестному uid=$owner_uid (ожидался 10001 или 0)"
-    return 1
-  fi
-  return 0
-}
-
 # Стерильное окружение для подпроцессов обновления — случайные ASR_*/LIVEKIT_*-
 # подобные переменные из окружения родителя не должны просочиться в update.sh.
 # (Практика из «Переговорки».)
@@ -77,27 +61,23 @@ run_sterile() {
 
 write_result() {
   local status="$1" message="$2"
-  cat > "$RESULT_FILE" <<EOF
-{"status":"$status","message":"$message","finishedAt":"$(date -Is)"}
-EOF
+  python3 -I "$SAFE_EXCHANGE" write-json "$EXCHANGE_DIR" result.json "status=$status" "message=$message" "finishedAt=$(date -Is)"
 }
 
 process_request() {
-  if [ ! -f "$REQUEST_FILE" ]; then
-    return 0
-  fi
-  if ! validate_request_file "$REQUEST_FILE"; then
-    rm -f "$REQUEST_FILE"
+  # Проверяем и dangling symlink ([ ! -L ]), чтобы вредоносная ссылка не оставалась вечно.
+  if [ ! -f "$REQUEST_FILE" ] && [ ! -L "$REQUEST_FILE" ]; then
     return 0
   fi
 
   local action
-  action=$(python3 -I -c "import json,sys; print(json.load(open(sys.argv[1])).get('action',''))" "$REQUEST_FILE" 2>/dev/null) || {
-    log "ОТКАЗ: не удалось разобрать $REQUEST_FILE как JSON"
+  # Один open(O_NOFOLLOW) + fstat (regular, nlink=1, uid 0/10001, <=64KiB) + JSON + regex + свежесть.
+  if ! action=$(python3 -I "$SAFE_EXCHANGE" read-request "$REQUEST_FILE" 2>/dev/null); then
+    log "ОТКАЗ: недопустимый request.json (симлинк, владелец, размер, формат или срок жизни)"
     rm -f "$REQUEST_FILE"
-    write_result "error" "invalid_request_json"
+    write_result "error" "invalid_request"
     return 0
-  }
+  fi
 
   if ! is_action_allowed "$action"; then
     log "ОТКАЗ: действие '$action' не в белом списке (${ALLOWED_ACTIONS[*]})"
@@ -136,9 +116,7 @@ process_request() {
   esac
 }
 
-mkdir -p "$EXCHANGE_DIR"
-chown 10001:10001 "$EXCHANGE_DIR" 2>/dev/null || true
-chmod 700 "$EXCHANGE_DIR"
+python3 -I "$SAFE_EXCHANGE" init "$EXCHANGE_DIR"
 
 # Heartbeat — отдельный от status.json признак живости (архитектура из
 # «Переговорки»): status.json пишет apply_update.sh только на смену этапа и
@@ -146,9 +124,7 @@ chmod 700 "$EXCHANGE_DIR"
 # службу неработающей. helper.json пишется на КАЖДЫЙ проход таймера (каждые
 # ~10с), независимо от того, обновляется что-то сейчас или нет.
 write_heartbeat() {
-  cat > "$EXCHANGE_DIR/helper.json" <<EOF
-{"ts":"$(date -Is)","pid":$$}
-EOF
+  python3 -I "$SAFE_EXCHANGE" write-json "$EXCHANGE_DIR" helper.json "ts=$(date -Is)" "pid=i:$$"
 }
 
 # Обычный режим — один проход (вызывается systemd-таймером каждые N секунд).

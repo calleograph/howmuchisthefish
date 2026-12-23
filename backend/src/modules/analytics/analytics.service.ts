@@ -1,3 +1,4 @@
+import { Prisma } from '@prisma/client';
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { maskIp } from '../events/events.service';
@@ -55,6 +56,31 @@ const STAGE_LABELS: Record<(typeof STAGE_ORDER)[number], string> = {
  * рисует. Кэш — in-memory TTL 30 c (Redis в стеке нет; при нескольких
  * инстансах каждый кэширует сам, данные только читаются).
  */
+interface TargetSummaryRow {
+  id: string;
+  campaignId: string;
+  reviewStatus: string;
+  empId: string | null;
+  empEmail: string | null;
+  empFirstName: string | null;
+  empLastName: string | null;
+  empDepartment: string | null;
+  empIsActive: boolean | null;
+  hasAny: boolean;
+  hasSent: boolean;
+  hasOpened: boolean;
+  hasClicked: boolean;
+  hasSubmitted: boolean;
+  hasWarning: boolean;
+  hasCourse: boolean;
+  hasReported: boolean;
+  hasNotified: boolean;
+  firstSentAt: Date | null;
+  firstClickAt: Date | null;
+  firstReportAt: Date | null;
+  lastIncidentAt: Date | null;
+}
+
 @Injectable()
 export class AnalyticsService {
   private readonly cache = new Map<string, Cached<unknown>>();
@@ -148,66 +174,139 @@ export class AnalyticsService {
     period?: { from?: Date | null; to?: Date | null },
     extras?: { activeEmployees: number },
   ) {
-    const where = scope.campaignId
-      ? { campaignId: scope.campaignId }
-      : { campaign: { deletedAt: null } };
     const periodFrom = period?.from ?? null;
     const periodTo = period?.to ?? null;
     const periodActive = !!(periodFrom || periodTo);
-    const periodWhere = periodActive
-      ? {
-          createdAt: {
-            ...(periodFrom ? { gte: periodFrom } : {}),
-            ...(periodTo ? { lte: periodTo } : {}),
-          },
-        }
-      : undefined;
-    const rawTargets = await this.prisma.campaignTarget.findMany({
-      where,
-      include: {
-        employee: {
-          select: {
-            id: true,
-            email: true,
-            firstName: true,
-            lastName: true,
-            department: true,
-            isActive: true,
-          },
-        },
-        events: {
-          ...(periodWhere ? { where: periodWhere } : {}),
-          orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-          select: {
-            id: true,
-            type: true,
-            createdAt: true,
-            ipAddress: true,
-            geoCountry: true,
-            geoRegion: true,
-            geoCity: true,
-            geoLat: true,
-            geoLon: true,
-            geoInternal: true,
-            credentials: { select: { id: true, fieldName: true } },
-          },
-        },
-      },
-    });
-    const targets = periodActive
-      ? rawTargets
-          .map((t) => ({
-            ...t,
-            events: t.events.filter((ev) => {
-              const ts = new Date(ev.createdAt).getTime();
-              return (
-                (!periodFrom || ts >= periodFrom.getTime()) &&
-                (!periodTo || ts <= periodTo.getTime())
-              );
-            }),
-          }))
-          .filter((t) => t.events.length > 0)
-      : rawTargets;
+
+    // Агрегируем в PostgreSQL, возвращая по одной компактной строке на цель и
+    // агрегированные гео-группы — без выгрузки сотен тысяч событий в Node и без
+    // IN-списков targetId (исключает и P2035 при >32 767 целей на периоде).
+    const makeScope = () =>
+      scope.campaignId
+        ? Prisma.sql`t."campaignId" = ${scope.campaignId}`
+        : Prisma.sql`c."deletedAt" IS NULL`;
+    const makePeriod = () =>
+      periodActive
+        ? Prisma.sql`AND ${periodFrom ? Prisma.sql`ev."createdAt" >= ${periodFrom}` : Prisma.sql`TRUE`} AND ${periodTo ? Prisma.sql`ev."createdAt" <= ${periodTo}` : Prisma.sql`TRUE`}`
+        : Prisma.empty;
+
+    const rowsPromise = this.prisma.$queryRaw<TargetSummaryRow[]>`
+      /* agg:targets */
+      SELECT t.id, t."campaignId", t."reviewStatus",
+        e.id AS "empId", e.email AS "empEmail", e."firstName" AS "empFirstName",
+        e."lastName" AS "empLastName", e.department AS "empDepartment", e."isActive" AS "empIsActive",
+        COALESCE(bool_or(ev.id IS NOT NULL), false) AS "hasAny",
+        COALESCE(bool_or(ev.type = 'EMAIL_SENT'), false) AS "hasSent",
+        COALESCE(bool_or(ev.type = 'EMAIL_OPENED'), false) AS "hasOpened",
+        COALESCE(bool_or(ev.type = 'LINK_CLICKED'), false) AS "hasClicked",
+        COALESCE(bool_or(ev.type = 'FORM_SUBMITTED'), false) AS "hasSubmitted",
+        COALESCE(bool_or(ev.type = 'WARNING_VIEWED'), false) AS "hasWarning",
+        COALESCE(bool_or(ev.type = 'COURSE_VIEWED'), false) AS "hasCourse",
+        COALESCE(bool_or(ev.type = 'REPORTED_PHISHING'), false) AS "hasReported",
+        COALESCE(bool_or(ev.type = 'NOTIFICATION_SENT'), false) AS "hasNotified",
+        min(ev."createdAt") FILTER (WHERE ev.type = 'EMAIL_SENT') AS "firstSentAt",
+        min(ev."createdAt") FILTER (WHERE ev.type = 'LINK_CLICKED') AS "firstClickAt",
+        min(ev."createdAt") FILTER (WHERE ev.type = 'REPORTED_PHISHING') AS "firstReportAt",
+        max(ev."createdAt") FILTER (WHERE ev.type IN ('LINK_CLICKED', 'FORM_SUBMITTED')) AS "lastIncidentAt"
+      FROM "campaign_targets" t
+      JOIN "campaigns" c ON c.id = t."campaignId"
+      LEFT JOIN "employees" e ON e.id = t."employeeId"
+      LEFT JOIN "campaign_events" ev ON ev."targetId" = t.id ${makePeriod()}
+      WHERE ${makeScope()}
+      GROUP BY t.id, e.id
+    `;
+
+    const geoPromise = this.prisma.$queryRaw<
+      Array<{
+        geoCountry: string | null;
+        geoRegion: string | null;
+        geoCity: string | null;
+        geoLat: number | null;
+        geoLon: number | null;
+        geoInternal: boolean;
+        n: number;
+      }>
+    >`
+      /* agg:geo */
+      SELECT ev."geoCountry", ev."geoRegion", ev."geoCity", ev."geoLat", ev."geoLon",
+        ev."geoInternal", count(*)::int AS n
+      FROM "campaign_events" ev
+      JOIN "campaign_targets" t ON t.id = ev."targetId"
+      JOIN "campaigns" c ON c.id = ev."campaignId"
+      WHERE ${makeScope()} ${makePeriod()}
+      GROUP BY 1, 2, 3, 4, 5, 6
+    `;
+
+    const firstSubmitPromise = this.prisma.$queryRaw<
+      Array<{
+        targetId: string;
+        createdAt: Date;
+        ipAddress: string | null;
+        geoCountry: string | null;
+        geoRegion: string | null;
+        geoCity: string | null;
+        geoLat: number | null;
+        geoLon: number | null;
+        geoInternal: boolean;
+      }>
+    >`
+      /* agg:firstSubmit */
+      SELECT DISTINCT ON (ev."targetId")
+        ev."targetId" AS "targetId", ev."createdAt" AS "createdAt", ev."ipAddress" AS "ipAddress",
+        ev."geoCountry", ev."geoRegion", ev."geoCity", ev."geoLat", ev."geoLon", ev."geoInternal"
+      FROM "campaign_events" ev
+      JOIN "campaign_targets" t ON t.id = ev."targetId"
+      JOIN "campaigns" c ON c.id = ev."campaignId"
+      WHERE ev.type = 'FORM_SUBMITTED' AND ${makeScope()} ${makePeriod()}
+      ORDER BY ev."targetId", ev."createdAt" ASC, ev."id" ASC
+    `;
+
+    const credsPromise = this.prisma.$queryRaw<
+      Array<{ id: string; fieldName: string; targetId: string }>
+    >`
+      /* agg:credentials */
+      SELECT cc.id, cc."fieldName", ev."targetId" AS "targetId"
+      FROM "captured_credentials" cc
+      JOIN "campaign_events" ev ON ev.id = cc."eventId"
+      JOIN "campaign_targets" t ON t.id = ev."targetId"
+      JOIN "campaigns" c ON c.id = ev."campaignId"
+      WHERE ev.type = 'FORM_SUBMITTED' AND ${makeScope()} ${makePeriod()}
+      ORDER BY ev."targetId", ev."createdAt" ASC, ev."id" ASC, cc.id ASC
+    `;
+
+    const sentDatesPromise = extras
+      ? this.prisma.$queryRaw<Array<{ createdAt: Date }>>`
+          /* agg:sentDates */
+          SELECT ev."createdAt" AS "createdAt"
+          FROM "campaign_events" ev
+          JOIN "campaign_targets" t ON t.id = ev."targetId"
+          JOIN "campaigns" c ON c.id = ev."campaignId"
+          WHERE ev.type = 'EMAIL_SENT' AND ${makeScope()} ${makePeriod()}
+        `
+      : Promise.resolve([] as Array<{ createdAt: Date }>);
+
+    const [allRows, geoRows, firstSubmitRows, credRows, sentRows] =
+      await Promise.all([
+        rowsPromise,
+        geoPromise,
+        firstSubmitPromise,
+        credsPromise,
+        sentDatesPromise,
+      ]);
+
+    const targets = periodActive ? allRows.filter((r) => r.hasAny) : allRows;
+    const firstSubmitByTarget = new Map(
+      firstSubmitRows.map((r) => [r.targetId, r]),
+    );
+    const credsByTarget = new Map<
+      string,
+      Array<{ id: string; fieldName: string }>
+    >();
+    for (const c of credRows) {
+      const arr = credsByTarget.get(c.targetId) ?? [];
+      arr.push({ id: c.id, fieldName: c.fieldName });
+      credsByTarget.set(c.targetId, arr);
+    }
 
     const actionCounts = {
       sent: 0,
@@ -256,8 +355,105 @@ export class AnalyticsService {
     let unlocatedEvents = 0;
     const compromised: Array<Record<string, unknown>> = [];
 
-    for (const t of targets) {
-      const em = t.employee;
+    // Гео-счётчики по агрегированным бакетам из SQL (n — точное число событий в группе).
+    const hasGeoOf = (
+      country: string | null,
+      city: string | null,
+      lat: number | null,
+      lon: number | null,
+    ) => country || city || (lat !== null && lon !== null);
+
+    for (const g of geoRows) {
+      const n = Number(g.n);
+      const lat =
+        g.geoLat !== null && g.geoLon !== null ? Number(g.geoLat) : null;
+      const lon =
+        g.geoLat !== null && g.geoLon !== null ? Number(g.geoLon) : null;
+      if (g.geoInternal) {
+        internalEvents += n;
+        continue;
+      }
+      if (
+        !hasGeoOf(
+          g.geoCountry,
+          g.geoCity,
+          g.geoLat !== null ? Number(g.geoLat) : null,
+          g.geoLon !== null ? Number(g.geoLon) : null,
+        )
+      ) {
+        unlocatedEvents += n;
+        continue;
+      }
+      locatedEvents += n;
+      const country = g.geoCountry ?? 'Неизвестно';
+      const city = g.geoCity ?? null;
+      const key = [
+        country,
+        g.geoRegion ?? '',
+        city ?? '',
+        lat !== null ? lat.toFixed(2) : '',
+        lon !== null ? lon.toFixed(2) : '',
+      ].join('|');
+      const entry = geoMap.get(key) ?? {
+        country,
+        region: g.geoRegion ?? null,
+        city,
+        lat,
+        lon,
+        events: 0,
+        compromisedTargets: new Set<string>(),
+      };
+      entry.events += n;
+      geoMap.set(key, entry);
+      const cEntry = countryMap.get(country) ?? {
+        country,
+        events: 0,
+        compromised: new Set<string>(),
+      };
+      cEntry.events += n;
+      countryMap.set(country, cEntry);
+    }
+
+    // Привязка «попавшихся» к гео-бакетам — по первому событию отправки формы цели.
+    for (const fs of firstSubmitRows) {
+      if (fs.geoInternal) continue;
+      const fsLat =
+        fs.geoLat !== null && fs.geoLon !== null ? Number(fs.geoLat) : null;
+      const fsLon =
+        fs.geoLat !== null && fs.geoLon !== null ? Number(fs.geoLon) : null;
+      if (
+        !hasGeoOf(
+          fs.geoCountry,
+          fs.geoCity,
+          fs.geoLat !== null ? Number(fs.geoLat) : null,
+          fs.geoLon !== null ? Number(fs.geoLon) : null,
+        )
+      )
+        continue;
+      const country = fs.geoCountry ?? 'Неизвестно';
+      const city = fs.geoCity ?? null;
+      const key = [
+        country,
+        fs.geoRegion ?? '',
+        city ?? '',
+        fsLat !== null ? fsLat.toFixed(2) : '',
+        fsLon !== null ? fsLon.toFixed(2) : '',
+      ].join('|');
+      geoMap.get(key)?.compromisedTargets.add(fs.targetId);
+      countryMap.get(country)?.compromised.add(fs.targetId);
+    }
+
+    for (const r of targets) {
+      const em = r.empId
+        ? {
+            id: r.empId,
+            email: r.empEmail ?? '',
+            firstName: r.empFirstName ?? '',
+            lastName: r.empLastName ?? '',
+            department: r.empDepartment,
+            isActive: r.empIsActive,
+          }
+        : null;
       const dept = (em?.department ?? '').trim() || 'Не определено';
       const deptEntry = deptMap.get(dept) ?? {
         department: dept,
@@ -269,132 +465,61 @@ export class AnalyticsService {
       deptEntry.total++;
       deptMap.set(dept, deptEntry);
       if (!deptEmpIds.has(dept)) deptEmpIds.set(dept, new Set());
-      deptEmpIds.get(dept)!.add(em?.id ?? t.id);
+      deptEmpIds.get(dept)!.add(em?.id ?? r.id);
 
-      const has = (type: string) => t.events.some((e) => e.type === type);
-      const hasOpened = has('EMAIL_OPENED');
-      const hasClicked = has('LINK_CLICKED');
-      const hasReported = has('REPORTED_PHISHING');
-      const submittedEvents = t.events.filter(
-        (e) => e.type === 'FORM_SUBMITTED',
-      );
-      const submitted = submittedEvents.length > 0;
-      const hasWarning = has('WARNING_VIEWED');
-      const hasCourse = has('COURSE_VIEWED');
-      const hasNotified = has('NOTIFICATION_SENT');
-      const hasSent = has('EMAIL_SENT');
-
-      if (hasSent) actionCounts.sent++;
-      if (hasOpened) {
+      if (r.hasSent) actionCounts.sent++;
+      if (r.hasOpened) {
         actionCounts.opened++;
         deptEntry.opened++;
       }
-      if (hasClicked) {
+      if (r.hasClicked) {
         actionCounts.clicked++;
         deptEntry.clicked++;
       }
-      if (submitted) {
+      if (r.hasSubmitted) {
         actionCounts.submitted++;
         deptEntry.submitted++;
         if (!deptSubEmpIds.has(dept)) deptSubEmpIds.set(dept, new Set());
-        deptSubEmpIds.get(dept)!.add(em?.id ?? t.id);
+        deptSubEmpIds.get(dept)!.add(em?.id ?? r.id);
       }
-      if (hasWarning) actionCounts.warningViewed++;
-      if (hasCourse) actionCounts.courseViewed++;
-      if (hasReported) actionCounts.reportedPhishing++;
-      if (hasNotified) actionCounts.notified++;
-      if (submittedEvents.some((e) => e.credentials.length > 0))
-        actionCounts.compromised++;
+      if (r.hasWarning) actionCounts.warningViewed++;
+      if (r.hasCourse) actionCounts.courseViewed++;
+      if (r.hasReported) actionCounts.reportedPhishing++;
+      if (r.hasNotified) actionCounts.notified++;
+      const creds = credsByTarget.get(r.id) ?? [];
+      if (r.hasSubmitted && creds.length > 0) actionCounts.compromised++;
 
-      // Взаимоисключающие стадии для круговой диаграммы (stagesTotal = сумма).
-      // Приоритет: submitted > reported > clicked > course > opened >
-      // no_reaction. В общем «Обзоре» без отправленного письма цель не
-      // относится ни к одной стадии (черновики/запланированные кампании).
-      if (scope.campaignId || hasSent) {
-        const stage = submitted
+      if (scope.campaignId || r.hasSent) {
+        const stage = r.hasSubmitted
           ? 'submitted'
-          : hasReported
+          : r.hasReported
             ? 'reported'
-            : hasClicked
+            : r.hasClicked
               ? 'clicked'
-              : hasCourse
+              : r.hasCourse
                 ? 'course'
-                : hasOpened
+                : r.hasOpened
                   ? 'opened'
                   : 'no_reaction';
         stageByTarget[stage]++;
       }
 
-      // Гео по всем событиям цели (для карты и топов).
-      const submittedEvent = submittedEvents[0];
-      for (const ev of t.events) {
-        if (ev.geoInternal) {
-          internalEvents++;
-          continue;
-        }
-        const hasGeo =
-          ev.geoCountry ||
-          ev.geoCity ||
-          (ev.geoLat !== null && ev.geoLon !== null);
-        if (!hasGeo) {
-          unlocatedEvents++;
-          continue;
-        }
-        locatedEvents++;
-        const country = ev.geoCountry ?? 'Неизвестно';
-        const city = ev.geoCity ?? null;
-        const lat = ev.geoLat !== null && ev.geoLon !== null ? ev.geoLat : null;
-        const lon = ev.geoLat !== null && ev.geoLon !== null ? ev.geoLon : null;
-        const key = [
-          country,
-          ev.geoRegion ?? '',
-          city ?? '',
-          lat !== null ? lat.toFixed(2) : '',
-          lon !== null ? lon.toFixed(2) : '',
-        ].join('|');
-        const entry = geoMap.get(key) ?? {
-          country,
-          region: ev.geoRegion ?? null,
-          city,
-          lat,
-          lon,
-          events: 0,
-          compromisedTargets: new Set<string>(),
-        };
-        entry.events++;
-        if (submittedEvent && submittedEvent.id === ev.id) {
-          entry.compromisedTargets.add(t.id);
-        }
-        geoMap.set(key, entry);
-        const cEntry = countryMap.get(country) ?? {
-          country,
-          events: 0,
-          compromised: new Set<string>(),
-        };
-        cEntry.events++;
-        if (submittedEvent && submittedEvent.id === ev.id) {
-          cEntry.compromised.add(t.id);
-        }
-        countryMap.set(country, cEntry);
-      }
-
-      if (submitted) {
-        const ev = submittedEvent!;
-        const credentials = submittedEvents.flatMap((e) => e.credentials);
+      if (r.hasSubmitted) {
+        const fs = firstSubmitByTarget.get(r.id);
         compromised.push({
-          targetId: t.id,
+          targetId: r.id,
           employeeId: em?.id ?? null,
           fullName: em ? `${em.firstName} ${em.lastName}`.trim() : '—',
           email: em?.email ?? null,
           department: dept,
-          city: ev.geoCity,
-          region: ev.geoRegion,
-          country: ev.geoCountry,
-          internal: ev.geoInternal,
-          submittedAt: ev.createdAt,
-          ip: maskIp(ev.ipAddress),
-          reviewStatus: t.reviewStatus,
-          credentials,
+          city: fs?.geoCity ?? null,
+          region: fs?.geoRegion ?? null,
+          country: fs?.geoCountry ?? null,
+          internal: fs?.geoInternal ?? false,
+          submittedAt: fs?.createdAt ?? null,
+          ip: maskIp(fs?.ipAddress ?? null),
+          reviewStatus: r.reviewStatus,
+          credentials: creds,
         });
       }
     }
@@ -402,9 +527,6 @@ export class AnalyticsService {
     const totalTargets = targets.length;
     const pct = (n: number) =>
       totalTargets > 0 ? Math.round((n / totalTargets) * 1000) / 10 : 0;
-    // В дашборде одной кампании сотрудник встречается один раз (цель); в общем
-    // «Обзоре» цели разных кампаний повторяют одного сотрудника — считаем
-    // уникальных сотрудников подразделения, чтобы «N из M» не превышало штат.
     const uniqueDeptPeople = !scope.campaignId;
     const departments = [...deptMap.values()]
       .map((d) => {
@@ -420,11 +542,15 @@ export class AnalyticsService {
           submitted,
           clicked: d.clicked,
           opened: d.opened,
-          // Доля внутри подразделения (а не от всех участников кампании).
           rate: total > 0 ? Math.round((submitted / total) * 1000) / 10 : 0,
         };
       })
-      .sort((a, b) => b.submitted - a.submitted || b.total - a.total);
+      .sort(
+        (a, b) =>
+          b.submitted - a.submitted ||
+          b.total - a.total ||
+          a.department.localeCompare(b.department),
+      );
     const cities = [...geoMap.values()]
       .map((g) => ({
         country: g.country,
@@ -435,7 +561,13 @@ export class AnalyticsService {
         events: g.events,
         compromised: g.compromisedTargets.size,
       }))
-      .sort((a, b) => b.compromised - a.compromised || b.events - a.events)
+      .sort(
+        (a, b) =>
+          b.compromised - a.compromised ||
+          b.events - a.events ||
+          String(a.city ?? '').localeCompare(String(b.city ?? '')) ||
+          String(a.country ?? '').localeCompare(String(b.country ?? '')),
+      )
       .slice(0, 100);
     const countries = [...countryMap.values()]
       .map((c) => ({
@@ -443,7 +575,12 @@ export class AnalyticsService {
         events: c.events,
         compromised: c.compromised.size,
       }))
-      .sort((a, b) => b.compromised - a.compromised || b.events - a.events);
+      .sort(
+        (a, b) =>
+          b.compromised - a.compromised ||
+          b.events - a.events ||
+          a.country.localeCompare(b.country),
+      );
     const points = cities.filter((c) => c.lat !== null && c.lon !== null);
     const stages = STAGE_ORDER.map((key) => ({
       key,
@@ -454,13 +591,19 @@ export class AnalyticsService {
     compromised.sort(
       (a, b) =>
         new Date(b.submittedAt as Date).getTime() -
-        new Date(a.submittedAt as Date).getTime(),
+          new Date(a.submittedAt as Date).getTime() ||
+        String(a.targetId).localeCompare(String(b.targetId)),
     );
     const compromisedTotal = compromised.length;
 
     const hotDepartments = [...departments]
       .filter((d) => d.submitted > 0)
-      .sort((a, b) => b.submitted - a.submitted || b.rate - a.rate);
+      .sort(
+        (a, b) =>
+          b.submitted - a.submitted ||
+          b.rate - a.rate ||
+          a.department.localeCompare(b.department),
+      );
     const hotCities = [...cities]
       .filter((c) => c.compromised > 0 || c.events > 0)
       .slice(0, 5);
@@ -468,6 +611,7 @@ export class AnalyticsService {
     const periodExtras: Partial<PeriodExtras> = extras
       ? this.computePeriodExtras(
           targets,
+          sentRows.map((s) => new Date(s.createdAt)),
           { from: periodFrom, to: periodTo },
           extras.activeEmployees,
         )
@@ -535,19 +679,8 @@ export class AnalyticsService {
   }
 
   private computePeriodExtras(
-    targets: Array<{
-      id: string;
-      campaignId?: string | null;
-      employee?: {
-        id?: string | null;
-        email?: string | null;
-        firstName?: string | null;
-        lastName?: string | null;
-        department?: string | null;
-        isActive?: boolean | null;
-      } | null;
-      events: Array<{ type: string; createdAt: Date | string }>;
-    }>,
+    targets: TargetSummaryRow[],
+    sentDates: Date[],
     period: { from: Date | null; to: Date | null },
     activeEmployees: number,
   ): PeriodExtras {
@@ -555,7 +688,6 @@ export class AnalyticsService {
     const round1 = (n: number) => Math.round(n * 10) / 10;
 
     // Серия EMAIL_SENT: неделя (пн YYYY-MM-DD) для периодов ≤183 дней, иначе месяц.
-    // В «Всё время» шаг определяем по фактическому разбросу дат отправки.
     let granularity: 'week' | 'month' = 'month';
     if (period.from && period.to) {
       const spanDays = Math.max(
@@ -566,13 +698,10 @@ export class AnalyticsService {
     } else {
       let minSent: number | null = null;
       let maxSent: number | null = null;
-      for (const t of targets) {
-        for (const ev of t.events) {
-          if (ev.type !== 'EMAIL_SENT') continue;
-          const ts = new Date(ev.createdAt).getTime();
-          if (minSent === null || ts < minSent) minSent = ts;
-          if (maxSent === null || ts > maxSent) maxSent = ts;
-        }
+      for (const d of sentDates) {
+        const ts = d.getTime();
+        if (minSent === null || ts < minSent) minSent = ts;
+        if (maxSent === null || ts > maxSent) maxSent = ts;
       }
       if (minSent !== null && maxSent !== null) {
         const spanDays = Math.max(1, Math.ceil((maxSent - minSent) / DAY_MS));
@@ -580,23 +709,19 @@ export class AnalyticsService {
       }
     }
     const buckets = new Map<string, number>();
-    for (const t of targets) {
-      for (const ev of t.events) {
-        if (ev.type !== 'EMAIL_SENT') continue;
-        const d = new Date(ev.createdAt);
-        let key: string;
-        if (granularity === 'week') {
-          const monday = new Date(
-            Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()),
-          );
-          const offset = (monday.getUTCDay() + 6) % 7;
-          monday.setUTCDate(monday.getUTCDate() - offset);
-          key = monday.toISOString().slice(0, 10);
-        } else {
-          key = d.toISOString().slice(0, 7);
-        }
-        buckets.set(key, (buckets.get(key) ?? 0) + 1);
+    for (const d of sentDates) {
+      let key: string;
+      if (granularity === 'week') {
+        const monday = new Date(
+          Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()),
+        );
+        const offset = (monday.getUTCDay() + 6) % 7;
+        monday.setUTCDate(monday.getUTCDate() - offset);
+        key = monday.toISOString().slice(0, 10);
+      } else {
+        key = d.toISOString().slice(0, 7);
       }
+      buckets.set(key, (buckets.get(key) ?? 0) + 1);
     }
     const sentSeries = {
       granularity,
@@ -606,30 +731,16 @@ export class AnalyticsService {
     };
 
     // Время реакции: от первого EMAIL_SENT цели до первого LINK_CLICKED/REPORTED_PHISHING.
-    const firstTime = (
-      events: Array<{ type: string; createdAt: Date | string }>,
-      type: string,
-    ): number | null => {
-      let min: number | null = null;
-      for (const ev of events) {
-        if (ev.type !== type) continue;
-        const ts = new Date(ev.createdAt).getTime();
-        if (min === null || ts < min) min = ts;
-      }
-      return min;
-    };
     const clickDiffs: number[] = [];
     const reportDiffs: number[] = [];
     for (const t of targets) {
-      const sentAt = firstTime(t.events, 'EMAIL_SENT');
-      if (sentAt === null) continue;
-      const clickAt = firstTime(t.events, 'LINK_CLICKED');
-      if (clickAt !== null && clickAt >= sentAt) {
-        clickDiffs.push((clickAt - sentAt) / 60000);
+      if (!t.firstSentAt) continue;
+      const sentAt = t.firstSentAt.getTime();
+      if (t.firstClickAt && t.firstClickAt.getTime() >= sentAt) {
+        clickDiffs.push((t.firstClickAt.getTime() - sentAt) / 60000);
       }
-      const reportAt = firstTime(t.events, 'REPORTED_PHISHING');
-      if (reportAt !== null && reportAt >= sentAt) {
-        reportDiffs.push((reportAt - sentAt) / 60000);
+      if (t.firstReportAt && t.firstReportAt.getTime() >= sentAt) {
+        reportDiffs.push((t.firstReportAt.getTime() - sentAt) / 60000);
       }
     }
     const median = (values: number[]): number | null => {
@@ -663,29 +774,23 @@ export class AnalyticsService {
       }
     >();
     for (const t of targets) {
-      const em = t.employee;
-      if (!em?.id) continue;
-      const incidentEvents = t.events.filter(
-        (ev) => ev.type === 'LINK_CLICKED' || ev.type === 'FORM_SUBMITTED',
-      );
-      if (incidentEvents.length === 0) continue;
+      if (!t.empId || (!t.hasClicked && !t.hasSubmitted)) continue;
+      if (!t.lastIncidentAt) continue;
       const campaignId = t.campaignId ?? '';
-      const entry = offenderMap.get(em.id) ?? {
-        employeeId: em.id,
-        email: em.email ?? null,
-        fullName: `${em.firstName ?? ''} ${em.lastName ?? ''}`.trim(),
-        department: em.department ?? null,
+      const entry = offenderMap.get(t.empId) ?? {
+        employeeId: t.empId,
+        email: t.empEmail ?? null,
+        fullName: `${t.empFirstName ?? ''} ${t.empLastName ?? ''}`.trim(),
+        department: t.empDepartment ?? null,
         incidentKeys: new Set<string>(),
         campaigns: new Set<string>(),
         lastIncidentAt: -Infinity,
       };
       entry.incidentKeys.add(`${t.id}|${campaignId}`);
       if (campaignId) entry.campaigns.add(campaignId);
-      for (const ev of incidentEvents) {
-        const ts = new Date(ev.createdAt).getTime();
-        if (ts > entry.lastIncidentAt) entry.lastIncidentAt = ts;
-      }
-      offenderMap.set(em.id, entry);
+      const ts = t.lastIncidentAt.getTime();
+      if (ts > entry.lastIncidentAt) entry.lastIncidentAt = ts;
+      offenderMap.set(t.empId, entry);
     }
     const allRepeatOffenders = [...offenderMap.values()]
       .filter((o) => o.campaigns.size >= 2)
@@ -702,19 +807,17 @@ export class AnalyticsService {
         (a, b) =>
           b.incidents - a.incidents ||
           new Date(b.lastIncidentAt).getTime() -
-            new Date(a.lastIncidentAt).getTime(),
+            new Date(a.lastIncidentAt).getTime() ||
+          a.employeeId.localeCompare(b.employeeId),
       );
     const repeatOffendersTotal = allRepeatOffenders.length;
     const repeatOffenders = allRepeatOffenders.slice(0, 100);
 
-    // Покрытие — доля активных сотрудников с отправленным письмом: один
-    // сотрудник учитывается один раз, даже если цель есть в нескольких
-    // кампаниях периода; деактивированные сотрудники не входят в обе части.
+    // Покрытие — уникальные активные сотрудники с отправленным письмом.
     const sentEmpIds = new Set<string>();
     for (const t of targets) {
-      const emId = t.employee?.id;
-      if (!emId || t.employee?.isActive === false) continue;
-      if (t.events.some((ev) => ev.type === 'EMAIL_SENT')) sentEmpIds.add(emId);
+      if (!t.empId || t.empIsActive === false) continue;
+      if (t.hasSent) sentEmpIds.add(t.empId);
     }
     const sentTargets = Math.min(activeEmployees, sentEmpIds.size);
     const coverage = {

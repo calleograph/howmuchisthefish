@@ -314,26 +314,37 @@ export class SyncService {
     }
 
     // 4. strategy=replace: деактивируем отсутствующих сотрудников этого источника.
+    // Защита от катастрофической очистки при сбое источника: пустой список валидных
+    // пользователей (email: { notIn: [] } совпадает со всеми!) или ошибки в выгрузке
+    // отменяют массовую деактивацию — данные существующих сотрудников сохраняются.
     if (dto.strategy === 'replace') {
-      const stale = await this.prisma.employee.findMany({
-        where: {
-          source: 'api',
-          sourceId: syncSourceId,
-          isActive: true,
-          email: { notIn: incomingEmails },
-        },
-        select: { id: true },
-      });
-      if (stale.length) {
-        const ids = stale.map((e) => e.id);
-        await this.prisma.employee.updateMany({
-          where: { id: { in: ids } },
-          data: { isActive: false },
+      if (userQueue.length === 0 || errors.length > 0) {
+        errors.push(
+          userQueue.length === 0
+            ? 'strategy=replace отклонён: нет валидных пользователей в выгрузке — деактивация отменена'
+            : `strategy=replace: деактивация отсутствующих отменена из-за ошибок выгрузки (${errors.length})`,
+        );
+      } else {
+        const stale = await this.prisma.employee.findMany({
+          where: {
+            source: 'api',
+            sourceId: syncSourceId,
+            isActive: true,
+            email: { notIn: incomingEmails },
+          },
+          select: { id: true },
         });
-        await this.prisma.employeeGroup.deleteMany({
-          where: { employeeId: { in: ids } },
-        });
-        deactivated = ids.length;
+        if (stale.length) {
+          const ids = stale.map((e) => e.id);
+          await this.prisma.employee.updateMany({
+            where: { id: { in: ids } },
+            data: { isActive: false },
+          });
+          await this.prisma.employeeGroup.deleteMany({
+            where: { employeeId: { in: ids } },
+          });
+          deactivated = ids.length;
+        }
       }
     }
 

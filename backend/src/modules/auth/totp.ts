@@ -67,17 +67,30 @@ export function verifyTotp(
   token: string,
   options: { window?: number; now?: number } = {},
 ): boolean {
+  return verifyTotpStep(secret, token, options) !== null;
+}
+
+/** Как verifyTotp, но возвращает совпавший counter (шаг) для защиты от replay. */
+export function verifyTotpStep(
+  secret: string,
+  token: string,
+  options: { window?: number; now?: number } = {},
+): number | null {
   const window = options.window ?? 1;
   const now = options.now ?? Date.now();
-  if (!/^\d{6}$/.test(token ?? '')) return false;
-  let valid = false;
+  if (!/^\d{6}$/.test(token ?? '')) return null;
+  const period = 30;
+  const baseCounter = Math.floor(now / 1000 / period);
+  let matched: number | null = null;
   for (let offset = -window; offset <= window; offset++) {
-    const expected = generateTotp(secret, offset, 30, 6, now);
+    const expected = generateTotp(secret, offset, period, 6, now);
     const a = Buffer.from(expected);
     const b = Buffer.from(token);
-    if (a.length === b.length && timingSafeEqual(a, b)) valid = true;
+    if (a.length === b.length && timingSafeEqual(a, b)) {
+      matched = baseCounter + offset;
+    }
   }
-  return valid;
+  return matched;
 }
 
 export function buildOtpauthUrl(

@@ -138,7 +138,7 @@ export class ReportsController {
     @Req() req: Request & { user: Principal },
     @Res() res: Response,
   ) {
-    const csv = await this.reports.exportCampaignEventsCsv(id, req.user);
+    // Аудит и заголовки до начала потока — при сбое клиент получит корректный HTTP-код.
     await this.auth.audit(
       req.user.id,
       'export.campaign_events',
@@ -151,7 +151,8 @@ export class ReportsController {
       'Content-Disposition',
       `attachment; filename="campaign-${id}-events.csv"`,
     );
-    res.send(csv);
+    await this.reports.writeCampaignEventsCsv(id, req.user, res);
+    return;
   }
 
   @Get('campaigns/:id/export-users.csv')

@@ -22,6 +22,11 @@ jest.mock('@nestjs/jwt', () => ({
     }
   },
 }));
+jest.mock('nodemailer', () => ({
+  createTransport: jest.fn(() => ({
+    sendMail: jest.fn(async () => ({ messageId: 'm1' })),
+  })),
+}));
 jest.mock('../smtp/smtp-config.service', () => ({
   SmtpConfigService: class SmtpConfigService {},
 }));
@@ -30,6 +35,7 @@ import { UnauthorizedException } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { createHash } from 'crypto';
 import { AuthService } from './auth.service';
+import * as nodemailer from 'nodemailer';
 import { generateTotp, generateTotpSecret } from './totp';
 
 const sha256 = (v: string) => createHash('sha256').update(v).digest('hex');
@@ -87,6 +93,20 @@ describe('AuthService — сессии, TOTP, сброс пароля, API-то�
           const u = users.find((x) => x.id === where.id);
           Object.assign(u, data);
           return u;
+        }),
+        updateMany: jest.fn(async ({ where, data }: any) => {
+          const matched = users.filter((u) => {
+            if (u.id !== where.id) return false;
+            if (Array.isArray(where.OR)) {
+              return where.OR.some((cond: any) => {
+                if (cond.lastTotpStep === null) return u.lastTotpStep == null;
+                return u.lastTotpStep < cond.lastTotpStep.lt;
+              });
+            }
+            return true;
+          });
+          for (const u of matched) Object.assign(u, data);
+          return { count: matched.length };
         }),
       },
       session: {
@@ -151,9 +171,43 @@ describe('AuthService — сессии, TOTP, сброс пароля, API-то�
       },
       passwordResetToken: {
         create: jest.fn(async ({ data }: any) => {
-          const r = { id: `r${++seq}`, usedAt: null, ...data };
+          const r = {
+            id: `r${++seq}`,
+            usedAt: null,
+            createdAt: new Date(),
+            ...data,
+          };
           resetTokens.push(r);
           return r;
+        }),
+        count: jest.fn(
+          async ({ where }: any) =>
+            resetTokens.filter(
+              (r) =>
+                r.userId === where.userId && r.createdAt >= where.createdAt.gte,
+            ).length,
+        ),
+        updateMany: jest.fn(async ({ where, data }: any) => {
+          let count = 0;
+          for (const r of resetTokens) {
+            if (r.userId !== where.userId) continue;
+            if (where.usedAt === null && r.usedAt !== null) continue;
+            Object.assign(r, data);
+            count++;
+          }
+          return { count };
+        }),
+        deleteMany: jest.fn(async ({ where }: any) => {
+          const before = resetTokens.length;
+          for (let i = resetTokens.length - 1; i >= 0; i--) {
+            const r = resetTokens[i];
+            if (where.userId !== undefined && r.userId !== where.userId)
+              continue;
+            if (where.expiresAt?.lt && !(r.expiresAt < where.expiresAt.lt))
+              continue;
+            resetTokens.splice(i, 1);
+          }
+          return { count: before - resetTokens.length };
         }),
         findUnique: jest.fn(
           async ({ where }: any) =>
@@ -182,7 +236,11 @@ describe('AuthService — сессии, TOTP, сброс пароля, API-то�
           return data;
         }),
       },
-      $transaction: jest.fn(async (ops: any[]) => Promise.all(ops)),
+      $transaction: jest.fn(async (ops: any) =>
+        typeof ops === 'function' ? ops(prisma) : Promise.all(ops),
+      ),
+      $queryRaw: jest.fn(async () => []),
+      $executeRaw: jest.fn(async () => 1),
       smtpConfig: { findFirst: jest.fn(async () => null) },
     };
     crypto = {
@@ -434,5 +492,92 @@ describe('AuthService — сессии, TOTP, сброс пароля, API-то�
     const s = generateTotpSecret();
     expect(s).toMatch(/^[A-Z2-7]+$/);
     expect(generateTotp(s)).toMatch(/^\d{6}$/);
+  });
+
+  it('TOTP replay при входе: один и тот же код принимается только один раз (RFC 6238 §5.2)', async () => {
+    const setup = await auth.setupTotp('u2');
+    await auth.enableTotp('u2', generateTotp(setup.secret));
+    const loginCode = generateTotp(setup.secret);
+    const first = await auth.login(
+      'viewer@example.org',
+      'ViewerPass123!',
+      loginCode,
+      {},
+    );
+    expect(first.accessToken).toMatch(/^jwt\./);
+    await expect(
+      auth.login('viewer@example.org', 'ViewerPass123!', loginCode, {}),
+    ).rejects.toBeInstanceOf(UnauthorizedException);
+    // Следующий временной шаг (offset +1 в пределах окна) — принимается
+    const nextStep = generateTotp(setup.secret, 1);
+    if (nextStep !== loginCode) {
+      await expect(
+        auth.login('viewer@example.org', 'ViewerPass123!', nextStep, {}),
+      ).resolves.toBeDefined();
+    }
+  });
+
+  it('API-токен с createdBy перестаёт работать при деактивации/удалении владельца', async () => {
+    const prefix = 'hmf_cafebabe';
+    const token = `${prefix}.secret-owner`;
+    apiTokens.push({
+      id: 'tok-owner',
+      name: 'Operator token',
+      prefix,
+      tokenHash: sha256(token),
+      scopes: ['campaigns:read'],
+      createdBy: 'u2',
+      revokedAt: null,
+      expiresAt: null,
+    });
+    expect(await auth.authenticateApiToken(token)).not.toBeNull();
+    users[1].isActive = false;
+    expect(await auth.authenticateApiToken(token)).toBeNull();
+    users[1].isActive = true;
+    expect(await auth.authenticateApiToken(token)).not.toBeNull();
+    // Пользователь удалён
+    users.splice(1, 1);
+    expect(await auth.authenticateApiToken(token)).toBeNull();
+    // Машинный токен без createdBy остаётся независимым
+    apiTokens[0].createdBy = null;
+    expect(await auth.authenticateApiToken(token)).not.toBeNull();
+  });
+
+  it('requestPasswordReset: ответ не ждёт SMTP, лимит 3 письма/15 мин и 1 активная ссылка на email', async () => {
+    (prisma.smtpConfig.findFirst as any).mockResolvedValue({
+      host: 'smtp.example.org',
+      port: 465,
+      secure: true,
+      fromAddress: 'noreply@example.org',
+      username: 'u',
+      passwordEnc: null,
+    });
+    const hangingSendMail = jest.fn(() => new Promise(() => {})); // SMTP «висит» вечно
+    (nodemailer.createTransport as jest.Mock).mockReturnValue({
+      sendMail: hangingSendMail,
+    });
+
+    const t0 = Date.now();
+    for (let i = 0; i < 5; i++) {
+      const r = await auth.requestPasswordReset('Admin@Example.org', {
+        ip: '10.0.0.5',
+      });
+      expect(r).toEqual({ ok: true });
+    }
+    expect(Date.now() - t0).toBeLessThan(500);
+    await new Promise((r) => setImmediate(r));
+    await new Promise((r) => setImmediate(r));
+
+    // Не более 3 отправленных писем и не более 3 строк токенов, активна только последняя
+    expect(hangingSendMail.mock.calls.length).toBeLessThanOrEqual(3);
+    expect(resetTokens.length).toBeLessThanOrEqual(3);
+    expect(resetTokens.filter((r) => !r.usedAt).length).toBe(1);
+
+    // Несуществующий email — тот же {ok:true}, ни токенов, ни писем
+    const beforeTokens = resetTokens.length;
+    await expect(
+      auth.requestPasswordReset('nobody@example.org', {}),
+    ).resolves.toEqual({ ok: true });
+    expect(resetTokens.length).toBe(beforeTokens);
   });
 });

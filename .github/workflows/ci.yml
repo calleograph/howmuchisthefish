@@ -220,7 +220,10 @@ jobs:
             bash -n "$f"
           done
       - name: Юнит-тесты
-        run: bash tests/scripts/test_prereqlib.sh
+        run: |
+          bash tests/scripts/test_prereqlib.sh
+          python3 -I -c "import ast; ast.parse(open('scripts/root-helper/safe_exchange.py', encoding='utf-8').read())"
+          bash tests/scripts/test_root_helper_safety.sh
 
   version-consistency:
     name: Согласованность версии

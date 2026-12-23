@@ -43,6 +43,7 @@ export class HealthController {
 @ApiTags('health')
 @Controller('metrics')
 export class MetricsController {
+  private cache?: { at: number; body: string };
   constructor(private readonly prisma: PrismaService) {}
 
   @Public()
@@ -54,6 +55,9 @@ export class MetricsController {
     if (token && authorization !== `Bearer ${token}`) {
       throw new UnauthorizedException('Недействительный токен метрик');
     }
+    // Кэш 15 с (интервал scrape Prometheus): не считаем count(*) по всей таблице событий на каждый scrape.
+    if (this.cache && Date.now() - this.cache.at < 15_000)
+      return this.cache.body;
     const [campaigns, dispatches, events, activeSessions, pendingJobs] =
       await Promise.all([
         this.prisma.campaign.groupBy({
@@ -96,6 +100,8 @@ export class MetricsController {
       `hmf_queue_jobs_pending ${pendingJobs}`,
       '',
     ];
-    return lines.join('\n');
+    const body = lines.join('\n');
+    this.cache = { at: Date.now(), body };
+    return body;
   }
 }

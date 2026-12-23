@@ -7,7 +7,7 @@ jest.mock('../../prisma/prisma.service', () => ({
   PrismaService: class PrismaService {},
 }));
 
-import { HealthController } from './health.controller';
+import { HealthController, MetricsController } from './health.controller';
 
 describe('HealthController (V12-10)', () => {
   function setup(dbOk: boolean, queueReady: boolean) {
@@ -49,5 +49,26 @@ describe('HealthController (V12-10)', () => {
     const body = await controller.check(res);
     expect(body.checks.queue).toBe('error');
     expect(res.status).toHaveBeenCalledWith(503);
+  });
+
+  it('MetricsController: формат Prometheus и кэш 15 с (не пересчитывает count на каждый scrape)', async () => {
+    const prisma: any = {
+      campaign: {
+        groupBy: jest
+          .fn()
+          .mockResolvedValue([{ status: 'RUNNING', _count: { _all: 2 } }]),
+      },
+      emailDispatch: { groupBy: jest.fn().mockResolvedValue([]) },
+      campaignEvent: { count: jest.fn().mockResolvedValue(42) },
+      session: { count: jest.fn().mockResolvedValue(3) },
+      $queryRaw: jest.fn().mockResolvedValue([{ count: 7n }]),
+    };
+    const ctrl = new MetricsController(prisma);
+    const body1 = await ctrl.metrics();
+    const body2 = await ctrl.metrics();
+    expect(body1).toBe(body2);
+    expect(body1).toContain('hmf_campaign_events_total 42');
+    expect(body1).toContain('hmf_queue_jobs_pending 7');
+    expect(prisma.campaignEvent.count).toHaveBeenCalledTimes(1);
   });
 });

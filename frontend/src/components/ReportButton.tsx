@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { api, downloadFile } from '@/lib/api'
+import { api, downloadFile, errorMessage } from '@/lib/api'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
@@ -57,7 +57,7 @@ export function ReportButton({
   const [jobId, setJobId] = useState<string | null>(null)
   const queryClient = useQueryClient()
 
-  const { data: preview, isLoading: previewLoading } = useQuery({
+  const { data: preview, isLoading: previewLoading, error: previewError } = useQuery({
     queryKey: ['report-preview', type, filters],
     queryFn: () =>
       api.post<PreviewResult>('/report-jobs/preview', { type, filters: filters ?? {} }).then((r) => r.data),
@@ -69,6 +69,7 @@ export function ReportButton({
     queryFn: () => api.get<ReportJob>(`/report-jobs/${jobId}`).then((r) => r.data),
     enabled: !!jobId,
     refetchInterval: (query) => (query.state.data?.status === 'done' || query.state.data?.status === 'failed' ? false : 1000),
+    refetchIntervalInBackground: false,
   })
 
   const createMutation = useMutation({
@@ -78,7 +79,7 @@ export function ReportButton({
       setJobId(created.id)
       queryClient.invalidateQueries({ queryKey: ['report-jobs'] })
     },
-    onError: (err: any) => toast.error(err.response?.data?.message ?? 'Не удалось сформировать отчёт'),
+    onError: (err) => toast.error(errorMessage(err, 'Не удалось сформировать отчёт')),
   })
 
   function handleDownload() {
@@ -150,7 +151,7 @@ export function ReportButton({
                 </Table>
               </div>
             ) : (
-              <p className="text-sm text-muted-foreground">Нет данных для отчёта.</p>
+              <p className="text-sm text-muted-foreground">{previewError ? errorMessage(previewError, 'Не удалось загрузить предпросмотр') : 'Нет данных для отчёта.'}</p>
             )}
           </div>
 

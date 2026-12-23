@@ -71,6 +71,7 @@ enum DeliveryOutcome {
 
 enum FollowUpAudience {
   COMPROMISED
+  SUBMITTED
   NON_OPENERS
   ALL
 }
@@ -125,6 +126,7 @@ model User {
   role         Role      @default(VIEWER) // @policy:data
   mfaEnabled   Boolean   @default(false) // @policy:data
   mfaSecret    String? // @policy:secret — TOTP-секрет, шифруется APP_MASTER_KEY
+  lastTotpStep Int? // последний успешно использованный при входе TOTP counter (защита от replay)
   isActive     Boolean   @default(true)
   lastLoginAt  DateTime?
   createdAt    DateTime  @default(now())
@@ -232,6 +234,7 @@ model EmployeeHistory {
   diff       Json
   createdAt  DateTime @default(now())
 
+  @@index([createdAt])
   @@map("employee_history")
 }
 
@@ -466,6 +469,7 @@ model CampaignTarget {
   reviewStatus     String    @default("UNREVIEWED") // UNREVIEWED | ACTIVE | INACTIVE — ручная проверка владельцем
   reviewedAt       DateTime?
   notifiedAt       DateTime? // когда отправлено пост-кампанийное уведомление
+  notifyClaimedAt  DateTime? // аренда захвата пост-уведомления до SMTP (TTL 5 мин, отдельно от notifiedAt)
   createdAt        DateTime  @default(now())
 
   events   CampaignEvent[]
@@ -497,6 +501,7 @@ model EmailDispatch {
 
   @@index([campaignId, state])
   @@index([campaignId, createdAt, id])
+  @@index([createdAt])
   @@map("email_dispatches")
 }
 
@@ -627,6 +632,7 @@ model LoginAttempt {
   createdAt DateTime @default(now())
 
   @@index([email, createdAt])
+  @@index([createdAt])
   @@map("login_attempts")
 }
 

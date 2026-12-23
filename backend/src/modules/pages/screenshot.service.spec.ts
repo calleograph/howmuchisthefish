@@ -2,6 +2,7 @@ import { Test } from '@nestjs/testing';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join } from 'path';
+import { BadRequestException } from '@nestjs/common';
 import { ScreenshotService } from './screenshot.service';
 
 jest.mock('@nestjs/config', () => ({
@@ -43,7 +44,7 @@ describe('ScreenshotService — локальное хранение ассето
   });
 
   it('переносит временную папку клона под постоянный id страницы', async () => {
-    const cloneId = 'clone-abc';
+    const cloneId = '123e4567-e89b-42d3-a456-426614174000';
     const tmpDir = join(storageRoot, 'landing-assets', `tmp-${cloneId}`);
     await mkdir(tmpDir, { recursive: true });
     await writeFile(join(tmpDir, 'asset-0.css'), 'body { color: red }');
@@ -57,7 +58,10 @@ describe('ScreenshotService — локальное хранение ассето
 
   it('не падает, если у клона не было ассетов (временной папки не существует)', async () => {
     await expect(
-      service.commitClonedAssets('no-such-clone', 'page-2'),
+      service.commitClonedAssets(
+        '123e4567-e89b-42d3-a456-426614174099',
+        'page-2',
+      ),
     ).resolves.toBeUndefined();
   });
 
@@ -69,5 +73,44 @@ describe('ScreenshotService — локальное хранение ассето
     await service.deleteAssets('page-3');
 
     await expect(readFile(join(dir, 'asset-0.png'))).rejects.toThrow();
+  });
+
+  it('отклоняет traversal в cloneId и имени файла (не переносит и не отдаёт чужие папки)', async () => {
+    const reportsDir = join(storageRoot, 'reports');
+    await mkdir(reportsDir, { recursive: true });
+    await writeFile(join(reportsDir, 'secret.pdf'), 'SECRET');
+
+    await expect(
+      service.commitClonedAssets('x/../../reports', 'page-1'),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    // Папка reports не перенесена и на месте
+    expect(await readFile(join(reportsDir, 'secret.pdf'), 'utf-8')).toBe(
+      'SECRET',
+    );
+
+    expect(() => service.tmpClonedAssetPath('..', 'asset-0.css')).toThrow(
+      BadRequestException,
+    );
+    expect(() =>
+      service.tmpClonedAssetPath('a%2F..%2F..', 'asset-0.css'),
+    ).toThrow(BadRequestException);
+    expect(() =>
+      service.tmpClonedAssetPath(
+        '123e4567-e89b-42d3-a456-426614174000',
+        '../reports/secret.pdf',
+      ),
+    ).toThrow(BadRequestException);
+    expect(() =>
+      service.tmpClonedAssetPath(
+        '123e4567-e89b-42d3-a456-426614174000',
+        'sub/asset.css',
+      ),
+    ).toThrow(BadRequestException);
+
+    const ok = service.tmpClonedAssetPath(
+      '123e4567-e89b-42d3-a456-426614174000',
+      'asset-0.css',
+    );
+    expect(ok.endsWith('asset-0.css')).toBe(true);
   });
 });

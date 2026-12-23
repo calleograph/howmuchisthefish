@@ -34,8 +34,8 @@ export class UpdateGroupDto {
   @MaxLength(1000)
   description?: string;
 
-  @ApiPropertyOptional()
+  @ApiPropertyOptional({ type: String, nullable: true })
   @IsOptional()
   @IsUUID()
-  parentGroupId?: string;
+  parentGroupId?: string | null;
 }

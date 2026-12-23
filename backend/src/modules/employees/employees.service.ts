@@ -158,13 +158,15 @@ export class EmployeesService {
   }
 
   async create(dto: CreateEmployeeDto, actorUserId: string | null) {
+    const email = dto.email.trim().toLowerCase();
     const existing = await this.prisma.employee.findUnique({
-      where: { email: dto.email },
+      where: { email },
     });
     if (existing)
       throw new ConflictException('Сотрудник с таким email уже существует');
     if (dto.customFields) await this.validateCustomFields(dto.customFields);
     const { groupIds, ...data } = dto;
+    data.email = email;
     if (groupIds?.length) await this.assertGroupsExist(groupIds);
 
     let employee;
@@ -196,7 +198,7 @@ export class EmployeesService {
         employeeId: employee.id,
         changedBy: actorUserId,
         changeType: 'created',
-        diff: { ...dto } as Prisma.InputJsonValue,
+        diff: { ...dto, email } as Prisma.InputJsonValue,
       },
     });
     return employee;
@@ -204,15 +206,17 @@ export class EmployeesService {
 
   async update(id: string, dto: UpdateEmployeeDto, actorUserId: string | null) {
     const existing = await this.get(id);
-    if (dto.email && dto.email !== existing.email) {
+    const email = dto.email?.trim().toLowerCase();
+    if (email && email !== existing.email) {
       const duplicate = await this.prisma.employee.findUnique({
-        where: { email: dto.email },
+        where: { email },
       });
       if (duplicate && duplicate.id !== id)
         throw new ConflictException('Сотрудник с таким email уже существует');
     }
     if (dto.customFields) await this.validateCustomFields(dto.customFields);
     const { groupIds, ...data } = dto;
+    if (email) data.email = email;
     if (groupIds !== undefined) await this.assertGroupsExist(groupIds);
 
     const changeType =

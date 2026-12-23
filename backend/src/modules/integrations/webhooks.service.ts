@@ -40,6 +40,10 @@ export function signWebhookPayload(
 
 @Injectable()
 export class WebhooksService implements OnModuleInit {
+  private activeEndpointsCache?: {
+    at: number;
+    items: Array<{ id: string; events: string[] }>;
+  };
   private readonly logger = new Logger(WebhooksService.name);
 
   constructor(
@@ -91,6 +95,7 @@ export class WebhooksService implements OnModuleInit {
         events,
       },
     });
+    this.activeEndpointsCache = undefined;
     await this.auth.audit(
       actorId,
       'webhook.created',
@@ -134,6 +139,7 @@ export class WebhooksService implements OnModuleInit {
         ...(dto.secret ? { secretEnc: this.crypto.encrypt(dto.secret) } : {}),
       },
     });
+    this.activeEndpointsCache = undefined;
     await this.auth.audit(
       actorId,
       'webhook.updated',
@@ -151,6 +157,7 @@ export class WebhooksService implements OnModuleInit {
     });
     if (!existing) throw new NotFoundException('Вебхук не найден');
     await this.prisma.webhookEndpoint.delete({ where: { id } });
+    this.activeEndpointsCache = undefined;
     await this.auth.audit(
       actorId,
       'webhook.deleted',
@@ -173,9 +180,18 @@ export class WebhooksService implements OnModuleInit {
   /** Публикация события: создаёт доставки и ставит задачи в очередь. Не бросает наружу. */
   async emit(event: string, payload: Record<string, unknown>) {
     try {
-      const endpoints = await this.prisma.webhookEndpoint.findMany({
-        where: { isActive: true },
-      });
+      const now = Date.now();
+      if (
+        !this.activeEndpointsCache ||
+        now - this.activeEndpointsCache.at >= 10_000
+      ) {
+        const items = await this.prisma.webhookEndpoint.findMany({
+          where: { isActive: true },
+          select: { id: true, events: true },
+        });
+        this.activeEndpointsCache = { at: now, items };
+      }
+      const endpoints = this.activeEndpointsCache.items;
       const subscribed = endpoints.filter(
         (e) =>
           e.events.includes('*') ||

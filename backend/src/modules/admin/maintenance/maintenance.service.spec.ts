@@ -58,6 +58,7 @@ describe('MaintenanceService.runRetention (V12-10)', () => {
       }),
     };
     const config: any = { get: () => storage };
+    prisma.$executeRawUnsafe = jest.fn(async () => 2);
     const service = new MaintenanceService(prisma, settings, config);
 
     const result = await service.runRetention(new Date());
@@ -66,12 +67,49 @@ describe('MaintenanceService.runRetention (V12-10)', () => {
     expect(result.loginAttempts).toBe(2);
     expect(result.employeeHistory).toBe(2);
     expect(result.syncRuns).toBe(2);
-    expect(prisma.emailDispatch.deleteMany).toHaveBeenCalled();
-    expect(prisma.reportJob.deleteMany).toHaveBeenCalled();
-    expect(prisma.loginAttempt.deleteMany).toHaveBeenCalled();
-    expect(prisma.employeeHistory.deleteMany).toHaveBeenCalled();
-    expect(prisma.syncRun.deleteMany).toHaveBeenCalled();
+    expect(prisma.$executeRawUnsafe).toHaveBeenCalled();
+    const sqls = prisma.$executeRawUnsafe.mock.calls.map((c: any) => c[0]);
+    for (const tbl of [
+      'email_dispatches',
+      'report_jobs',
+      'login_attempts',
+      'employee_history',
+      'sync_runs',
+    ]) {
+      expect(sqls.some((q: string) => q.includes(`FROM "${tbl}"`))).toBe(true);
+    }
     expect(existsSync(reportFile)).toBe(false);
     expect(existsSync(outsideFile)).toBe(true);
+  });
+
+  it('батчирование: продолжает удаление пачками, пока пачка равна 5000, и суммирует количество', async () => {
+    const prisma: any = {
+      reportJob: { findMany: jest.fn().mockResolvedValue([]) },
+      $executeRawUnsafe: jest
+        .fn()
+        .mockResolvedValueOnce(5000)
+        .mockResolvedValueOnce(120)
+        .mockResolvedValue(0),
+    };
+    const settings: any = {
+      getRetention: jest.fn().mockResolvedValue({
+        eventsDays: 30,
+        auditDays: 30,
+        credentialsDays: 30,
+      }),
+    };
+    const config: any = { get: () => '/tmp/hmf-retention-test-none' };
+    const service = new MaintenanceService(prisma, settings, config);
+    const res = await service.runRetention(new Date('2026-12-23T00:00:00Z'));
+    expect(res.credentials).toBe(5120);
+    expect(prisma.$executeRawUnsafe.mock.calls[0][0]).toContain(
+      '"captured_credentials"',
+    );
+    expect(prisma.$executeRawUnsafe.mock.calls[1][0]).toContain(
+      '"captured_credentials"',
+    );
+    expect(prisma.$executeRawUnsafe.mock.calls[2][0]).toContain(
+      '"campaign_events"',
+    );
   });
 });

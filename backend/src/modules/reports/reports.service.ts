@@ -6,6 +6,7 @@ import {
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { Principal, hasPermission } from '../auth/permissions';
+import { once } from 'events';
 import { maskIp } from '../events/events.service';
 import { csvCell } from '../../common/csv';
 import { parsePeriodQuery, PERIOD_DAY_MS } from '../../common/period';
@@ -1093,6 +1094,42 @@ export class ReportsService {
    * Экспорт событий кампании в CSV (задание §2.6). Включает гео-данные
    * (ADR-0012); полный IP — только при праве secrets:reveal, иначе маска.
    */
+  private static readonly EVENTS_CSV_HEADER =
+    'email,event_type,is_suspicious_automated,created_at,ip_address,geo_country,geo_region,geo_city,geo_lat,geo_lon,geo_internal\n';
+
+  private campaignEventCsvLine(
+    e: {
+      type: string;
+      isSuspiciousAutomated: boolean;
+      createdAt: Date;
+      ipAddress: string | null;
+      geoCountry: string | null;
+      geoRegion: string | null;
+      geoCity: string | null;
+      geoLat: number | null;
+      geoLon: number | null;
+      geoInternal: boolean;
+      target: { employee: { email: string } | null };
+    },
+    canReveal: boolean,
+  ): string {
+    const email = e.target.employee?.email ?? '';
+    const ip = canReveal ? (e.ipAddress ?? '') : (maskIp(e.ipAddress) ?? '');
+    return [
+      csvCell(email),
+      e.type,
+      e.isSuspiciousAutomated,
+      e.createdAt.toISOString(),
+      csvCell(ip),
+      csvCell(e.geoCountry ?? ''),
+      csvCell(e.geoRegion ?? ''),
+      csvCell(e.geoCity ?? ''),
+      e.geoLat ?? '',
+      e.geoLon ?? '',
+      e.geoInternal,
+    ].join(',');
+  }
+
   async exportCampaignEventsCsv(
     campaignId: string,
     actor?: Principal,
@@ -1100,34 +1137,68 @@ export class ReportsService {
     const canReveal = actor ? hasPermission(actor, 'secrets:reveal') : false;
     const events = await this.prisma.campaignEvent.findMany({
       where: { campaignId },
-      include: { target: { include: { employee: true } } },
+      include: {
+        target: { select: { employee: { select: { email: true } } } },
+      },
       orderBy: { createdAt: 'asc' },
     });
-
-    const header =
-      'email,event_type,is_suspicious_automated,created_at,ip_address,geo_country,geo_region,geo_city,geo_lat,geo_lon,geo_internal\n';
     const rows = events
-      .map((e) => {
-        const email = e.target.employee?.email ?? '';
-        const ip = canReveal
-          ? (e.ipAddress ?? '')
-          : (maskIp(e.ipAddress) ?? '');
-        return [
-          csvCell(email),
-          e.type,
-          e.isSuspiciousAutomated,
-          e.createdAt.toISOString(),
-          csvCell(ip),
-          csvCell(e.geoCountry ?? ''),
-          csvCell(e.geoRegion ?? ''),
-          csvCell(e.geoCity ?? ''),
-          e.geoLat ?? '',
-          e.geoLon ?? '',
-          e.geoInternal,
-        ].join(',');
-      })
+      .map((e) => this.campaignEventCsvLine(e, canReveal))
       .join('\n');
-    return header + rows;
+    return ReportsService.EVENTS_CSV_HEADER + rows;
+  }
+
+  /**
+   * Потоковая выгрузка журнала событий чанками по 2000 строк с keyset-пагинацией
+   * (createdAt, id) и backpressure: не держит 100 тыс.+ событий и строку на 10 МБ
+   * в памяти. Формат CSV байт-в-байт совпадает с exportCampaignEventsCsv.
+   */
+  async writeCampaignEventsCsv(
+    campaignId: string,
+    actor: Principal | undefined,
+    res: NodeJS.WritableStream & { write(chunk: string): boolean },
+  ): Promise<void> {
+    const canReveal = actor ? hasPermission(actor, 'secrets:reveal') : false;
+    const PAGE = 2000;
+    let lastCreatedAt: Date | null = null;
+    let lastId = '';
+    let firstRow = true;
+    res.write(ReportsService.EVENTS_CSV_HEADER);
+    for (;;) {
+      const batch = await this.prisma.campaignEvent.findMany({
+        where: {
+          campaignId,
+          ...(lastCreatedAt
+            ? {
+                OR: [
+                  { createdAt: { gt: lastCreatedAt } },
+                  { createdAt: lastCreatedAt, id: { gt: lastId } },
+                ],
+              }
+            : {}),
+        },
+        include: {
+          target: { select: { employee: { select: { email: true } } } },
+        },
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+        take: PAGE,
+      });
+      if (batch.length === 0) break;
+      let chunk = '';
+      for (const e of batch) {
+        chunk +=
+          (firstRow ? '' : '\n') + this.campaignEventCsvLine(e, canReveal);
+        firstRow = false;
+      }
+      if (!res.write(chunk)) {
+        await once(res as never, 'drain');
+      }
+      const last = batch[batch.length - 1];
+      lastCreatedAt = last.createdAt;
+      lastId = last.id;
+      if (batch.length < PAGE) break;
+    }
+    res.end();
   }
 
   /** Экспорт сводки по сотрудникам кампании (раздельно от сырого журнала

@@ -221,4 +221,47 @@ describe('SyncService.syncTree — REST-синхронизация дерева'
       expect.objectContaining({ created: 1, skipped: 1 }),
     );
   });
+
+  it('защита от пустой выгрузки: strategy=replace с users=[] не деактивирует никого и возвращает FAILED', async () => {
+    employees.set('old@example.org', {
+      id: 'e-old',
+      email: 'old@example.org',
+      source: 'api',
+      sourceId: 'hr',
+      isActive: true,
+    });
+    memberships.add('e-old:g1');
+    const res = await service.syncTree(
+      { sourceId: 'hr', users: [], groups: [], strategy: 'replace' },
+      'admin-1',
+    );
+    expect(res.status).toBe('FAILED');
+    expect(res.stats.deactivated).toBe(0);
+    expect(employees.get('old@example.org').isActive).toBe(true);
+    expect(memberships.has('e-old:g1')).toBe(true);
+  });
+
+  it('защита от частично битой выгрузки: strategy=replace с ошибками строк пропускает деактивацию', async () => {
+    employees.set('old@example.org', {
+      id: 'e-old',
+      email: 'old@example.org',
+      source: 'api',
+      sourceId: 'hr',
+      isActive: true,
+    });
+    const res = await service.syncTree(
+      {
+        sourceId: 'hr',
+        users: [
+          { email: 'keep@example.org', firstName: 'К', lastName: 'Ж' },
+          { email: '', firstName: 'Пустой', lastName: 'Email' },
+        ],
+        strategy: 'replace',
+      },
+      'admin-1',
+    );
+    expect(res.status).toBe('PARTIAL');
+    expect(res.stats.deactivated).toBe(0);
+    expect(employees.get('old@example.org').isActive).toBe(true);
+  });
 });

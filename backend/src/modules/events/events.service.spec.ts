@@ -124,7 +124,29 @@ describe('EventsService — подпись, дедупликация, формы
       blocklistEntry: { upsert: jest.fn(async () => ({})) },
       employee: { update: jest.fn(async () => ({})) },
       auditLog: { create: jest.fn(async () => ({})) },
+      $queryRaw: jest.fn(async () => []),
+      $executeRaw: jest.fn(async () => 1),
     };
+    // Сериализуем транзакции и откатываем in-memory массивы при исключении (модель БД).
+    let txChain: Promise<unknown> = Promise.resolve();
+    prisma.$transaction = jest.fn((cb: (tx: unknown) => unknown) => {
+      const run = async () => {
+        const evLen = eventStore.length;
+        const snapNonces = new Set(nonceStore);
+        try {
+          return await cb(prisma);
+        } catch (err) {
+          eventStore.splice(evLen);
+          for (const n of [...nonceStore]) {
+            if (!snapNonces.has(n)) nonceStore.delete(n);
+          }
+          throw err;
+        }
+      };
+      const next = txChain.then(run, run);
+      txChain = next.catch(() => undefined);
+      return next;
+    });
     webhooks = { emit: jest.fn().mockResolvedValue(undefined) };
     signer = new TrackingSignerService({
       get: (k: string) => (k === 'JWT_SECRET' ? JWT_SECRET : undefined),
@@ -395,7 +417,8 @@ describe('EventsService — подпись, дедупликация, формы
 
   it('maskIp скрывает последний октет IPv4 и хвост IPv6', () => {
     expect(maskIp('203.0.113.10')).toBe('203.0.113.x');
-    expect(maskIp('2001:db8:1:2:3:4:5:6')).toBe('2001:db8:1:x');
+    expect(maskIp('2001:db8:1:2:3:4:5:6')).toBe('2001:db8:x');
+    expect(maskIp('::ffff:7f00:1')).toBe('::ffff:127.0.0.x');
     expect(maskIp(null)).toBeNull();
   });
 
@@ -505,6 +528,92 @@ describe('EventsService — подпись, дедупликация, формы
     expect(second.recorded).toBe(false);
     expect(eventStore.filter((e) => e.type === 'EMAIL_OPENED')).toHaveLength(1);
     expect(eventStore.filter((e) => e.type === 'LINK_CLICKED')).toHaveLength(1);
+  });
+
+  describe('Атомарность nonce и дедупликация (аудит надёжности)', () => {
+    it('reported_phishing дедуплицируется: повторная жалоба не накручивает события', async () => {
+      const signed = signer.signToken('raw-token-1');
+      const first = await events.record({
+        signedToken: signed,
+        type: 'reported_phishing',
+      });
+      const second = await events.record({
+        signedToken: signed,
+        type: 'reported_phishing',
+      });
+      expect(first.recorded).toBe(true);
+      expect(second).toEqual(
+        expect.objectContaining({ recorded: false, duplicate: true }),
+      );
+      expect(
+        eventStore.filter((e: any) => e.type === 'REPORTED_PHISHING'),
+      ).toHaveLength(1);
+    });
+
+    it('параллельные 3 открытия пикселя создают ровно одно событие EMAIL_OPENED', async () => {
+      const signed = signer.signToken('raw-token-1');
+      const res = await Promise.all([
+        events.record({ signedToken: signed, type: 'email_opened' }),
+        events.record({ signedToken: signed, type: 'email_opened' }),
+        events.record({ signedToken: signed, type: 'email_opened' }),
+      ]);
+      expect(res.filter((r) => r.recorded)).toHaveLength(1);
+      expect(
+        eventStore.filter((e: any) => e.type === 'EMAIL_OPENED'),
+      ).toHaveLength(1);
+    });
+
+    it('при сбое записи события nonce откатывается: повтор с тем же nonce проходит, затем replay 409', async () => {
+      const signed = signer.signToken('raw-token-1');
+      const nonce = signer.createNonce('raw-token-1');
+      const realCreate = prisma.campaignEvent.create.getMockImplementation();
+      let failed = false;
+      prisma.campaignEvent.create.mockImplementation(async (args: any) => {
+        if (!failed && args.data.type === 'FORM_SUBMITTED') {
+          failed = true;
+          throw new Error('transient db error');
+        }
+        return realCreate(args);
+      });
+
+      await expect(
+        events.recordCredentials({ signedToken: signed, nonce, fields: [] }),
+      ).rejects.toThrow('transient db error');
+      expect(nonceStore.size).toBe(0); // nonce НЕ сгорел!
+      expect(
+        eventStore.filter((e: any) => e.type === 'FORM_SUBMITTED'),
+      ).toHaveLength(0);
+
+      const retry = await events.recordCredentials({
+        signedToken: signed,
+        nonce,
+        fields: [],
+      });
+      expect(retry.recorded).toBe(true);
+      await expect(
+        events.recordCredentials({ signedToken: signed, nonce, fields: [] }),
+      ).rejects.toBeInstanceOf(ConflictException);
+    });
+
+    it('черновик кампании не сжигает nonce формы', async () => {
+      target.campaign.status = 'DRAFT';
+      const signed = signer.signToken('raw-token-1');
+      const nonce = signer.createNonce('raw-token-1');
+      const res = await events.recordCredentials({
+        signedToken: signed,
+        nonce,
+        fields: [],
+      });
+      expect(res).toEqual({ recorded: false });
+      expect(nonceStore.size).toBe(0);
+      target.campaign.status = 'RUNNING';
+      const retry = await events.recordCredentials({
+        signedToken: signed,
+        nonce,
+        fields: [],
+      });
+      expect(retry.recorded).toBe(true);
+    });
   });
 
   describe('listForCampaign: limit и стабильная сортировка', () => {

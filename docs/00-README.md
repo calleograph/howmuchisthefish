@@ -72,7 +72,7 @@
 | [OPERATIONS.md](OPERATIONS.md) | Эксплуатационный runbook: мониторинг `/health` и `/metrics`, бэкапы/offsite/restore-drill с `--keep-env`, инциденты (429, SMTP, OIDC, помощник обновлений), ротация секретов (D-22), GeoIP | ✅ обновлён в v1.4.1 |
 | [CONFIGURATION.md](CONFIGURATION.md) | Справочник переменных окружения (`deployment/.env.example`), CORS, OIDC, `CREDENTIAL_ENCRYPTION_KEY`, `INTEGRATIONS_ALLOWED_HOSTS`, `METRICS_TOKEN` | ✅ актуален (см. также Wiki «Конфигурация и эксплуатация») |
 | [SMTP_SETUP.md](SMTP_SETUP.md) | Подключение SMTP-профилей, порты/TLS (`secure`, STARTTLS `requireTLS`), лимиты и повторы | ✅ актуален (см. также Wiki «SMTP и доставка писем») |
-| [openapi.json](openapi.json) | OpenAPI-спецификация версии `1.4.2` (145 путей; генерируется `npm run openapi` в `backend/`); публичные `/lp`, `/warning`, `/q`, `/t` вне префикса `/api` | ✅ сгенерирован из v1.4.2 |
+| [openapi.json](openapi.json) | OpenAPI-спецификация версии `1.4.3` (146 путей; генерируется `npm run openapi` в `backend/`); публичные `/lp`, `/warning`, `/q`, `/t` вне префикса `/api` | ✅ сгенерирован из v1.4.3 |
 
 ## Архив (устаревшие документы)
 
@@ -96,4 +96,4 @@
 - Локальный запуск: `docker compose up -d --build` в корне репозитория.
 - Production: `./scripts/install.sh` (см. `INSTALL.md`).
 - API: `/api/docs` (Swagger UI) и `docs/openapi.json`.
-- Тесты: `cd backend && npm test`, `npm run test:e2e` (нужен PostgreSQL), `cd frontend && npm run build`, `cd screenshot-service && npm test`; актуальные на v1.4.2 результаты: unit 42 набора / 416 тестов, e2e — 37 сценариев.
+- Тесты: `cd backend && npm test`, `npm run test:e2e` (нужен PostgreSQL), `cd frontend && npm run build`, `cd screenshot-service && npm test`; актуальные на v1.4.3 результаты: unit 47 наборов / 469 тестов, e2e — 39 сценариев.

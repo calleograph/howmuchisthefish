@@ -155,4 +155,38 @@ describe('Вебхуки: SSRF-политика (V12-09)', () => {
       }),
     );
   });
+
+  describe('WebhooksService — кэш активных endpoints', () => {
+    it('emit кэширует активные endpoints на 10 с и инвалидирует кэш при removeEndpoint', async () => {
+      const prisma: any = {
+        webhookEndpoint: {
+          findMany: jest.fn(async () => [{ id: 'ep1', events: ['*'] }]),
+          findUnique: jest.fn(async () => ({
+            id: 'ep1',
+            url: 'https://siem.example.org/h',
+          })),
+          delete: jest.fn(async () => ({})),
+        },
+        webhookDelivery: {
+          create: jest.fn(async () => ({ id: 'wd1' })),
+        },
+      };
+      const crypto: any = {
+        encrypt: (v: string) => v,
+        decrypt: () => 'secret',
+      };
+      const auth: any = { audit: jest.fn(async () => undefined) };
+      const queue: any = { send: jest.fn(async () => 'job1') };
+      const service = new WebhooksService(prisma, crypto, auth, queue);
+
+      await service.emit('event.opened', { a: 1 });
+      await service.emit('event.opened', { a: 2 });
+      expect(prisma.webhookEndpoint.findMany).toHaveBeenCalledTimes(1); // endpoints из кэша
+      expect(prisma.webhookDelivery.create).toHaveBeenCalledTimes(2); // доставки не кэшируются
+
+      await service.removeEndpoint('ep1', 'admin-1');
+      await service.emit('event.opened', { a: 3 });
+      expect(prisma.webhookEndpoint.findMany).toHaveBeenCalledTimes(2); // кэш сброшен мутацией
+    });
+  });
 });

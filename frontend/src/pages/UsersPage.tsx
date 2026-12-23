@@ -208,9 +208,13 @@ export default function UsersPage() {
                   {canManage && u.id !== me?.id ? (
                     <Select
                       value={u.role}
-                      onValueChange={(v) => v && updateMutation.mutate({ id: u.id, patch: { role: v } })}
+                      onValueChange={(v) => {
+                        if (v && v !== u.role && confirm(`Изменить роль пользователя ${u.email} на «${roleLabel(v)}»?`)) {
+                          updateMutation.mutate({ id: u.id, patch: { role: v } })
+                        }
+                      }}
                     >
-                      <SelectTrigger className="w-[160px]"><SelectValue>{(v: string) => roleLabel(v)}</SelectValue></SelectTrigger>
+                      <SelectTrigger className="w-[160px]" disabled={updateMutation.isPending}><SelectValue>{(v: string) => roleLabel(v)}</SelectValue></SelectTrigger>
                       <SelectContent>
                         {ROLES.map((r) => (
                           <SelectItem key={r} value={r}>{roleLabel(r)}</SelectItem>
@@ -252,7 +256,12 @@ export default function UsersPage() {
                           size="sm"
                           title="Сбросить TOTP"
                           aria-label="Сбросить TOTP"
-                          onClick={() => resetTotp.mutate(u.id)}
+                          disabled={resetTotp.isPending || updateMutation.isPending}
+                          onClick={() => {
+                            if (confirm(`Сбросить TOTP (двухфакторную защиту) для ${u.email}? Пользователю потребуется настроить её заново.`)) {
+                              resetTotp.mutate(u.id)
+                            }
+                          }}
                         >
                           <ShieldOff className="size-4" />
                         </Button>
@@ -265,7 +274,12 @@ export default function UsersPage() {
                           size="sm"
                           title={u.isActive ? 'Отключить' : 'Включить'}
                           aria-label={u.isActive ? 'Отключить' : 'Включить'}
-                          onClick={() => updateMutation.mutate({ id: u.id, patch: { isActive: !u.isActive } })}
+                          disabled={updateMutation.isPending}
+                          onClick={() => {
+                            if (!u.isActive || confirm(`Отключить пользователя ${u.email}? Он потеряет доступ к системе, а его API-токены перестанут работать.`)) {
+                              updateMutation.mutate({ id: u.id, patch: { isActive: !u.isActive } })
+                            }
+                          }}
                         >
                           {u.isActive ? <UserX className="size-4" /> : <UserCheck className="size-4" />}
                         </Button>
@@ -278,6 +292,7 @@ export default function UsersPage() {
                           size="sm"
                           title="Удалить"
                           aria-label="Удалить"
+                          disabled={deleteMutation.isPending}
                           onClick={() => {
                             if (confirm(`Удалить пользователя ${u.email}?`)) deleteMutation.mutate(u.id)
                           }}

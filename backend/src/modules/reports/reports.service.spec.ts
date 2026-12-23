@@ -9,6 +9,7 @@ jest.mock('../events/events.service', () => ({
   maskIp: (ip: string | null | undefined) => (ip ? 'masked' : null),
 }));
 
+import { PassThrough } from 'stream';
 import { ReportsService } from './reports.service';
 
 describe('ReportsService CSV-экспорты (V12-09)', () => {
@@ -1062,5 +1063,63 @@ describe('ReportsService.overview — unique submitters vs credential capture (v
     for (const sql of sqlCalls) {
       expect(sql).toContain('c."deletedAt" IS NULL');
     }
+  });
+
+  it('writeCampaignEventsCsv: потоковый keyset-чанкинг по (createdAt, id) отдаёт CSV, идентичный строковой выгрузке', async () => {
+    const all = Array.from({ length: 4500 }, (_, i) => ({
+      id: `e${String(i).padStart(6, '0')}`,
+      campaignId: 'c1',
+      type: i % 2 ? 'EMAIL_OPENED' : 'LINK_CLICKED',
+      createdAt: new Date(Date.UTC(2026, 11, 1, 0, 0, Math.floor(i / 3))), // по 3 одинаковых createdAt
+      isSuspiciousAutomated: false,
+      ipAddress: '203.0.113.7',
+      geoCountry: 'RU',
+      geoRegion: null,
+      geoCity: 'Москва',
+      geoLat: 55.75,
+      geoLon: 37.62,
+      geoInternal: false,
+      target: { employee: { email: `u${i}@example.org` } },
+    }));
+    const findMany = jest.fn(async ({ where, take }: any) => {
+      const out = all.filter((e) => {
+        if (!where.OR) return true;
+        const [gt, eq] = where.OR;
+        return (
+          e.createdAt.getTime() > gt.createdAt.gt.getTime() ||
+          (e.createdAt.getTime() === eq.createdAt.getTime() && e.id > eq.id.gt)
+        );
+      });
+      out.sort(
+        (a, b) =>
+          a.createdAt.getTime() - b.createdAt.getTime() ||
+          a.id.localeCompare(b.id),
+      );
+      return out.slice(0, take);
+    });
+    const prisma: any = { campaignEvent: { findMany } };
+    const service = new ReportsService(prisma);
+    const actor = {
+      id: 'u1',
+      email: 'a@example.org',
+      role: 'ADMIN',
+      permissions: ['secrets:reveal'],
+      authType: 'session',
+    } as any;
+
+    const expected = await service.exportCampaignEventsCsv('c1', actor);
+    const callsBeforeStream = findMany.mock.calls.length;
+    const stream = new PassThrough();
+    const chunks: Buffer[] = [];
+    stream.on('data', (c) => chunks.push(Buffer.from(c)));
+    const done = new Promise<string>((resolve) =>
+      stream.on('end', () => resolve(Buffer.concat(chunks).toString('utf8'))),
+    );
+    await service.writeCampaignEventsCsv('c1', actor, stream as any);
+    const actual = await done;
+
+    expect(actual).toBe(expected);
+    expect(findMany.mock.calls.length - callsBeforeStream).toBe(3); // 2000 + 2000 + 500
+    expect(actual.split('\n')).toHaveLength(4501); // заголовок + 4500 строк
   });
 });

@@ -49,7 +49,16 @@ describe('LoginThrottleService (DB-backed)', () => {
           return { count: before - attempts.length };
         }),
       },
+      $queryRaw: jest.fn(async () => []),
+      $executeRaw: jest.fn(async () => 1),
     };
+    // Моделируем сериализацию advisory lock в PostgreSQL (one tx at a time).
+    let txChain: Promise<unknown> = Promise.resolve();
+    prisma.$transaction = jest.fn((cb: (tx: unknown) => unknown) => {
+      const next = txChain.then(() => cb(prisma));
+      txChain = next.catch(() => undefined);
+      return next;
+    });
     service = new LoginThrottleService(prisma);
   });
 
@@ -90,5 +99,41 @@ describe('LoginThrottleService (DB-backed)', () => {
     await expect(
       service.assertNotLocked('old@example.org', null),
     ).resolves.toBeUndefined();
+  });
+
+  it('reserveAttempt: пачка из 20 параллельных запросов не обходит лимит 5 (5 проходят, 15 → 429)', async () => {
+    const res = await Promise.allSettled(
+      Array.from({ length: 20 }, () =>
+        service.reserveAttempt('User@Example.org', '10.0.0.1'),
+      ),
+    );
+    expect(res.filter((r) => r.status === 'fulfilled')).toHaveLength(5);
+    const rejected = res.filter(
+      (r) => r.status === 'rejected',
+    ) as PromiseRejectedResult[];
+    expect(rejected).toHaveLength(15);
+    for (const r of rejected) expect(r.reason).toBeInstanceOf(HttpException);
+    expect(attempts.filter((a) => !a.success)).toHaveLength(5);
+  });
+
+  it('reserveAttempt: после успешного входа счётчик email сбрасывается', async () => {
+    for (let i = 0; i < 4; i++)
+      await service.reserveAttempt('user@example.org', '10.0.0.2');
+    await service.recordSuccess('user@example.org', '10.0.0.2');
+    for (let i = 0; i < 5; i++)
+      await service.reserveAttempt('user@example.org', '10.0.0.2');
+    await expect(
+      service.reserveAttempt('user@example.org', '10.0.0.2'),
+    ).rejects.toBeInstanceOf(HttpException);
+  });
+
+  it('reserveAttempt: параллельная атака с разных email на один IP ограничена 50', async () => {
+    const res = await Promise.allSettled(
+      Array.from({ length: 55 }, (_, i) =>
+        service.reserveAttempt(`u${i}@example.org`, '203.0.113.9'),
+      ),
+    );
+    expect(res.filter((r) => r.status === 'fulfilled')).toHaveLength(50);
+    expect(res.filter((r) => r.status === 'rejected')).toHaveLength(5);
   });
 });

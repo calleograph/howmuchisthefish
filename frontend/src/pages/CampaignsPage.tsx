@@ -241,7 +241,11 @@ export default function CampaignsPage() {
         description="Учебные фишинговые рассылки"
         actions={
           <>
-            <ReportButton type="campaigns" label="Отчёт по кампаниям" />
+            <ReportButton
+              type="campaigns"
+              label="Отчёт по кампаниям"
+              filters={{ status: statusFilter !== "ALL" ? statusFilter : undefined }}
+            />
             {canManage && (
               <Button
                 nativeButton={false}

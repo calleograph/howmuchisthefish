@@ -17,8 +17,8 @@ import {
 import { FileInterceptor } from '@nestjs/platform-express';
 import { ApiBearerAuth, ApiConsumes, ApiTags } from '@nestjs/swagger';
 import type { Request, Response } from 'express';
-import { createReadStream, existsSync } from 'fs';
-import { basename, join } from 'path';
+import { createReadStream, lstatSync } from 'fs';
+import { resolve, sep } from 'path';
 import { Permissions } from '../auth/permissions.decorator';
 import { Public } from '../auth/public.decorator';
 import { PagesService } from './pages.service';
@@ -63,10 +63,16 @@ export class PagesController {
     @Param('filename') filename: string,
     @Res() res: Response,
   ) {
-    const safeFilename = basename(filename);
-    const filePath = this.screenshots.tmpClonedAssetPath(cloneId, safeFilename);
-    if (!existsSync(filePath)) throw new NotFoundException('Ресурс не найден');
-    const ext = safeFilename.split('.').pop()?.toLowerCase() ?? '';
+    // tmpClonedAssetPath валидирует UUID cloneId и containment пути (без «..»/«/»).
+    const filePath = this.screenshots.tmpClonedAssetPath(cloneId, filename);
+    let isFile = false;
+    try {
+      isFile = lstatSync(filePath).isFile(); // lstat — симлинки не раздаём
+    } catch {
+      isFile = false;
+    }
+    if (!isFile) throw new NotFoundException('Ресурс не найден');
+    const ext = filePath.split('.').pop()?.toLowerCase() ?? '';
     res.set(
       'Content-Type',
       EXT_CONTENT_TYPE[ext] ?? 'application/octet-stream',
@@ -86,22 +92,30 @@ export class PagesController {
 
   // Отдаёт превью-скриншот, если он был сгенерирован (screenshot-service
   // запущен и успел обработать страницу) — 404, если скриншота ещё нет.
-  // @Public(): используется через <img src> в PagesPage.tsx — обычный
-  // ресурсный запрос браузера не несёт Authorization-заголовок (JWT
-  // только в localStorage), без этого картинка молча не грузилась (404 в
-  // консоли сети, 401 от guard'а). Сама HTML-страница и так публично
-  // раздаётся по /lp/:slug — превью не секретнее оригинала.
-  @Public()
+  // Требует content:read: /lp/:slug открывается только по подписанному токену,
+  // поэтому и превью черновиков/архивных страниц не должно быть публичным.
+  // Фронтенд загружает его с Bearer-заголовком через fetch→Blob→objectURL.
   @Get(':id/screenshot')
+  @Permissions('content:read')
   async screenshot(@Param('id') id: string, @Res() res: Response) {
     const page = await this.pages.get(id);
     const storageRoot = process.env.STORAGE_ROOT ?? '/data/storage';
     if (!page.screenshotPath)
       throw new NotFoundException('Превью ещё не создано');
-    const filePath = join(storageRoot, page.screenshotPath);
-    if (!existsSync(filePath))
+    const root = resolve(storageRoot);
+    const filePath = resolve(root, page.screenshotPath);
+    if (!filePath.startsWith(root + sep))
       throw new NotFoundException('Превью ещё не создано');
+    let isFile = false;
+    try {
+      isFile = lstatSync(filePath).isFile();
+    } catch {
+      isFile = false;
+    }
+    if (!isFile) throw new NotFoundException('Превью ещё не создано');
     res.set('Content-Type', 'image/png');
+    res.set('X-Content-Type-Options', 'nosniff');
+    res.set('Cache-Control', 'private, max-age=60');
     createReadStream(filePath).pipe(res);
   }
 

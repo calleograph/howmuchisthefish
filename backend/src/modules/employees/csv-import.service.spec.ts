@@ -24,14 +24,19 @@ describe('CsvImportService — доп. поля и группы', () => {
     prisma = {
       customFieldDef: { findMany: jest.fn(async () => defs) },
       employee: {
-        findUnique: jest.fn(
-          async ({ where }: any) => employees.get(where.email) ?? null,
-        ),
-        create: jest.fn(async ({ data }: any) => {
-          const e = { id: `e${++seq}`, ...data };
-          employees.set(data.email, e);
-          return e;
+        findMany: jest.fn(async ({ where }: any) => {
+          const inList = where?.email?.in as string[] | undefined;
+          return [...employees.values()].filter(
+            (e) => !inList || inList.includes(e.email),
+          );
         }),
+        createManyAndReturn: jest.fn(async ({ data }: any) =>
+          data.map((d: any) => {
+            const e = { id: `e${++seq}`, ...d };
+            employees.set(d.email, e);
+            return e;
+          }),
+        ),
         update: jest.fn(async ({ where, data }: any) => {
           const e = { ...employees.get(where.email), ...data };
           employees.set(where.email, e);
@@ -39,28 +44,53 @@ describe('CsvImportService — доп. поля и группы', () => {
         }),
       },
       employeeHistory: {
-        create: jest.fn(async ({ data }: any) => history.push(data)),
+        createMany: jest.fn(async ({ data }: any) => {
+          for (const d of data) history.push(d);
+          return { count: data.length };
+        }),
       },
       group: {
-        findUnique: jest.fn(
-          async ({ where }: any) => groups.get(where.name) ?? null,
-        ),
-        create: jest.fn(async ({ data }: any) => {
-          const g = { id: `g${++seq}`, ...data };
-          groups.set(data.name, g);
-          return g;
+        findMany: jest.fn(async ({ where }: any) => {
+          const inList = where?.name?.in as string[] | undefined;
+          return [...groups.values()].filter(
+            (g) => !inList || inList.includes(g.name),
+          );
+        }),
+        createMany: jest.fn(async ({ data }: any) => {
+          let count = 0;
+          for (const d of data) {
+            if (!groups.has(d.name)) {
+              const g = { id: `g${++seq}`, ...d };
+              groups.set(d.name, g);
+              count++;
+            }
+          }
+          return { count };
         }),
       },
       employeeGroup: {
-        upsert: jest.fn(async ({ create }: any) => {
-          memberships.add(`${create.employeeId}:${create.groupId}`);
-          return create;
+        createMany: jest.fn(async ({ data }: any) => {
+          let count = 0;
+          for (const d of data) {
+            const key = `${d.employeeId}:${d.groupId}`;
+            if (!memberships.has(key)) {
+              memberships.add(key);
+              count++;
+            }
+          }
+          return { count };
         }),
         deleteMany: jest.fn(async ({ where }: any) => {
           let count = 0;
+          const ids: string[] | undefined = Array.isArray(where.employeeId?.in)
+            ? where.employeeId.in
+            : undefined;
           for (const key of [...memberships]) {
             const [employeeId, groupId] = key.split(':');
-            if (employeeId !== where.employeeId) continue;
+            if (
+              ids ? !ids.includes(employeeId) : employeeId !== where.employeeId
+            )
+              continue;
             if (where.groupId?.notIn && where.groupId.notIn.includes(groupId))
               continue;
             memberships.delete(key);
@@ -69,6 +99,20 @@ describe('CsvImportService — доп. поля и группы', () => {
           return { count };
         }),
       },
+      $executeRawUnsafe: jest.fn(async (_sql: string, json: string) => {
+        const rows = JSON.parse(json) as Array<Record<string, string | null>>;
+        for (const r of rows) {
+          const cur = employees.get(r.email);
+          if (!cur) continue;
+          cur.firstName = r.firstName;
+          cur.lastName = r.lastName;
+          cur.department = r.department;
+          cur.position = r.position;
+          cur.customFields = JSON.parse(r.customFields!);
+          if (r.isActive !== null) cur.isActive = r.isActive === 'true';
+        }
+        return rows.length;
+      }),
       $transaction: jest.fn(async (cb: any) => cb(prisma)),
     };
     service = new CsvImportService(prisma);
@@ -263,5 +307,26 @@ describe('CsvImportService — доп. поля и группы', () => {
       { syncGroups: true },
     );
     expect([...memberships]).toEqual(['e-old:g-keep']);
+  });
+
+  it('батчирует большой импорт: одна транзакция на 500 строк и пакетные запросы вместо per-row', async () => {
+    const header = 'email,firstName,lastName,groupName';
+    const rows = Array.from(
+      { length: 1200 },
+      (_, i) => `user${i}@example.org,Имя${i},Фамилия${i},Группа${i % 3};Общая`,
+    );
+    const res = await service.importFromBuffer(
+      Buffer.from([header, ...rows].join('\n'), 'utf8'),
+      'admin-1',
+    );
+    expect(res.errors).toEqual([]);
+    expect(res.created).toBe(1200);
+    expect(res.groupsCreated).toBe(4);
+    expect(res.groupsAssigned).toBe(2400);
+    expect(history).toHaveLength(1200);
+    expect(memberships.size).toBe(1200 * 2);
+    expect(prisma.$transaction).toHaveBeenCalledTimes(3); // 500 + 500 + 200
+    expect(prisma.employee.createManyAndReturn).toHaveBeenCalledTimes(3);
+    expect(prisma.employeeGroup.createMany).toHaveBeenCalledTimes(3);
   });
 });

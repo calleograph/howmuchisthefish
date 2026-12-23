@@ -328,11 +328,7 @@ export default function PagesPage() {
             <Link to={`/pages/${page.id}/edit`} className="block">
               <div className="flex aspect-video items-center justify-center border-b bg-muted">
                 {page.screenshotPath ? (
-                  <img
-                    src={`/api/pages/${page.id}/screenshot`}
-                    alt={`Превью страницы ${page.name}`}
-                    className="h-full w-full object-cover object-top"
-                  />
+                  <PageScreenshotImage pageId={page.id} name={page.name} />
                 ) : (
                   <FileText className="size-8 text-muted-foreground" />
                 )}
@@ -472,5 +468,38 @@ export default function PagesPage() {
         ))}
       </div>
     </div>
+  );
+}
+
+// Скриншот защищён правом content:read и сессией Bearer — грузим через axios
+// как Blob и переводим в data URL. В отличие от blob-URL data URL не требует revoke
+// и не «протухает» в кэше React Query при размонтировании/скрытии эффектов React.
+function PageScreenshotImage({ pageId, name }: { pageId: string; name: string }) {
+  const { data: dataUrl, isError } = useQuery({
+    queryKey: ["pages", pageId, "screenshot"],
+    queryFn: async () => {
+      const res = await api.get<Blob>(`/pages/${pageId}/screenshot`, {
+        responseType: "blob",
+      });
+      return await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result));
+        reader.onerror = () =>
+          reject(reader.error ?? new Error("Не удалось прочитать превью"));
+        reader.readAsDataURL(res.data);
+      });
+    },
+    staleTime: 5 * 60 * 1000,
+  });
+
+  if (!dataUrl || isError) {
+    return <FileText className="size-8 text-muted-foreground" />;
+  }
+  return (
+    <img
+      src={dataUrl}
+      alt={`Превью страницы ${name}`}
+      className="h-full w-full object-cover object-top"
+    />
   );
 }

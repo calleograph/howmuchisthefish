@@ -1,5 +1,7 @@
 import { Test } from '@nestjs/testing';
 import { BadRequestException, ConflictException } from '@nestjs/common';
+import { plainToInstance } from 'class-transformer';
+import { CreateEmployeeDto } from './dto/create-employee.dto';
 import { EmployeesService } from './employees.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import { CustomFieldsService } from '../custom-fields/custom-fields.service';
@@ -371,5 +373,52 @@ describe('EmployeesService — ручной CRUD, группы и история
     await expect(
       service.update('e1', { email: 'race@example.com' }, 'admin-1'),
     ).rejects.toThrow(ConflictException);
+  });
+
+  it('нормализует email в lower-case при создании и редактировании (дубли регистра не создаются)', async () => {
+    const store = new Map<string, any>();
+    prisma.employee.findUnique = jest.fn(async ({ where }: any) => {
+      if (where.email) return store.get(where.email) ?? null;
+      for (const v of store.values()) if (v.id === where.id) return v;
+      return null;
+    });
+    prisma.employee.create = jest.fn(async ({ data }: any) => {
+      const row = { id: 'emp-new', isActive: true, ...data };
+      store.set(row.email, row);
+      return row;
+    });
+    prisma.employee.update = jest.fn(async ({ where, data }: any) => {
+      const row = [...store.values()].find((x) => x.id === where.id);
+      Object.assign(row, data);
+      return row;
+    });
+    prisma.employeeHistory.create = jest.fn(async () => ({}));
+
+    const dto = plainToInstance(CreateEmployeeDto, {
+      email: '  Ivan@Example.ORG ',
+      firstName: 'Иван',
+      lastName: 'Иванов',
+    });
+    expect(dto.email).toBe('ivan@example.org');
+    const created = await service.create(dto, 'admin-1');
+    expect(created.email).toBe('ivan@example.org');
+
+    await expect(
+      service.create(
+        plainToInstance(CreateEmployeeDto, {
+          email: 'IVAN@example.org',
+          firstName: 'Дубль',
+          lastName: 'Дубль',
+        }),
+        'admin-1',
+      ),
+    ).rejects.toBeInstanceOf(ConflictException);
+
+    const updated = await service.update(
+      created.id,
+      { email: 'NEW.MAIL@Example.org' } as any,
+      'admin-1',
+    );
+    expect(updated.email).toBe('new.mail@example.org');
   });
 });

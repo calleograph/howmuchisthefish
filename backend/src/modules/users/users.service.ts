@@ -126,6 +126,12 @@ export class UsersService {
         id,
         dto.isActive === false ? 'deactivated' : 'role_changed',
       );
+      if (dto.isActive === false) {
+        await this.prisma.apiToken.updateMany({
+          where: { createdBy: id, revokedAt: null },
+          data: { revokedAt: new Date() },
+        });
+      }
     }
     await this.auth.audit(actorId, 'users.update', 'User', id, { ...dto }, ip);
     return user;
@@ -148,6 +154,10 @@ export class UsersService {
         );
     }
     await this.auth.revokeAllSessionsForUser(id, 'deleted');
+    await this.prisma.apiToken.updateMany({
+      where: { createdBy: id, revokedAt: null },
+      data: { revokedAt: new Date() },
+    });
     await this.prisma.user.delete({ where: { id } });
     await this.auth.audit(
       actorId,
