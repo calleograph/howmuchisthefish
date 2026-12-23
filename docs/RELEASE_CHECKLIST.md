@@ -1,7 +1,7 @@
 # Чек-лист выпуска v1.4.1
 
 **Дата:** 23.12.2026. **Ветка:** `feat/docs-v1.4.1` → PR в `main` → тег `v1.4.1`.
-`[x]` — проверено до открытия PR; остальные пункты закрываются после публикации, обновления стенда и публикации Wiki.
+`[x]` — проверено в этой сессии выпуска 23.12.2026 (локальные проверки, CI, живой браузер на dev и стенде, публикация Release/GHCR и публичной Wiki).
 
 ## 1. Код, скрипты и проверки
 
@@ -27,12 +27,21 @@
 - [x] `agent-browser` VIEWER: в меню нет «Пользователи»/«Журнал аудита»; в «Настройках» нет «Обслуживание»/«Обновление»; `/settings?tab=update` открывает «Систему»; в «Интеграциях» открываются «Вебхуки» (active), «API-токены» нет; «Синхронизация» на месте
 - [x] 390×844: `/`, `/settings?tab=integrations`, `/campaigns` — `scrollWidth == innerWidth == 390` (без горизонтального скролла), консоль без ошибок
 
-## 3. Выпуск, стенд и публичная Wiki (фиксируется после выполнения)
+## 3. Выпуск, стенд и публичная Wiki (выполнено 23.12.2026)
 
-- [ ] PR в `main` смержен после зелёного CI (14 проверок GitHub Actions + GitGuardian), тег `v1.4.1`
-- [ ] `release.yml` (`ci-gate` → `build-and-push` → `github-release`) зелёный: Release `v1.4.1` создан из CHANGELOG, образы GHCR `1.4.1` и `latest` опубликованы
-- [ ] Стенд `192.168.1.107` обновлён до v1.4.1: бэкапы до и после (`verify-backup.sh` = 0), `prisma migrate deploy`, `/health` 200, проверка ролей и метрик в браузере на 1440×900 и 390×844, `check_update.sh`
-- [ ] Публичная GitHub Wiki опубликована (`publish-wiki.sh --yes`): 24 страницы и 17 изображений, проверка публичного отображения и загрузки картинок по HTTPS на 1440 и 390 px, заполнен блок публикации в `wiki/_meta/Проверка-страниц.md`
+- [x] PR [#8](https://github.com/calleograph/howmuchisthefish/pull/8) `feat/docs-v1.4.1` → `main` смержен после зелёного CI (15/15: 10 задач `ci.yml` + 4 матричных прогона `clean-os.yml` + GitGuardian); merge-коммит `eb3c549`, тег `v1.4.1` (аннотированный, на `eb3c549`)
+- [x] `release.yml` (run `51269499637`: `ci-gate` 2m12s → `build-and-push` 1m27s → `github-release` 7s) — зелёный. GitHub Release [`v1.4.1`](https://github.com/calleograph/howmuchisthefish/releases/tag/v1.4.1) создан автоматически из раздела CHANGELOG (не draft, не prerelease, 6130 символов текста); `releases/latest` ведёт на `v1.4.1`. Образы GHCR `ghcr.io/calleograph/howmuchisthefish-backend` и `...-frontend` с тегами `1.4.1` и `latest` опубликованы (`docker manifest inspect` — валидные OCI index)
+- [x] Стенд `192.168.1.107` обновлён до тега `v1.4.1` (`eb3c549`, `VERSION` = 1.4.1):
+  - Бэкапы до и после: `pre-v1.4.1-20261223064910.tar.gz.enc` и `post-v1.4.1-20261223065659.tar.gz.enc` — `verify-backup.sh` exit 0 («Архив корректен», 49 таблиц). Числа строк до/после совпадают (`campaigns=4`, `employees=4`).
+  - Локальная сеть и схема публикации стенда сохранены: untracked `deployment/compose.demo-lan.yml` остался на месте; обновление выполнено вручную тем же `docker compose -f compose.yml -f compose.demo-lan.yml` с `--profile screenshots` (не штатным caddy-профилем), порты на `0.0.0.0:8080` / `3000` не сбились; `sap-postgres-1` не пересоздавался (`Up 6 weeks (healthy)`).
+  - Выполнен явный `prisma migrate deploy`: 12 миграций в образе, новых применять не потребовалось (в v1.4.1 нет миграций, пропущенных на стенде тоже нет).
+  - Все 4 контейнера (`sap-backend-1`, `sap-frontend-1`, `sap-screenshot-service-1`, `sap-postgres-1`) `healthy`; `/health` = 200 на `:8080` и `:3000`. Помощник обновлений активен (`updater.timer` active, пульс в UI 5 с).
+  - `check_update.sh` и кнопка «Проверить обновления» в UI: `version_info.json` = `currentVersion: 1.4.1, latestVersion: 1.4.1`; в «Настройки → Обновление» «Установлено: 1.4.1», «Доступно на GitHub: 1.4.1», кнопка «Обновить до 1.4.1» неактивна (`disabled: true`).
+  - Браузер на стенде 1440×900 и 390×844: на «Обзоре» виден исправленный счёт «Отправлено форм: 3» против «Ввели данные: 2» (3 события от 2 людей), покрытие 0% ≤ 100%. У временно созданного и затем удалённого через UI VIEWER (после удаления в таблице `users` снова только `admin@example.local`): нет «Пользователей»/«Журнала аудита», нет «Обслуживание»/«Обновление», `?tab=update` выбирает «Систему», «Интеграции» открывают «Вебхуки» без «API-токены». На 390 px `scrollWidth == innerWidth == 390`, ошибок консоли нет. Скриншоты стенда просмотрены визуально.
+- [x] Публичная GitHub Wiki опубликована (`./scripts/publish-wiki.sh --yes` → ветка `master` `.wiki.git`, коммит `5fc998bb044fb7e65aa317e58f3da0ca76e4c4fb`):
+  - Все 24 публичные страницы отдают HTTP 200 с `markdown-body` и без формы редактора; сайдбар показывает «Pages 24» и русские разделы; `_meta/` в публикацию не попал.
+  - Все 17 PNG доступны по прямым HTTPS-ссылкам `https://raw.githubusercontent.com/wiki/calleograph/howmuchisthefish/images/<имя>.png` (200, точный размер в байтах и сигнатура PNG); в браузере на страницах Wiki все `<img>` внутри `.markdown-body` загрузились (`complete && naturalWidth > 0`).
+  - В браузере без входа (публичный доступ): 1440×900 — `document.scrollWidth == innerWidth` на Home и внутренних страницах, на внутренних нет дубля `<h1>` в теле; 390×844 — `document.scrollWidth == innerWidth` на Home и «Аналитика и отчеты», ошибок консоли нет. Скриншоты 1440 и 390 px просмотрены визуально. Повторный предпросмотр `publish-wiki.sh` после правки только `_meta` показывает «Публичная Wiki уже совпадает с исходниками в wiki/».
 
 ---
 
