@@ -213,7 +213,7 @@ export default function EmployeeDetailPage() {
     setTimelineState({ id, open: true, page: Math.max(1, next) });
   }
 
-  const { data, isLoading, error } = useQuery({
+  const { data, isLoading, isError, error, refetch } = useQuery({
     queryKey: ["employees", id, "detail"],
     queryFn: () =>
       api
@@ -233,7 +233,7 @@ export default function EmployeeDetailPage() {
           params: { page: timelinePage, pageSize: 25 },
         })
         .then((r) => r.data),
-    enabled: !!id && timelineOpen,
+    enabled: !!id && !isError && timelineOpen,
   });
   const { data: fieldDefs = [] } = useQuery({
     queryKey: ["custom-fields"],
@@ -246,7 +246,7 @@ export default function EmployeeDetailPage() {
       api
         .get<EmployeeHistoryEntry[]>(`/employees/${id}/history`)
         .then((r) => r.data),
-    enabled: !!id,
+    enabled: !!id && !isError,
   });
 
   const canReadUsers = hasPermission("users:read");
@@ -352,7 +352,7 @@ export default function EmployeeDetailPage() {
             <>
               <div className="flex flex-wrap items-center gap-2">
                 <h1 className="text-2xl leading-tight font-semibold tracking-tight">
-                  {data?.fullName}
+                  {data?.fullName ?? "Карточка сотрудника"}
                 </h1>
                 {data && (
                   <Badge variant={data.isActive ? "default" : "outline"}>
@@ -416,9 +416,33 @@ export default function EmployeeDetailPage() {
       </div>
 
       {error && (
-        <p className="rounded-lg border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive">
-          {errorMessage(error, "Не удалось загрузить сотрудника")}
-        </p>
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base">
+              {(error as { response?: { status?: number } })?.response?.status === 404
+                ? "Сотрудник не найден"
+                : "Не удалось загрузить сотрудника"}
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="flex flex-col items-start gap-3">
+            <p className="text-sm text-muted-foreground">
+              {errorMessage(error, "Проверьте соединение и повторите попытку")}
+            </p>
+            <div className="flex flex-wrap gap-2">
+              <Button variant="outline" className="min-h-11" onClick={() => refetch()}>
+                Повторить
+              </Button>
+              <Button
+                variant="outline"
+                className="min-h-11"
+                nativeButton={false}
+                render={<Link to="/employees" />}
+              >
+                К списку сотрудников
+              </Button>
+            </div>
+          </CardContent>
+        </Card>
       )}
 
       {data && (

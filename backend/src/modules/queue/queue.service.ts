@@ -75,6 +75,18 @@ export class QueueService implements OnModuleInit, OnModuleDestroy {
     return boss.send(name, data as never, options as never);
   }
 
+  /** Пакетная вставка задач одним SQL-запросом (pg-boss insert) — без N round-trip'ов send(). */
+  async insert(
+    name: string,
+    jobs: Array<Record<string, unknown>>,
+  ): Promise<string[] | null> {
+    if (jobs.length === 0) return [];
+    const boss = await this.ready();
+    if (!boss) return null;
+    return (await boss.insert(name, jobs as never)) as unknown as
+      string[] | null;
+  }
+
   /** Регистрирует обработчик; если PgBoss ещё не стартовал — зарегистрируется при старте. */
   async work<T>(name: string, handler: (jobs: QueueJob<T>[]) => Promise<void>) {
     this.handlers.push({ name, handler: handler as never });

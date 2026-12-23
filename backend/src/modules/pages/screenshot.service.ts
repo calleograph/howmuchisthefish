@@ -7,7 +7,10 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { randomUUID } from 'crypto';
 import { mkdir, rename, rm, writeFile } from 'fs/promises';
-import { join } from 'path';
+import { basename, join, resolve, sep } from 'path';
+
+const CLONE_ID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
  * Превью-скриншот учебной страницы для списка лендингов — опциональная
@@ -147,7 +150,7 @@ export class ScreenshotService {
       await Promise.all(
         assets.map((asset) =>
           writeFile(
-            join(dir, asset.filename),
+            this.safeJoin(resolve(dir), asset.filename),
             Buffer.from(asset.dataBase64, 'base64'),
           ),
         ),
@@ -158,12 +161,20 @@ export class ScreenshotService {
 
   /** Переносит временную папку ассетов клона под постоянный id сохранённой страницы. */
   async commitClonedAssets(cloneId: string, pageId: string): Promise<void> {
+    this.assertCloneId(cloneId);
     const storageRoot = this.config.get<string>(
       'STORAGE_ROOT',
       '/data/storage',
     );
-    const tmpDir = join(storageRoot, 'landing-assets', `tmp-${cloneId}`);
-    const finalDir = join(storageRoot, 'landing-assets', pageId);
+    const assetsRoot = resolve(storageRoot, 'landing-assets');
+    const tmpDir = resolve(assetsRoot, `tmp-${cloneId}`);
+    const finalDir = this.safeJoin(assetsRoot, pageId);
+    if (
+      tmpDir !== resolve(assetsRoot, `tmp-${cloneId}`) ||
+      !tmpDir.startsWith(assetsRoot + sep)
+    ) {
+      throw new BadRequestException('Некорректный путь временных ассетов');
+    }
     try {
       await rename(tmpDir, finalDir);
     } catch (err: any) {
@@ -189,11 +200,33 @@ export class ScreenshotService {
 
   /** Раздача ассета ДО сохранения страницы — см. pages.controller.ts clonePreviewAsset(). */
   tmpClonedAssetPath(cloneId: string, filename: string): string {
+    this.assertCloneId(cloneId);
     const storageRoot = this.config.get<string>(
       'STORAGE_ROOT',
       '/data/storage',
     );
-    return join(storageRoot, 'landing-assets', `tmp-${cloneId}`, filename);
+    const baseDir = resolve(storageRoot, 'landing-assets', `tmp-${cloneId}`);
+    const full = this.safeJoin(baseDir, filename);
+    // Имя файла должно быть плоским (без подкаталогов и «..»).
+    if (basename(full) !== filename) {
+      throw new BadRequestException('Некорректное имя ресурса');
+    }
+    return full;
+  }
+
+  private assertCloneId(cloneId: string) {
+    if (!CLONE_ID_RE.test(cloneId ?? '')) {
+      throw new BadRequestException('Некорректный cloneId');
+    }
+  }
+
+  private safeJoin(baseDir: string, name: string): string {
+    const base = resolve(baseDir);
+    const full = resolve(base, name ?? '');
+    if (full === base || !full.startsWith(base + sep)) {
+      throw new BadRequestException('Путь выходит за пределы каталога');
+    }
+    return full;
   }
 
   async deleteAssets(pageId: string): Promise<void> {
@@ -201,7 +234,7 @@ export class ScreenshotService {
       'STORAGE_ROOT',
       '/data/storage',
     );
-    await rm(join(storageRoot, 'landing-assets', pageId), {
+    await rm(this.safeJoin(resolve(storageRoot, 'landing-assets'), pageId), {
       recursive: true,
       force: true,
     });

@@ -475,9 +475,9 @@ export class BulkTargetsDto {
 }
 
 export class CreateFollowUpDto {
-  @ApiProperty({ enum: ['COMPROMISED', 'NON_OPENERS', 'ALL'] })
-  @IsIn(['COMPROMISED', 'NON_OPENERS', 'ALL'])
-  audience!: 'COMPROMISED' | 'NON_OPENERS' | 'ALL';
+  @ApiProperty({ enum: ['COMPROMISED', 'SUBMITTED', 'NON_OPENERS', 'ALL'] })
+  @IsIn(['COMPROMISED', 'SUBMITTED', 'NON_OPENERS', 'ALL'])
+  audience!: 'COMPROMISED' | 'SUBMITTED' | 'NON_OPENERS' | 'ALL';
 
   @ApiPropertyOptional({
     description: 'Задержка перед созданием, часы (0..720)',

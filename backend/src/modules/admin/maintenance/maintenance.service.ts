@@ -99,70 +99,97 @@ export class MaintenanceService {
       await unlink(target).catch(() => undefined);
     }
 
-    const credentials = await this.prisma.capturedCredential.deleteMany({
-      where: { createdAt: { lt: credCutoff } },
-    });
-    const events = await this.prisma.campaignEvent.deleteMany({
-      where: { createdAt: { lt: eventsCutoff } },
-    });
-    const auditLogs = await this.prisma.auditLog.deleteMany({
-      where: { createdAt: { lt: auditCutoff } },
-    });
-    const sessions = await this.prisma.session.deleteMany({
-      where: {
-        OR: [
-          { expiresAt: { lt: now } },
-          { revokedAt: { not: null, lt: staleSession } },
-        ],
-      },
-    });
-    const resetTokens = await this.prisma.passwordResetToken.deleteMany({
-      where: {
-        OR: [
-          { expiresAt: { lt: now } },
-          { usedAt: { not: null, lt: staleSession } },
-        ],
-      },
-    });
-    const nonces = await this.prisma.usedSubmitNonce.deleteMany({
-      where: { expiresAt: { lt: now } },
-    });
-    const webhookDeliveries = await this.prisma.webhookDelivery.deleteMany({
-      where: { createdAt: { lt: staleWebhook } },
-    });
-    const dispatches = await this.prisma.emailDispatch.deleteMany({
-      where: { createdAt: { lt: auditCutoff } },
-    });
-    const reportJobs = await this.prisma.reportJob.deleteMany({
-      where: { createdAt: { lt: auditCutoff } },
-    });
-    const loginAttempts = await this.prisma.loginAttempt.deleteMany({
-      where: { createdAt: { lt: staleSession } },
-    });
-    const employeeHistory = await this.prisma.employeeHistory.deleteMany({
-      where: { createdAt: { lt: auditCutoff } },
-    });
-    const syncRuns = await this.prisma.syncRun.deleteMany({
-      where: { startedAt: { lt: auditCutoff } },
-    });
+    // Порционное удаление пачками по 5000 строк: не держит долгие блокировки на миллионах строк и не раздувает WAL.
+    const credentials = await this.deleteBatched(
+      'DELETE FROM "captured_credentials" WHERE ctid IN (SELECT ctid FROM "captured_credentials" WHERE "createdAt" < $1 LIMIT 5000)',
+      credCutoff,
+    );
+
+    const events = await this.deleteBatched(
+      'DELETE FROM "campaign_events" WHERE ctid IN (SELECT ctid FROM "campaign_events" WHERE "createdAt" < $1 LIMIT 5000)',
+      eventsCutoff,
+    );
+
+    const auditLogs = await this.deleteBatched(
+      'DELETE FROM "audit_logs" WHERE ctid IN (SELECT ctid FROM "audit_logs" WHERE "createdAt" < $1 LIMIT 5000)',
+      auditCutoff,
+    );
+
+    const sessions = await this.deleteBatched(
+      'DELETE FROM "sessions" WHERE ctid IN (SELECT ctid FROM "sessions" WHERE ("expiresAt" < $1 OR ("revokedAt" IS NOT NULL AND "revokedAt" < $2)) LIMIT 5000)',
+      now,
+      staleSession,
+    );
+
+    const resetTokens = await this.deleteBatched(
+      'DELETE FROM "password_reset_tokens" WHERE ctid IN (SELECT ctid FROM "password_reset_tokens" WHERE ("expiresAt" < $1 OR ("usedAt" IS NOT NULL AND "usedAt" < $2)) LIMIT 5000)',
+      now,
+      staleSession,
+    );
+
+    const nonces = await this.deleteBatched(
+      'DELETE FROM "used_submit_nonces" WHERE ctid IN (SELECT ctid FROM "used_submit_nonces" WHERE "expiresAt" < $1 LIMIT 5000)',
+      now,
+    );
+
+    const webhookDeliveries = await this.deleteBatched(
+      'DELETE FROM "webhook_deliveries" WHERE ctid IN (SELECT ctid FROM "webhook_deliveries" WHERE "createdAt" < $1 LIMIT 5000)',
+      staleWebhook,
+    );
+
+    const dispatches = await this.deleteBatched(
+      'DELETE FROM "email_dispatches" WHERE ctid IN (SELECT ctid FROM "email_dispatches" WHERE "createdAt" < $1 LIMIT 5000)',
+      auditCutoff,
+    );
+
+    const reportJobs = await this.deleteBatched(
+      'DELETE FROM "report_jobs" WHERE ctid IN (SELECT ctid FROM "report_jobs" WHERE "createdAt" < $1 LIMIT 5000)',
+      auditCutoff,
+    );
+
+    const loginAttempts = await this.deleteBatched(
+      'DELETE FROM "login_attempts" WHERE ctid IN (SELECT ctid FROM "login_attempts" WHERE "createdAt" < $1 LIMIT 5000)',
+      staleSession,
+    );
+
+    const employeeHistory = await this.deleteBatched(
+      'DELETE FROM "employee_history" WHERE ctid IN (SELECT ctid FROM "employee_history" WHERE "createdAt" < $1 LIMIT 5000)',
+      auditCutoff,
+    );
+
+    const syncRuns = await this.deleteBatched(
+      'DELETE FROM "sync_runs" WHERE ctid IN (SELECT ctid FROM "sync_runs" WHERE "startedAt" < $1 LIMIT 5000)',
+      auditCutoff,
+    );
 
     const result: RetentionResult = {
-      credentials: credentials.count,
-      events: events.count,
-      auditLogs: auditLogs.count,
-      sessions: sessions.count,
-      resetTokens: resetTokens.count,
-      nonces: nonces.count,
-      webhookDeliveries: webhookDeliveries.count,
-      dispatches: dispatches.count,
-      reportJobs: reportJobs.count,
-      loginAttempts: loginAttempts.count,
-      employeeHistory: employeeHistory.count,
-      syncRuns: syncRuns.count,
+      credentials: credentials,
+      events: events,
+      auditLogs: auditLogs,
+      sessions: sessions,
+      resetTokens: resetTokens,
+      nonces: nonces,
+      webhookDeliveries: webhookDeliveries,
+      dispatches: dispatches,
+      reportJobs: reportJobs,
+      loginAttempts: loginAttempts,
+      employeeHistory: employeeHistory,
+      syncRuns: syncRuns,
     };
     if (Object.values(result).some((n) => n > 0)) {
       this.logger.log(`Retention cleanup: ${JSON.stringify(result)}`);
     }
     return result;
+  }
+
+  /** Удаляет строки порциями по 5000; SQL — только внутренние литералы с параметрами $1/$2. */
+  private async deleteBatched(sql: string, ...params: Date[]): Promise<number> {
+    let total = 0;
+    for (let i = 0; i < 100_000; i++) {
+      const n = await this.prisma.$executeRawUnsafe(sql, ...params);
+      total += n;
+      if (n < 5000) break;
+    }
+    return total;
   }
 }

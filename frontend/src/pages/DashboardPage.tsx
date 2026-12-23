@@ -223,7 +223,11 @@ export default function DashboardPage() {
         actions={
           <>
             <MethodologyDialog />
-            <ReportButton type="overview" label="Отчёт по обзору" />
+            <ReportButton
+              type="overview"
+              label="Отчёт по обзору"
+              filters={{ from: from || undefined, to: to || undefined }}
+            />
             {canManageCampaigns && (
               <Button nativeButton={false} render={<Link to="/campaigns/new" />}>
                 <Plus className="size-4" />

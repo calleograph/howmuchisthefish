@@ -90,14 +90,20 @@ describe('MailerQueueService — durable-доставка', () => {
           state: 'QUEUED',
           attemptCount: 0,
         }),
-        update: jest.fn().mockResolvedValue({}),
+        findFirst: jest.fn(),
+        update: jest.fn().mockImplementation(async ({ data }: any) => ({
+          id: 'dispatch-1',
+          ...data,
+          attemptCount: data?.attemptCount?.increment ? 1 : data?.attemptCount,
+        })),
         create: jest
           .fn()
           .mockResolvedValue({ id: 'dispatch-1', state: 'PENDING' }),
+        createMany: jest.fn().mockResolvedValue({ count: 1 }),
         upsert: jest
           .fn()
           .mockResolvedValue({ id: 'dispatch-1', state: 'PENDING' }),
-        updateMany: jest.fn().mockResolvedValue({ count: 0 }),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
         findMany: jest.fn().mockResolvedValue([]),
       },
       blocklistEntry: {
@@ -120,6 +126,10 @@ describe('MailerQueueService — durable-доставка', () => {
       },
     };
     prisma.campaignTarget.update = jest.fn().mockResolvedValue({});
+    prisma.campaignTarget.updateMany = jest
+      .fn()
+      .mockResolvedValue({ count: 1 });
+    prisma.$transaction = jest.fn(async (cb: any) => cb(prisma));
     smtp = {
       getTransportForCampaign: jest.fn().mockResolvedValue({
         sendMail: jest.fn().mockResolvedValue({ messageId: 'm-1' }),
@@ -140,6 +150,7 @@ describe('MailerQueueService — durable-доставка', () => {
     queue = {
       createQueue: jest.fn(),
       work: jest.fn(),
+      insert: jest.fn().mockResolvedValue(null),
       send: jest.fn().mockResolvedValue('job-1'),
     };
     settings = {
@@ -387,6 +398,10 @@ describe('MailerQueueService — durable-доставка', () => {
         state: 'QUEUED',
         attemptCount: RETRY_LIMIT - 1,
       });
+      prisma.emailDispatch.update.mockResolvedValueOnce({
+        attemptCount: RETRY_LIMIT,
+        state: 'SENDING',
+      });
       await expect(
         service.handleSend(
           { campaignId: 'campaign-1', targetId: 'target-1' },
@@ -444,10 +459,10 @@ describe('MailerQueueService — durable-доставка', () => {
   });
 
   describe('enqueueCampaign', () => {
-    it('создаёт dispatch, помечает заблокированных SKIPPED и ставит задачи с учётом rate limit', async () => {
+    it('создаёт недостающие диспатчи пачкой, помечает заблокированных SKIPPED и ставит задачи батчами insert', async () => {
       prisma.campaign.findUnique.mockResolvedValue({
         id: 'campaign-1',
-        sendRateLimit: 2, // 30 секунд между письмами
+        sendRateLimit: 2,
         targets: [
           { id: 't1', employee: { email: 'one@example.com' } },
           { id: 't2', employee: { email: 'blocked@example.com' } },
@@ -457,26 +472,32 @@ describe('MailerQueueService — durable-доставка', () => {
       prisma.blocklistEntry.findMany.mockResolvedValue([
         { email: 'blocked@example.com' },
       ]);
-      prisma.emailDispatch.upsert
-        .mockResolvedValueOnce({ id: 'd1', state: 'PENDING' })
-        .mockResolvedValueOnce({ id: 'd2', state: 'PENDING' })
-        .mockResolvedValueOnce({ id: 'd3', state: 'PENDING' });
+      prisma.emailDispatch.findMany.mockResolvedValue([
+        { id: 'd1', targetId: 't1', state: 'PENDING' },
+        { id: 'd2', targetId: 't2', state: 'PENDING' },
+        { id: 'd3', targetId: 't3', state: 'PENDING' },
+      ]);
+      prisma.emailDispatch.updateMany.mockImplementation(
+        async ({ where }: any) => ({
+          count: where.id.in.length,
+        }),
+      );
 
       const result = await service.enqueueCampaign('campaign-1');
       expect(result).toEqual({ enqueued: 2, skipped: 1 });
-      expect(queue.send).toHaveBeenCalledTimes(2);
-      expect(queue.send.mock.calls[0][2]).toEqual(
+      expect(queue.send).not.toHaveBeenCalled();
+      const jobs = queue.insert.mock.calls.flatMap((c: any) => c[1]);
+      expect(jobs).toHaveLength(2);
+      expect(jobs[0]).toEqual(
         expect.objectContaining({
+          data: { campaignId: 'campaign-1', targetId: 't1' },
           startAfter: 0,
           retryLimit: QUEUE_RETRY_LIMIT,
         }),
       );
-      expect(queue.send.mock.calls[1][2]).toEqual(
-        expect.objectContaining({ startAfter: 30 }),
-      );
-      expect(prisma.emailDispatch.update).toHaveBeenCalledWith(
+      expect(jobs[1].startAfter).toBe(30);
+      expect(prisma.emailDispatch.updateMany).toHaveBeenCalledWith(
         expect.objectContaining({
-          where: { id: 'd2' },
           data: expect.objectContaining({ state: 'SKIPPED' }),
         }),
       );
@@ -568,15 +589,23 @@ describe('MailerQueueService — durable-доставка', () => {
       ],
     });
     prisma.blocklistEntry.findMany.mockResolvedValue([]);
-    prisma.emailDispatch.upsert
-      .mockResolvedValueOnce({ id: 'd1', state: 'PENDING' })
-      .mockResolvedValueOnce({ id: 'd2', state: 'PENDING' })
-      .mockResolvedValueOnce({ id: 'd3', state: 'PENDING' });
+    prisma.emailDispatch.findMany.mockResolvedValue([
+      { id: 'd1', targetId: 't1', state: 'PENDING' },
+      { id: 'd2', targetId: 't2', state: 'PENDING' },
+      { id: 'd3', targetId: 't3', state: 'PENDING' },
+    ]);
+    prisma.emailDispatch.updateMany.mockImplementation(
+      async ({ where }: any) => ({
+        count: where.id.in.length,
+      }),
+    );
     const res = await service.enqueueCampaign('campaign-1');
     expect(res).toEqual({ enqueued: 3, skipped: 0 });
-    const startAfters = queue.send.mock.calls.map((c: any) => c[2].startAfter);
+    const startAfters = queue.insert.mock.calls
+      .flatMap((c: any) => c[1])
+      .map((j: any) => j.startAfter);
     expect(startAfters[0]).toBe(0);
-    expect(startAfters[1]).toBeGreaterThanOrEqual(29); // 2 письма/мин → 30 c
+    expect(startAfters[1]).toBeGreaterThanOrEqual(29);
     expect(startAfters[1]).toBeLessThanOrEqual(31);
     expect(startAfters[2]).toBeGreaterThanOrEqual(59);
   });
@@ -622,10 +651,14 @@ describe('MailerQueueService — durable-доставка', () => {
       );
       const res = await service.enqueuePostCampaignNotifications('campaign-1');
       expect(res).toEqual({ queued: 1, total: 3 });
-      expect(queue.send).toHaveBeenCalledWith(
-        NOTIFY_QUEUE,
-        { campaignId: 'campaign-1', targetId: 't-sub' },
-        expect.objectContaining({ singletonKey: 'notify-t-sub' }),
+      expect(queue.insert.mock.calls[0][0]).toBe(NOTIFY_QUEUE);
+      const jobs = queue.insert.mock.calls.flatMap((c: any) => c[1]);
+      expect(jobs).toHaveLength(1);
+      expect(jobs[0]).toEqual(
+        expect.objectContaining({
+          data: { campaignId: 'campaign-1', targetId: 't-sub' },
+          singletonKey: 'notify-t-sub',
+        }),
       );
       expect(prisma.campaign.update).toHaveBeenCalledWith(
         expect.objectContaining({ where: { id: 'campaign-1' } }),
@@ -636,7 +669,8 @@ describe('MailerQueueService — durable-доставка', () => {
       prisma.campaign.findUnique.mockResolvedValue(finishedCampaign('CLICKED'));
       const res = await service.enqueuePostCampaignNotifications('campaign-1');
       expect(res).toEqual({ queued: 2, total: 3 });
-      expect(queue.send).toHaveBeenCalledTimes(2);
+      const jobs = queue.insert.mock.calls.flatMap((c: any) => c[1]);
+      expect(jobs).toHaveLength(2);
     });
 
     it('handlePostNotify: письмо с курсом, notifiedAt, событие и аудит; повторно не отправляет', async () => {
@@ -669,9 +703,15 @@ describe('MailerQueueService — durable-доставка', () => {
           html: expect.stringContaining('https://lms.example.org/course'),
         }),
       );
+      expect(prisma.campaignTarget.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({ id: 't-sub', notifiedAt: null }),
+          data: { notifyClaimedAt: expect.any(Date) },
+        }),
+      );
       expect(prisma.campaignTarget.update).toHaveBeenCalledWith({
         where: { id: 't-sub' },
-        data: { notifiedAt: expect.any(Date) },
+        data: { notifiedAt: expect.any(Date), notifyClaimedAt: null },
       });
       expect(prisma.campaignEvent.create).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -753,6 +793,10 @@ describe('MailerQueueService — durable-доставка', () => {
         id: 'dispatch-1',
         state: 'QUEUED',
         attemptCount: 2,
+      });
+      prisma.emailDispatch.update.mockResolvedValueOnce({
+        attemptCount: 3,
+        state: 'SENDING',
       });
       smtp.getTransportForCampaign.mockResolvedValue({
         sendMail: jest
@@ -864,5 +908,348 @@ describe('MailerQueueService — durable-доставка', () => {
       'tok-1',
       'https://external.example/path?a=1&b=2',
     );
+  });
+
+  describe('Атомарность и защита от дублей (аудит надёжности)', () => {
+    it('атомарный захват: P2025 на переходе в SENDING → письмо и событие не отправляются', async () => {
+      const err: any = new Error('Record not found');
+      err.code = 'P2025';
+      prisma.emailDispatch.update.mockRejectedValueOnce(err);
+      await service.handleSend(
+        { campaignId: 'campaign-1', targetId: 'target-1' },
+        0,
+      );
+      expect(smtp.getTransportForCampaign).not.toHaveBeenCalled();
+      expect(prisma.campaignEvent.create).not.toHaveBeenCalled();
+    });
+
+    it('два параллельных handleSend вызывают sendMail ровно один раз', async () => {
+      let state = 'QUEUED';
+      prisma.emailDispatch.findUnique.mockImplementation(async () => ({
+        id: 'dispatch-1',
+        state,
+        attemptCount: state === 'SENDING' ? 1 : 0,
+      }));
+      prisma.emailDispatch.update.mockImplementation(
+        async ({ where, data }: any) => {
+          if (Array.isArray(where.state?.in)) {
+            if (state !== 'QUEUED' && state !== 'PENDING') {
+              const err: any = new Error('Record not found');
+              err.code = 'P2025';
+              throw err;
+            }
+            state = 'SENDING';
+            return { attemptCount: 1 };
+          }
+          state = data.state;
+          return { state };
+        },
+      );
+      const sendMail = jest
+        .fn()
+        .mockImplementation(
+          () =>
+            new Promise((resolve) =>
+              setTimeout(() => resolve({ messageId: 'm-1' }), 20),
+            ),
+        );
+      smtp.getTransportForCampaign.mockResolvedValue({ sendMail });
+      await Promise.all([
+        service.handleSend(
+          { campaignId: 'campaign-1', targetId: 'target-1' },
+          0,
+        ),
+        service.handleSend(
+          { campaignId: 'campaign-1', targetId: 'target-1' },
+          0,
+        ),
+      ]);
+      expect(sendMail).toHaveBeenCalledTimes(1);
+      expect(state).toBe('SENT');
+    });
+
+    it('DRAFT после частичного сбоя start() откладывает задачу без SKIPPED и отправляет после повторного запуска', async () => {
+      const t = baseTarget();
+      (t.campaign as any).status = 'DRAFT';
+      prisma.campaignTarget.findUnique.mockResolvedValue(t);
+      await service.handleSend(
+        { campaignId: 'campaign-1', targetId: 'target-1' },
+        0,
+      );
+      expect(smtp.getTransportForCampaign).not.toHaveBeenCalled();
+      expect(prisma.emailDispatch.update).not.toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ state: 'SKIPPED' }),
+        }),
+      );
+      expect(queue.send).toHaveBeenCalledWith(
+        SEND_QUEUE,
+        expect.anything(),
+        expect.objectContaining({ startAfter: 60 }),
+      );
+      (t.campaign as any).status = 'RUNNING';
+      await service.handleSend(
+        { campaignId: 'campaign-1', targetId: 'target-1' },
+        0,
+      );
+      expect(smtp.getTransportForCampaign).toHaveBeenCalledTimes(1);
+    });
+
+    it('вне окна рассылки задача переставляется на начало окна без отправки и захвата', async () => {
+      jest.useFakeTimers().setSystemTime(new Date('2026-12-23T22:00:00Z')); // среда 22:00 UTC
+      try {
+        const t = baseTarget();
+        (t.campaign as any).sendWindow = {
+          days: [1, 2, 3, 4, 5, 6, 7],
+          timeFrom: '09:00',
+          timeTo: '18:00',
+          timezone: 'UTC',
+        };
+        prisma.campaignTarget.findUnique.mockResolvedValue(t);
+        await service.handleSend(
+          { campaignId: 'campaign-1', targetId: 'target-1' },
+          0,
+        );
+        expect(smtp.getTransportForCampaign).not.toHaveBeenCalled();
+        expect(queue.send).toHaveBeenCalledWith(
+          SEND_QUEUE,
+          expect.anything(),
+          expect.objectContaining({ startAfter: 11 * 3600 }),
+        );
+        expect(prisma.emailDispatchAttempt.create).not.toHaveBeenCalled();
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it('таймаут на последней попытке не уходит в failover: state UNCERTAIN без дубля через резервный SMTP', async () => {
+      smtp.getTransportForCampaign.mockResolvedValue({
+        sendMail: jest
+          .fn()
+          .mockRejectedValue(new Error('ETIMEDOUT: connection timeout')),
+      });
+      smtp.listIdsExcept.mockResolvedValue(['smtp-2']);
+      prisma.emailDispatch.findUnique.mockResolvedValue({
+        id: 'dispatch-1',
+        state: 'QUEUED',
+        attemptCount: RETRY_LIMIT - 1,
+      });
+      prisma.emailDispatch.update.mockResolvedValueOnce({
+        attemptCount: RETRY_LIMIT,
+        state: 'SENDING',
+      });
+      await expect(
+        service.handleSend(
+          { campaignId: 'campaign-1', targetId: 'target-1' },
+          RETRY_LIMIT - 1,
+        ),
+      ).rejects.toThrow('ETIMEDOUT');
+      expect(smtp.listIdsExcept).not.toHaveBeenCalled();
+      expect(smtp.getTransportForCampaign).toHaveBeenCalledTimes(1);
+      expect(prisma.emailDispatch.update).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            state: 'UNCERTAIN',
+            outcome: 'UNKNOWN',
+          }),
+        }),
+      );
+    });
+
+    it('постоянная ошибка SMTP 5xx (responseCode 550): сразу FAILED без failover и без повторов pg-boss', async () => {
+      const sendMail = jest.fn().mockRejectedValue(
+        Object.assign(new Error('550 5.1.1 User unknown'), {
+          responseCode: 550,
+        }),
+      );
+      smtp.getTransportForCampaign.mockResolvedValue({ sendMail });
+      smtp.listIdsExcept.mockResolvedValue(['smtp-2']);
+      await service.handleSend(
+        { campaignId: 'campaign-1', targetId: 'target-1' },
+        0,
+      );
+      expect(sendMail).toHaveBeenCalledTimes(1);
+      expect(smtp.listIdsExcept).not.toHaveBeenCalled();
+      expect(prisma.emailDispatch.update).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            state: 'FAILED',
+            outcome: 'NOT_ACCEPTED',
+          }),
+        }),
+      );
+    });
+
+    it('retryDispatch атомарен: из двух параллельных вызовов задачу в очередь ставит только победитель', async () => {
+      const d = {
+        id: 'dispatch-1',
+        targetId: 'target-1',
+        state: 'FAILED',
+        attemptCount: 2,
+        campaign: { status: 'RUNNING' },
+      };
+      prisma.emailDispatch.findFirst.mockResolvedValue(d);
+      let state = 'FAILED';
+      prisma.emailDispatch.update.mockImplementation(async ({ data }: any) => {
+        if (state !== 'FAILED' && state !== 'UNCERTAIN') {
+          const err: any = new Error('Record not found');
+          err.code = 'P2025';
+          throw err;
+        }
+        state = data.state;
+        return { state };
+      });
+      const res = await Promise.all([
+        service.retryDispatch('campaign-1', 'dispatch-1'),
+        service.retryDispatch('campaign-1', 'dispatch-1'),
+      ]);
+      expect(res.filter((r) => r.retried)).toHaveLength(1);
+      expect(
+        res.filter((r) => !r.retried && r.reason === 'not_failed'),
+      ).toHaveLength(1);
+      expect(queue.send).toHaveBeenCalledTimes(1);
+    });
+
+    it('handlePostNotify: занятая аренда (updateMany count=0) не отправляет SMTP и ставит отложенную проверку; ошибка SMTP сбрасывает аренду', async () => {
+      const targetRow = {
+        id: 't-sub',
+        employeeId: 'e1',
+        notifiedAt: null,
+        notifyClaimedAt: null,
+        employee: baseTarget().employee,
+        campaign: {
+          id: 'campaign-1',
+          name: 'Кампания',
+          status: 'FINISHED',
+          deletedAt: null,
+          smtpConfigId: 'smtp-1',
+          trainingCourseUrl: null,
+        },
+      };
+      prisma.campaignTarget.findUnique.mockResolvedValue(targetRow);
+      prisma.campaignTarget.updateMany.mockResolvedValueOnce({ count: 0 });
+      await service.handlePostNotify(
+        { campaignId: 'campaign-1', targetId: 't-sub' },
+        0,
+      );
+      expect(smtp.getTransportForCampaign).not.toHaveBeenCalled();
+      expect(queue.send).toHaveBeenCalledWith(
+        NOTIFY_QUEUE,
+        { campaignId: 'campaign-1', targetId: 't-sub' },
+        expect.objectContaining({ startAfter: 60, retryLimit: 1 }),
+      );
+
+      // Ошибка самого SMTP → аренда освобождается (notifyClaimedAt: null) и ошибка уходит в pg-boss retry.
+      prisma.campaignTarget.updateMany.mockClear();
+      prisma.campaignTarget.updateMany.mockResolvedValue({ count: 1 });
+      const sendMail = jest
+        .fn()
+        .mockRejectedValue(new Error('SMTP 451 temporary'));
+      smtp.getTransportForCampaign.mockResolvedValue({ sendMail });
+      await expect(
+        service.handlePostNotify(
+          { campaignId: 'campaign-1', targetId: 't-sub' },
+          0,
+        ),
+      ).rejects.toThrow('SMTP 451');
+      expect(prisma.campaignTarget.updateMany).toHaveBeenLastCalledWith({
+        where: { id: 't-sub', notifiedAt: null },
+        data: { notifyClaimedAt: null },
+      });
+    });
+
+    it('handlePostNotify: сбой записи события в БД ПОСЛЕ принятого SMTP не пересылает письмо и не отпускает аренду', async () => {
+      prisma.campaignTarget.findUnique.mockResolvedValue({
+        id: 't-sub',
+        employeeId: 'e1',
+        notifiedAt: null,
+        notifyClaimedAt: null,
+        employee: baseTarget().employee,
+        campaign: {
+          id: 'campaign-1',
+          name: 'Кампания',
+          status: 'FINISHED',
+          deletedAt: null,
+          smtpConfigId: 'smtp-1',
+          trainingCourseUrl: null,
+        },
+      });
+      const sendMail = jest.fn().mockResolvedValue({ messageId: 'm-ok' });
+      smtp.getTransportForCampaign.mockResolvedValue({ sendMail });
+      prisma.campaignEvent.create.mockRejectedValueOnce(
+        new Error('transient db error'),
+      );
+
+      // Не должно reject — иначе pg-boss retry отправит письмо повторно.
+      await expect(
+        service.handlePostNotify(
+          { campaignId: 'campaign-1', targetId: 't-sub' },
+          0,
+        ),
+      ).resolves.toBeUndefined();
+      expect(sendMail).toHaveBeenCalledTimes(1);
+      const releaseCalls = prisma.campaignTarget.updateMany.mock.calls.filter(
+        (c: any) => c[0]?.data?.notifyClaimedAt === null,
+      );
+      expect(releaseCalls).toHaveLength(0);
+      expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+    });
+
+    it('handlePostNotify: претендует на протухшую аренду старше 5 минут (OR по leaseCutoff в claim)', async () => {
+      prisma.campaignTarget.findUnique.mockResolvedValue({
+        id: 't-sub',
+        employeeId: 'e1',
+        notifiedAt: null,
+        notifyClaimedAt: new Date(Date.now() - 10 * 60 * 1000),
+        employee: baseTarget().employee,
+        campaign: {
+          id: 'campaign-1',
+          name: 'Кампания',
+          status: 'FINISHED',
+          deletedAt: null,
+          smtpConfigId: 'smtp-1',
+          trainingCourseUrl: null,
+        },
+      });
+      await service.handlePostNotify(
+        { campaignId: 'campaign-1', targetId: 't-sub' },
+        0,
+      );
+      const claimWhere =
+        prisma.campaignTarget.updateMany.mock.calls[0][0].where;
+      expect(claimWhere.OR).toEqual([
+        { notifyClaimedAt: null },
+        { notifyClaimedAt: { lt: expect.any(Date) } },
+      ]);
+      expect(prisma.campaignTarget.update).toHaveBeenCalledTimes(1);
+    });
+
+    it('retryDispatch: при сбое постановки задачи в очередь возвращает доставку в прежний FAILED и бросает 503', async () => {
+      prisma.emailDispatch.findFirst.mockResolvedValue({
+        id: 'dispatch-1',
+        targetId: 'target-1',
+        state: 'FAILED',
+        outcome: 'NOT_ACCEPTED',
+        attemptCount: 3,
+        lastError: '550 mailbox unavailable',
+        claimedAt: null,
+        campaign: { id: 'campaign-1', status: 'RUNNING' },
+      });
+      prisma.emailDispatch.update.mockResolvedValueOnce({});
+      queue.send.mockRejectedValueOnce(new Error('pg-boss connection lost'));
+
+      await expect(
+        service.retryDispatch('campaign-1', 'dispatch-1'),
+      ).rejects.toMatchObject({ status: 503 });
+      expect(prisma.emailDispatch.updateMany).toHaveBeenCalledWith({
+        where: { id: 'dispatch-1', state: 'QUEUED' },
+        data: expect.objectContaining({
+          state: 'FAILED',
+          outcome: 'NOT_ACCEPTED',
+          attemptCount: 3,
+          lastError: '550 mailbox unavailable',
+        }),
+      });
+    });
   });
 });

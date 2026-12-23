@@ -14,7 +14,12 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { CryptoService } from '../crypto/crypto.service';
 import { assertPasswordPolicy } from './password-policy';
 import { permissionsForRole, Principal } from './permissions';
-import { buildOtpauthUrl, generateTotpSecret, verifyTotp } from './totp';
+import {
+  buildOtpauthUrl,
+  generateTotpSecret,
+  verifyTotp,
+  verifyTotpStep,
+} from './totp';
 
 const BCRYPT_ROUNDS = 12;
 export const REFRESH_COOKIE = 'hmf_refresh';
@@ -78,10 +83,11 @@ export class AuthService {
           code: 'TOTP_REQUIRED',
         });
       }
-      if (
-        !user.mfaSecret ||
-        !verifyTotp(this.crypto.decrypt(user.mfaSecret), totp)
-      ) {
+      const totpStep = user.mfaSecret
+        ? verifyTotpStep(this.crypto.decrypt(user.mfaSecret), totp)
+        : null;
+      // RFC 6238 §5.2: успешно использованный шаг не принимается повторно.
+      if (totpStep === null || !(await this.claimTotpStep(user.id, totpStep))) {
         throw new UnauthorizedException({
           message: 'Неверный код двухфакторной аутентификации',
           code: 'TOTP_INVALID',
@@ -89,6 +95,18 @@ export class AuthService {
       }
     }
     return user;
+  }
+
+  /** Атомарно отмечает шаг TOTP использованным (один шаг нельзя применить дважды). */
+  private async claimTotpStep(userId: string, step: number): Promise<boolean> {
+    const res = await this.prisma.user.updateMany({
+      where: {
+        id: userId,
+        OR: [{ lastTotpStep: null }, { lastTotpStep: { lt: step } }],
+      },
+      data: { lastTotpStep: step },
+    });
+    return res.count === 1;
   }
 
   isMfaRequiredForAdmin(): boolean {
@@ -418,7 +436,7 @@ export class AuthService {
     }
     const updated = await this.prisma.user.update({
       where: { id: userId },
-      data: { mfaEnabled: true },
+      data: { mfaEnabled: true, lastTotpStep: null },
     });
     await this.audit(
       userId,
@@ -440,7 +458,7 @@ export class AuthService {
     }
     await this.prisma.user.update({
       where: { id: userId },
-      data: { mfaEnabled: false, mfaSecret: null },
+      data: { mfaEnabled: false, mfaSecret: null, lastTotpStep: null },
     });
     await this.audit(
       userId,
@@ -524,27 +542,73 @@ export class AuthService {
     return { resetUrl: `${base}/reset-password?token=${token}`, expiresAt };
   }
 
-  /** Самостоятельный запрос сброса: всегда одинаковый ответ, без раскрытия наличия email. */
+  /**
+   * Самостоятельный запрос сброса: всегда одинаковый быстрый ответ, без раскрытия
+   * наличия email. Токен создаётся в транзакции с per-email лимитом (не более 3
+   * писем за 15 минут — защита от email-бомбинга и раздувания таблицы), старые
+   * активные ссылки гасятся. Письмо и аудит отправляются в фоне (SMTP-таймаут
+   * не влияет на время ответа и не создаёт timing-канал существования email).
+   */
   async requestPasswordReset(email: string, meta: RequestMeta = {}) {
-    const user = await this.prisma.user.findUnique({
-      where: { email: email.trim().toLowerCase() },
+    const normalized = email.trim().toLowerCase();
+    const now = new Date();
+    const windowStart = new Date(now.getTime() - 15 * 60 * 1000);
+
+    const reserved = await this.prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${normalized}, 0))`;
+      const user = await tx.user.findUnique({ where: { email: normalized } });
+      if (!user || !user.isActive || !user.passwordHash) return null;
+
+      const recentCount = await tx.passwordResetToken.count({
+        where: { userId: user.id, createdAt: { gte: windowStart } },
+      });
+      if (recentCount >= 3) return null; // тихий лимит: ответ неотличим от успеха
+
+      await tx.passwordResetToken.deleteMany({
+        where: { userId: user.id, expiresAt: { lt: now } },
+      });
+      await tx.passwordResetToken.updateMany({
+        where: { userId: user.id, usedAt: null },
+        data: { usedAt: now },
+      });
+
+      const token = randomBytes(32).toString('base64url');
+      const expiresAt = new Date(now.getTime() + RESET_TTL_MINUTES * 60 * 1000);
+      await tx.passwordResetToken.create({
+        data: {
+          userId: user.id,
+          tokenHash: sha256(token),
+          expiresAt,
+          createdBy: null,
+        },
+      });
+      return { user, token };
     });
-    if (!user || !user.isActive || !user.passwordHash) return { ok: true };
-    const token = randomBytes(32).toString('base64url');
-    const expiresAt = new Date(Date.now() + RESET_TTL_MINUTES * 60 * 1000);
-    await this.prisma.passwordResetToken.create({
-      data: {
-        userId: user.id,
-        tokenHash: sha256(token),
-        expiresAt,
-        createdBy: null,
-      },
-    });
-    const base = (this.config.get<string>('PUBLIC_BASE_URL') ?? '').replace(
-      /\/$/,
-      '',
-    );
-    const resetUrl = `${base}/reset-password?token=${token}`;
+
+    if (reserved) {
+      const base = (this.config.get<string>('PUBLIC_BASE_URL') ?? '').replace(
+        /\/$/,
+        '',
+      );
+      const resetUrl = `${base}/reset-password?token=${reserved.token}`;
+      const userId = reserved.user.id;
+      const toEmail = reserved.user.email;
+      void this.sendResetPasswordEmail(toEmail, resetUrl).catch((err) =>
+        this.logger.warn(`Фоновая отправка сброса пароля: ${String(err)}`),
+      );
+      void this.audit(
+        userId,
+        'auth.password_reset_requested',
+        'User',
+        userId,
+        null,
+        meta.ip,
+      ).catch(() => undefined);
+    }
+    return { ok: true };
+  }
+
+  private async sendResetPasswordEmail(toEmail: string, resetUrl: string) {
     try {
       const smtp = await this.prisma.smtpConfig.findFirst({
         where: {},
@@ -578,7 +642,7 @@ export class AuthService {
           });
           await transport.sendMail({
             from: smtp.fromAddress,
-            to: user.email,
+            to: toEmail,
             subject: 'HowMuchIsTheFish — сброс пароля',
             text: `Для сброса пароля перейдите по ссылке (действует ${RESET_TTL_MINUTES} минут): ${resetUrl}`,
           });
@@ -593,15 +657,6 @@ export class AuthService {
         `Не удалось отправить письмо сброса пароля: ${(err as Error).message}`,
       );
     }
-    await this.audit(
-      user.id,
-      'auth.password_reset_requested',
-      'User',
-      user.id,
-      null,
-      meta.ip,
-    );
-    return { ok: true };
   }
 
   async resetPassword(
@@ -659,6 +714,15 @@ export class AuthService {
     const actual = Buffer.from(sha256(`${prefix}.${secret}`));
     if (expected.length !== actual.length || !timingSafeEqual(expected, actual))
       return null;
+    // Токен человека перестаёт работать после деактивации/удаления владельца.
+    // Машинные токены с createdBy=null (выпущенные другим токеном) независимы.
+    if (record.createdBy) {
+      const owner = await this.prisma.user.findUnique({
+        where: { id: record.createdBy },
+        select: { isActive: true },
+      });
+      if (!owner || !owner.isActive) return null;
+    }
     await this.prisma.apiToken.update({
       where: { id: record.id },
       data: { lastUsedAt: new Date() },

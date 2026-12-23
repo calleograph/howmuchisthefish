@@ -108,6 +108,14 @@ export class OidcService {
     const email =
       typeof claims?.email === 'string' ? claims.email.toLowerCase() : null;
     if (!email) throw new BadRequestException('IdP не передал email');
+    // Явный отказ верификации опасен при связывании с существующим email.
+    // Если claim отсутствует (некоторые LDAP-backed IdP его не шлют), сохраняем
+    // прежнюю совместимость; при наличии false — вход отклоняется.
+    if (claims?.email_verified === false) {
+      throw new BadRequestException(
+        'Email в IdP не подтверждён (email_verified=false)',
+      );
+    }
 
     let user = await this.prisma.user.findUnique({ where: { email } });
     if (!user) {

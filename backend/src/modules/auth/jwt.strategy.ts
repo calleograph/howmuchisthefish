@@ -31,18 +31,8 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
   async validate(payload: JwtPayload): Promise<Principal> {
     if (!payload.sub) throw new UnauthorizedException('Недействительный токен');
 
-    // Ограниченный токен до настройки TOTP: сессия уже проверена при выдаче.
-    if (payload.mfaPending) {
-      return {
-        id: payload.sub,
-        email: payload.email,
-        role: payload.role,
-        permissions: permissionsForRole(payload.role),
-        authType: 'session',
-        mfaPending: true,
-        sessionId: payload.sid,
-      };
-    }
+    // mfaPending-токены тоже содержат sid и проверяются по БД (отзыв сессии,
+    // деактивация и смена роли действуют сразу, а не через 15 минут).
 
     if (!payload.sid) {
       throw new UnauthorizedException({

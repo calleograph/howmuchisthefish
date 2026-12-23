@@ -69,8 +69,9 @@ export class AuthController {
     @Req() req: Request,
     @Res({ passthrough: true }) res: Response,
   ) {
-    const email = dto.email.toLowerCase();
-    await this.throttle.assertNotLocked(email, req.ip);
+    const email = dto.email.trim().toLowerCase();
+    // Атомарно резервирует попытку (записывает failure-строку до bcrypt).
+    await this.throttle.reserveAttempt(email, req.ip);
     try {
       const result = await this.auth.login(
         email,
@@ -92,7 +93,7 @@ export class AuthController {
       delete body.refreshToken;
       return body;
     } catch (err) {
-      await this.throttle.recordFailure(email, req.ip);
+      // Попытка уже учтена в reserveAttempt до проверки пароля — не дублируем запись.
       throw err;
     }
   }

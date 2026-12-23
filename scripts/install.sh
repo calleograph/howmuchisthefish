@@ -240,10 +240,12 @@ stage_root_helper() {
   local exchange_dir="/var/lib/howmuchisthefish/updater"
   log "Настраиваю root-helper (обновление из веб-интерфейса)..."
   sudo mkdir -p "$exchange_dir"
-  # Каталог обмена принадлежит uid backend-контейнера (10001), без sticky-world-writable:
-  # другие локальные пользователи хоста не могут подменить запрос/статус.
-  sudo chown 10001:10001 "$exchange_dir"
-  sudo chmod 700 "$exchange_dir"
+  # Родитель root:root 755 (чтобы uid 10001 не переименовал сам каталог updater),
+  # сам каталог root:10001 1770 (sticky) + предсозданные root-файлы 0640:
+  # backend пишет только request.json, но не подменяет файлы root симлинками.
+  sudo chown root:root "$(dirname "$exchange_dir")"
+  sudo chmod 755 "$(dirname "$exchange_dir")"
+  sudo python3 -I "$SCRIPT_DIR/root-helper/safe_exchange.py" init "$exchange_dir"
 
   # ExecStart в .service зависит от реального пути установки (может быть
   # ~/howmuchisthefish, /opt/howmuchisthefish, где угодно) — подставляем

@@ -92,7 +92,7 @@ services:
       - ./geoip:/data/geoip:ro
       # Bind mount на хостовый путь (не Docker volume) — тот же физический
       # путь, что видит root-helper systemd-служба вне контейнера. Папка
-      # создаётся install.sh на хосте с правами 1777 до первого старта.
+      # создаётся install.sh на хосте (root:10001, права 1770 sticky).
       - /var/lib/howmuchisthefish/updater:/var/lib/howmuchisthefish/updater
     depends_on:
       postgres:

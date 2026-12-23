@@ -8,13 +8,15 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { CampaignEventType } from '@prisma/client';
+import { CampaignEventType, Prisma } from '@prisma/client';
+import { maskIp } from '../../common/ip-mask';
+export { maskIp };
 import { PrismaService } from '../../prisma/prisma.service';
 import { CryptoService } from '../crypto/crypto.service';
 import { TrackingSignerService } from '../auth/tracking-signer.service';
 import { Principal, hasPermission } from '../auth/permissions';
 import { WebhooksService } from '../integrations/webhooks.service';
-import { GeoipService, normalizeIp } from '../geoip/geoip.service';
+import { GeoipService } from '../geoip/geoip.service';
 import { isLikelyAutomatedScanner } from './bot-detection';
 import { csvCell } from '../../common/csv';
 
@@ -48,6 +50,7 @@ const DEDUP_ONCE: TrackableEventType[] = [
   'link_clicked',
   'course_viewed',
   'warning_viewed',
+  'reported_phishing',
 ];
 const FORM_DEDUP_WINDOW_MS = 30_000;
 const ALLOWED_CAMPAIGN_STATUSES = new Set(['RUNNING', 'PAUSED', 'FINISHED']);
@@ -148,6 +151,30 @@ export class EventsService {
     return this.prisma.campaignTarget.findUnique({
       where: { trackingToken: rawToken },
       include: { campaign: true, employee: true },
+    });
+  }
+
+  // Узкая выборка только для записи трек-событий (без customFields и полного JSON кампании).
+  private async loadTrackingTarget(rawToken: string) {
+    return this.prisma.campaignTarget.findUnique({
+      where: { trackingToken: rawToken },
+      select: {
+        id: true,
+        employeeId: true,
+        campaign: {
+          select: {
+            id: true,
+            name: true,
+            status: true,
+            deletedAt: true,
+            archivedAt: true,
+            postActions: true,
+            trainingCourseId: true,
+            pageId: true,
+          },
+        },
+        employee: { select: { id: true, email: true, tags: true } },
+      },
     });
   }
 
@@ -331,8 +358,6 @@ export class EventsService {
   }): Promise<RecordedEventResult> {
     const rawToken = this.signer.verifySignedToken(params.signedToken);
     if (!rawToken) return { recorded: false };
-    // link_clicked/form_submitted с публичной страницы требуют валидный nonce
-    // (подпись, срок и привязка к токену цели); pixel/report/course_viewed — без nonce.
     if (
       !params.skipNonceCheck &&
       (params.type === 'link_clicked' || params.type === 'form_submitted')
@@ -344,7 +369,7 @@ export class EventsService {
       }
     }
 
-    const target = await this.loadTarget(rawToken);
+    const target = await this.loadTrackingTarget(rawToken);
     if (!target || !target.employee) return { recorded: false };
     await this.checkRateLimit(target.id);
     const campaign = target.campaign;
@@ -357,12 +382,35 @@ export class EventsService {
     }
 
     const eventType = TYPE_MAP[params.type];
-    const existing = await this.findDuplicate(
-      target.id,
-      params.type,
-      eventType,
-    );
-    if (existing) {
+    const eventData = {
+      campaignId: campaign.id,
+      targetId: target.id,
+      type: eventType,
+      isSuspiciousAutomated: isLikelyAutomatedScanner(params.userAgent),
+      userAgent: params.userAgent ?? null,
+      ipAddress: params.ipAddress ?? null,
+      ...this.geoEventData(params.ipAddress),
+    };
+
+    // Транзакционный advisory lock на цель делает findDuplicate+create атомарными
+    // при параллельных запросах (пиксель/префетч, двойной клик, повтор жалобы).
+    const isNew = await this.prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${target.id}, 0))`;
+      const existing = await this.findDuplicate(
+        target.id,
+        params.type,
+        eventType,
+        tx,
+      );
+      if (existing) return false;
+      await tx.campaignEvent.create({ data: eventData });
+      if (params.type === 'link_clicked' || params.type === 'form_submitted') {
+        await this.ensureImplicitOpen(campaign.id, target.id, tx);
+      }
+      return true;
+    });
+
+    if (!isNew) {
       if (params.type === 'link_clicked' || params.type === 'form_submitted') {
         await this.ensureImplicitOpen(campaign.id, target.id);
       }
@@ -376,21 +424,6 @@ export class EventsService {
       return { recorded: false, duplicate: true, redirectUrl };
     }
 
-    await this.prisma.campaignEvent.create({
-      data: {
-        campaignId: campaign.id,
-        targetId: target.id,
-        type: eventType,
-        isSuspiciousAutomated: isLikelyAutomatedScanner(params.userAgent),
-        userAgent: params.userAgent ?? null,
-        ipAddress: params.ipAddress ?? null,
-        ...this.geoEventData(params.ipAddress),
-      },
-    });
-
-    if (params.type === 'link_clicked' || params.type === 'form_submitted') {
-      await this.ensureImplicitOpen(campaign.id, target.id);
-    }
     const redirectUrl = await this.applyPostActions(
       campaign,
       target,
@@ -413,13 +446,17 @@ export class EventsService {
    * Implicit open (ADR-0017): клик/форма считаются открытием письма, даже если
    * пиксель не загрузился (блокировщик изображений). Создаём EMAIL_OPENED один раз.
    */
-  private async ensureImplicitOpen(campaignId: string, targetId: string) {
-    const existing = await this.prisma.campaignEvent.findFirst({
+  private async ensureImplicitOpen(
+    campaignId: string,
+    targetId: string,
+    db: Pick<Prisma.TransactionClient, 'campaignEvent'> = this.prisma,
+  ) {
+    const existing = await db.campaignEvent.findFirst({
       where: { targetId, type: 'EMAIL_OPENED' },
       select: { id: true },
     });
     if (!existing) {
-      await this.prisma.campaignEvent.create({
+      await db.campaignEvent.create({
         data: { campaignId, targetId, type: 'EMAIL_OPENED' },
       });
     }
@@ -429,14 +466,15 @@ export class EventsService {
     targetId: string,
     type: TrackableEventType,
     eventType: string,
+    db: Pick<Prisma.TransactionClient, 'campaignEvent'> = this.prisma,
   ) {
     if (DEDUP_ONCE.includes(type)) {
-      return this.prisma.campaignEvent.findFirst({
+      return db.campaignEvent.findFirst({
         where: { targetId, type: eventType as never },
       });
     }
     if (type === 'form_submitted') {
-      return this.prisma.campaignEvent.findFirst({
+      return db.campaignEvent.findFirst({
         where: {
           targetId,
           type: eventType as never,
@@ -468,21 +506,12 @@ export class EventsService {
         'Недействительный или просроченный токен формы',
       );
 
-    const target = await this.loadTarget(rawToken);
+    const target = await this.loadTrackingTarget(rawToken);
     if (!target || !target.employee) return { recorded: false };
     await this.checkRateLimit(target.id);
 
-    try {
-      await this.prisma.usedSubmitNonce.create({
-        data: { jti: nonce.jti, expiresAt: new Date(nonce.exp * 1000) },
-      });
-    } catch (err: any) {
-      if (err?.code === 'P2002')
-        throw new ConflictException('Форма уже отправлена');
-      throw err;
-    }
-
     const campaign = target.campaign;
+    // Статус кампании проверяем ДО списания nonce — иначе при DRAFT/архиве токен сгорает впустую.
     if (
       campaign.deletedAt ||
       campaign.archivedAt ||
@@ -491,12 +520,70 @@ export class EventsService {
       return { recorded: false };
     }
 
-    const duplicate = await this.findDuplicate(
-      target.id,
-      'form_submitted',
-      'FORM_SUBMITTED',
-    );
-    if (duplicate) {
+    const page = await this.prisma.landingPage.findUnique({
+      where: { id: campaign.pageId },
+    });
+    const captureEnabled =
+      !!page?.capturesCredentials && this.crypto.hasCredentialKey();
+
+    // nonce + событие + значения — в одной транзакции под lock на цель:
+    // при сбое БД всё откатывается, повтор пользователя с тем же nonce пройдёт.
+    let txOut: { duplicate: boolean; captured: number };
+    try {
+      txOut = await this.prisma.$transaction(async (tx) => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${target.id}, 0))`;
+        await tx.usedSubmitNonce.create({
+          data: { jti: nonce.jti, expiresAt: new Date(nonce.exp * 1000) },
+        });
+        const duplicate = await this.findDuplicate(
+          target.id,
+          'form_submitted',
+          'FORM_SUBMITTED',
+          tx,
+        );
+        if (duplicate) return { duplicate: true, captured: 0 };
+
+        const event = await tx.campaignEvent.create({
+          data: {
+            campaignId: campaign.id,
+            targetId: target.id,
+            type: 'FORM_SUBMITTED',
+            isSuspiciousAutomated: isLikelyAutomatedScanner(params.userAgent),
+            userAgent: params.userAgent ?? null,
+            ipAddress: params.ipAddress ?? null,
+            ...this.geoEventData(params.ipAddress),
+          },
+        });
+
+        let captured = 0;
+        const seenHashes = new Set<string>();
+        if (captureEnabled) {
+          for (const field of params.fields.slice(0, 50)) {
+            if (!field.value || field.value === '<redacted>') continue;
+            const hash = this.crypto.hashCredentialValue(field.value);
+            if (seenHashes.has(hash)) continue;
+            seenHashes.add(hash);
+            await tx.capturedCredential.create({
+              data: {
+                eventId: event.id,
+                fieldName: field.name.slice(0, 200),
+                valueEnc: this.crypto.encryptCredential(field.value),
+                valueHash: hash,
+              },
+            });
+            captured++;
+          }
+        }
+        await this.ensureImplicitOpen(campaign.id, target.id, tx);
+        return { duplicate: false, captured };
+      });
+    } catch (err: any) {
+      if (err?.code === 'P2002')
+        throw new ConflictException('Форма уже отправлена');
+      throw err;
+    }
+
+    if (txOut.duplicate) {
       await this.ensureImplicitOpen(campaign.id, target.id);
       const redirectUrl = await this.applyPostActions(
         campaign,
@@ -505,48 +592,14 @@ export class EventsService {
         params.signedToken,
         false,
       );
-      return { recorded: false, duplicate: true, redirectUrl, captured: 0 };
+      return {
+        recorded: false,
+        duplicate: true,
+        redirectUrl,
+        captured: 0,
+      };
     }
 
-    const page = await this.prisma.landingPage.findUnique({
-      where: { id: campaign.pageId },
-    });
-    const captureEnabled =
-      !!page?.capturesCredentials && this.crypto.hasCredentialKey();
-
-    const event = await this.prisma.campaignEvent.create({
-      data: {
-        campaignId: campaign.id,
-        targetId: target.id,
-        type: 'FORM_SUBMITTED',
-        isSuspiciousAutomated: isLikelyAutomatedScanner(params.userAgent),
-        userAgent: params.userAgent ?? null,
-        ipAddress: params.ipAddress ?? null,
-        ...this.geoEventData(params.ipAddress),
-      },
-    });
-
-    let captured = 0;
-    const seenHashes = new Set<string>();
-    if (captureEnabled) {
-      for (const field of params.fields.slice(0, 50)) {
-        if (!field.value || field.value === '<redacted>') continue;
-        const hash = this.crypto.hashCredentialValue(field.value);
-        if (seenHashes.has(hash)) continue;
-        seenHashes.add(hash);
-        await this.prisma.capturedCredential.create({
-          data: {
-            eventId: event.id,
-            fieldName: field.name.slice(0, 200),
-            valueEnc: this.crypto.encryptCredential(field.value),
-            valueHash: hash,
-          },
-        });
-        captured++;
-      }
-    }
-
-    await this.ensureImplicitOpen(campaign.id, target.id);
     const redirectUrl = await this.applyPostActions(
       campaign,
       target,
@@ -560,10 +613,10 @@ export class EventsService {
       targetId: target.id,
       employeeId: target.employee.id,
       email: target.employee.email,
-      captured,
+      captured: txOut.captured,
       occurredAt: new Date().toISOString(),
     });
-    return { recorded: true, captured, redirectUrl };
+    return { recorded: true, captured: txOut.captured, redirectUrl };
   }
 
   async revealCredential(
@@ -1099,16 +1152,3 @@ export class EventsService {
 }
 
 /** Маскирование IP для пользователей без права secrets:reveal. */
-export function maskIp(ip: string | null | undefined): string | null {
-  if (!ip) return null;
-  const clean = normalizeIp(ip) ?? ip.trim();
-  if (clean.includes('.')) {
-    const parts = clean.split('.');
-    if (parts.length === 4) return `${parts[0]}.${parts[1]}.${parts[2]}.x`;
-  }
-  if (clean.includes(':')) {
-    const groups = clean.split(':').filter(Boolean);
-    return `${groups.slice(0, 3).join(':')}:x`;
-  }
-  return 'x.x.x.x';
-}

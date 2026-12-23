@@ -1176,29 +1176,25 @@ async function main() {
           token: operatorToken,
           body: { isArchived: true },
         });
-        assert.equal(
-          archivedTpl.status,
-          200,
-          JSON.stringify(archivedTpl.body),
-        );
+        assert.equal(archivedTpl.status, 200, JSON.stringify(archivedTpl.body));
         assert.equal(archivedTpl.body.isArchived, true);
         const tplListDefault = await api('GET', '/api/templates', {
           token: operatorToken,
         });
         assert.ok(!tplListDefault.body.some((t) => t.id === tempTplId));
-        const tplListAll = await api('GET', '/api/templates?includeArchived=true', {
-          token: operatorToken,
-        });
+        const tplListAll = await api(
+          'GET',
+          '/api/templates?includeArchived=true',
+          {
+            token: operatorToken,
+          },
+        );
         assert.ok(tplListAll.body.some((t) => t.id === tempTplId));
         const restoredTpl = await api('PATCH', `/api/templates/${tempTplId}`, {
           token: operatorToken,
           body: { isArchived: false },
         });
-        assert.equal(
-          restoredTpl.status,
-          200,
-          JSON.stringify(restoredTpl.body),
-        );
+        assert.equal(restoredTpl.status, 200, JSON.stringify(restoredTpl.body));
         assert.equal(restoredTpl.body.isArchived, false);
         const finalArchivedTpl = await api(
           'PATCH',
@@ -1561,19 +1557,254 @@ async function main() {
         const arch = await api('POST', `/api/campaigns/${campaignId}/archive`, {
           token: operatorToken,
         });
-        assert.ok(arch.status === 200 || arch.status === 201, JSON.stringify(arch.body));
+        assert.ok(
+          arch.status === 200 || arch.status === 201,
+          JSON.stringify(arch.body),
+        );
         const archGet = await api('GET', `/api/campaigns/${campaignId}`, {
           token: viewerToken,
         });
         assert.ok(archGet.body.archivedAt, 'archivedAt выставлен');
-        const unarch = await api('POST', `/api/campaigns/${campaignId}/unarchive`, {
-          token: operatorToken,
-        });
-        assert.ok(unarch.status === 200 || unarch.status === 201, JSON.stringify(unarch.body));
+        const unarch = await api(
+          'POST',
+          `/api/campaigns/${campaignId}/unarchive`,
+          {
+            token: operatorToken,
+          },
+        );
+        assert.ok(
+          unarch.status === 200 || unarch.status === 201,
+          JSON.stringify(unarch.body),
+        );
         const unarchGet = await api('GET', `/api/campaigns/${campaignId}`, {
           token: viewerToken,
         });
-        assert.equal(unarchGet.body.archivedAt, null, 'archivedAt сброшен после unarchive');
+        assert.equal(
+          unarchGet.body.archivedAt,
+          null,
+          'archivedAt сброшен после unarchive',
+        );
+      },
+    );
+
+    await step(
+      'follow-up SUBMITTED: аудитория только введших данные + onlySubmitted в /targets (не клики)',
+      async () => {
+        const emps = await prisma.employee.findMany({
+          where: { email: { in: ['anna@example.org', 'boris@example.org'] } },
+          select: { id: true, email: true },
+        });
+        const annaId = emps.find((e) => e.email === 'anna@example.org')?.id;
+        const borisId = emps.find((e) => e.email === 'boris@example.org')?.id;
+        assert.ok(annaId && borisId);
+
+        const created = await api('POST', '/api/campaigns', {
+          token: operatorToken,
+          body: {
+            name: 'E2E-followup-SUBMITTED',
+            templateId,
+            pageId,
+            smtpConfigId: smtpId,
+            employeeIds: [annaId, borisId],
+            sendRateLimit: 10,
+          },
+        });
+        assert.equal(created.status, 201, JSON.stringify(created.body));
+        const subCampId = created.body.id;
+        const targets = await prisma.campaignTarget.findMany({
+          where: { campaignId: subCampId },
+          include: { employee: { select: { email: true } } },
+        });
+        assert.equal(targets.length, 2);
+        const annaTarget = targets.find(
+          (t) => t.employee.email === 'anna@example.org',
+        );
+        const borisTarget = targets.find(
+          (t) => t.employee.email === 'boris@example.org',
+        );
+        // Анна только кликнула, Борис ввёл данные — множества COMPROMISED и SUBMITTED различны.
+        await prisma.campaignEvent.createMany({
+          data: [
+            {
+              campaignId: subCampId,
+              targetId: annaTarget.id,
+              type: 'EMAIL_SENT',
+            },
+            {
+              campaignId: subCampId,
+              targetId: annaTarget.id,
+              type: 'LINK_CLICKED',
+            },
+            {
+              campaignId: subCampId,
+              targetId: borisTarget.id,
+              type: 'EMAIL_SENT',
+            },
+            {
+              campaignId: subCampId,
+              targetId: borisTarget.id,
+              type: 'LINK_CLICKED',
+            },
+            {
+              campaignId: subCampId,
+              targetId: borisTarget.id,
+              type: 'FORM_SUBMITTED',
+            },
+          ],
+        });
+        await prisma.campaign.update({
+          where: { id: subCampId },
+          data: { status: 'FINISHED', finishedAt: new Date() },
+        });
+
+        const subTargets = await api(
+          'GET',
+          `/api/campaigns/${subCampId}/targets?onlySubmitted=true`,
+          { token: operatorToken },
+        );
+        assert.equal(subTargets.status, 200, JSON.stringify(subTargets.body));
+        assert.equal(subTargets.body.total, 1);
+        assert.equal(subTargets.body.submittedTotal, 1);
+        assert.equal(subTargets.body.caughtTotal, 2);
+        assert.equal(
+          subTargets.body.items[0].employee.email,
+          'boris@example.org',
+        );
+        assert.equal(subTargets.body.items[0].activity.submitted, true);
+
+        const caughtTargets = await api(
+          'GET',
+          `/api/campaigns/${subCampId}/targets?onlyCaught=true`,
+          { token: operatorToken },
+        );
+        assert.equal(caughtTargets.body.total, 2);
+
+        // Невалидный audience отклоняется 400 с русским сообщением валидации.
+        const badRule = await api(
+          'POST',
+          `/api/campaigns/${subCampId}/follow-up`,
+          {
+            token: operatorToken,
+            body: { audience: 'WRONG_AUDIENCE', delayHours: 0 },
+          },
+        );
+        assert.equal(badRule.status, 400, JSON.stringify(badRule.body));
+        assert.ok(Array.isArray(badRule.body.message));
+        assert.ok(
+          badRule.body.message.some((m) => m.includes('допустимые')),
+          JSON.stringify(badRule.body.message),
+        );
+
+        const rule = await api(
+          'POST',
+          `/api/campaigns/${subCampId}/follow-up`,
+          {
+            token: operatorToken,
+            body: { audience: 'SUBMITTED', delayHours: 0, autoStart: false },
+          },
+        );
+        assert.equal(rule.status, 201, JSON.stringify(rule.body));
+        const rules = await waitFor(
+          async () => {
+            const r = await api(
+              'GET',
+              `/api/campaigns/${subCampId}/follow-ups`,
+              { token: viewerToken },
+            );
+            const found = r.body?.find((x) => x.id === rule.body.id);
+            return found?.status === 'DONE' ? found : null;
+          },
+          { timeout: 10000, label: 'SUBMITTED follow-up DONE' },
+        );
+        assert.ok(rules.createdCampaignId, 'createdCampaignId не задан');
+        const child = await api(
+          'GET',
+          `/api/campaigns/${rules.createdCampaignId}`,
+          { token: viewerToken },
+        );
+        assert.deepEqual(
+          child.body.targets.map((t) => t.employee.email),
+          ['boris@example.org'],
+        );
+      },
+    );
+
+    await step(
+      'чёрный список: массовое добавление /blocklist/bulk, поиск, русские ошибки валидации и очистка',
+      async () => {
+        const forbidden = await api('POST', '/api/blocklist/bulk', {
+          token: viewerToken,
+          body: { text: 'nope@example.org' },
+        });
+        assert.equal(forbidden.status, 403);
+
+        const badEmail = await api('POST', '/api/blocklist', {
+          token: operatorToken,
+          body: { email: 'not-an-email' },
+        });
+        assert.equal(badEmail.status, 400);
+        assert.ok(Array.isArray(badEmail.body.message));
+        assert.ok(
+          badEmail.body.message.some((m) => m.includes('email-адресом')),
+        );
+
+        const padded = await api('POST', '/api/blocklist', {
+          token: operatorToken,
+          body: { email: '  Padded-Block@Example.ORG  ', reason: 'пробелы' },
+        });
+        assert.equal(padded.status, 201, JSON.stringify(padded.body));
+        assert.equal(padded.body.email, 'padded-block@example.org');
+
+        const bulk = await api('POST', '/api/blocklist/bulk', {
+          token: operatorToken,
+          body: {
+            text: 'Bulk-One@Example.org, bulk-two@example.org\nbulk-one@example.org invalid-email',
+            reason: 'e2e bulk',
+          },
+        });
+        assert.equal(bulk.status, 201, JSON.stringify(bulk.body));
+        assert.deepEqual(bulk.body, { created: 2, skipped: 2, total: 4 });
+
+        const found = await api('GET', '/api/blocklist?search=BULK-ONE', {
+          token: viewerToken,
+        });
+        assert.equal(found.status, 200);
+        assert.equal(found.body.length, 1);
+        assert.equal(found.body[0].email, 'bulk-one@example.org');
+
+        const again = await api('POST', '/api/blocklist/bulk', {
+          token: operatorToken,
+          body: { text: 'bulk-one@example.org bulk-two@example.org' },
+        });
+        assert.deepEqual(again.body, { created: 0, skipped: 2, total: 2 });
+
+        // Удаляем созданные в шаге записи, чтобы не влиять на последующие сценарии.
+        for (const id of [padded.body.id, ...found.body.map((x) => x.id)]) {
+          const del = await api('DELETE', `/api/blocklist/${id}`, {
+            token: operatorToken,
+          });
+          assert.equal(del.status, 200, JSON.stringify(del.body));
+        }
+        const rest = await api('GET', '/api/blocklist?search=bulk-two', {
+          token: viewerToken,
+        });
+        for (const row of rest.body) {
+          await api('DELETE', `/api/blocklist/${row.id}`, {
+            token: operatorToken,
+          });
+        }
+        const after = await api('GET', '/api/blocklist?search=example.org', {
+          token: viewerToken,
+        });
+        assert.ok(
+          !after.body.some((r) =>
+            [
+              'bulk-one@example.org',
+              'bulk-two@example.org',
+              'padded-block@example.org',
+            ].includes(r.email),
+          ),
+        );
       },
     );
 
@@ -2558,6 +2789,15 @@ async function main() {
           timeout: 5000,
           label: 'пост-кампанийное письмо',
         });
+        const notifyRow = await prisma.campaignTarget.findUnique({
+          where: { id: warnTargetId },
+        });
+        assert.ok(notifyRow.notifiedAt, 'notifiedAt проставлен после отправки');
+        assert.equal(
+          notifyRow.notifyClaimedAt,
+          null,
+          'аренда notifyClaimedAt очищена после фиксации отправки',
+        );
         const qpDecoded = smtpMessages[smtpMessages.length - 1]
           .replace(/=\r?\n/g, '')
           .replace(/=([0-9A-Fa-f]{2})/g, (_, hex) =>
@@ -2720,7 +2960,11 @@ async function main() {
         const fullCampaign = await api('GET', `/api/campaigns/${cid}`, {
           token: operatorToken,
         });
-        assert.equal(fullCampaign.status, 200, JSON.stringify(fullCampaign.body));
+        assert.equal(
+          fullCampaign.status,
+          200,
+          JSON.stringify(fullCampaign.body),
+        );
         assert.equal(fullCampaign.body.targetsCount, 2);
         assert.equal(fullCampaign.body.targets?.length, 2);
         const lightCampaign = await api(
@@ -2728,7 +2972,11 @@ async function main() {
           `/api/campaigns/${cid}?includeTargets=false`,
           { token: operatorToken },
         );
-        assert.equal(lightCampaign.status, 200, JSON.stringify(lightCampaign.body));
+        assert.equal(
+          lightCampaign.status,
+          200,
+          JSON.stringify(lightCampaign.body),
+        );
         assert.equal(lightCampaign.body.targetsCount, 2);
         assert.ok(
           !Object.prototype.hasOwnProperty.call(lightCampaign.body, 'targets'),
@@ -2746,16 +2994,26 @@ async function main() {
         assert.equal(targetsPage.body.pageSize, 1);
         assert.equal(targetsPage.body.items.length, 1);
         assert.equal(targetsPage.body.caughtTotal, 1);
-        assert.equal(typeof targetsPage.body.items[0].activity.clicked, 'boolean');
+        assert.equal(
+          typeof targetsPage.body.items[0].activity.clicked,
+          'boolean',
+        );
         const targetsSearch = await api(
           'GET',
           `/api/campaigns/${cid}/targets?search=anna&onlyCaught=true`,
           { token: operatorToken },
         );
-        assert.equal(targetsSearch.status, 200, JSON.stringify(targetsSearch.body));
+        assert.equal(
+          targetsSearch.status,
+          200,
+          JSON.stringify(targetsSearch.body),
+        );
         assert.equal(targetsSearch.body.total, 1);
         assert.equal(targetsSearch.body.items.length, 1);
-        assert.equal(targetsSearch.body.items[0].employee.email, 'anna@example.org');
+        assert.equal(
+          targetsSearch.body.items[0].employee.email,
+          'anna@example.org',
+        );
         assert.deepEqual(
           (({ opened, clicked, submitted, reported }) => ({
             opened,
@@ -2770,14 +3028,21 @@ async function main() {
             reported: false,
           },
         );
-        assert.equal(typeof targetsSearch.body.items[0].activity.sent, 'boolean');
+        assert.equal(
+          typeof targetsSearch.body.items[0].activity.sent,
+          'boolean',
+        );
         assert.equal(targetsSearch.body.caughtTotal, 1);
         const targetsFullName = await api(
           'GET',
           `/api/campaigns/${cid}/targets?search=${encodeURIComponent('Анна Иванова')}`,
           { token: operatorToken },
         );
-        assert.equal(targetsFullName.status, 200, JSON.stringify(targetsFullName.body));
+        assert.equal(
+          targetsFullName.status,
+          200,
+          JSON.stringify(targetsFullName.body),
+        );
         assert.equal(targetsFullName.body.total, 1);
         assert.equal(
           targetsFullName.body.items[0].employee.email,
@@ -2829,7 +3094,11 @@ async function main() {
           `/api/campaigns/${cid}/events/page?limit=10&offset=0&type=LINK_CLICKED`,
           { token: operatorToken },
         );
-        assert.equal(eventsPageRes.status, 200, JSON.stringify(eventsPageRes.body));
+        assert.equal(
+          eventsPageRes.status,
+          200,
+          JSON.stringify(eventsPageRes.body),
+        );
         assert.equal(eventsPageRes.body.total, 1);
         assert.equal(eventsPageRes.body.items.length, 1);
         assert.equal(eventsPageRes.body.items[0].type, 'LINK_CLICKED');
@@ -3018,7 +3287,10 @@ async function main() {
           'CSV должен префиксовать формулу апострофом и экранировать кавычки',
         );
         // v1.4.2: экспорт содержит groupNames и isActive для кругового импорта.
-        const csvHeader = (csvRes.text.split(/\r?\n/)[0] || '').replace(/^\uFEFF/, '');
+        const csvHeader = (csvRes.text.split(/\r?\n/)[0] || '').replace(
+          /^\uFEFF/,
+          '',
+        );
         assert.ok(
           csvHeader.includes('groupNames') && csvHeader.includes('isActive'),
           `в CSV-экспорте должны быть groupNames и isActive, получено: ${csvHeader}`,
@@ -3281,8 +3553,9 @@ async function main() {
         );
         assert.equal(reportsOverviewWide.status, 200);
         assert.ok(
-          Number.isInteger(reportsOverviewWide.body.events.submittedEmployees) &&
-            reportsOverviewWide.body.events.submittedEmployees >= 1,
+          Number.isInteger(
+            reportsOverviewWide.body.events.submittedEmployees,
+          ) && reportsOverviewWide.body.events.submittedEmployees >= 1,
           'submittedEmployees — целое число уникальных сотрудников',
         );
         const reportsOverview = await api(

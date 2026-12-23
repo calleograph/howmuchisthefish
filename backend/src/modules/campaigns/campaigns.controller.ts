@@ -77,12 +77,14 @@ export class CampaignsController {
     @Param('id') id: string,
     @Query('search') search?: string,
     @Query('onlyCaught') onlyCaught?: string,
+    @Query('onlySubmitted') onlySubmitted?: string,
     @Query('page') page?: string,
     @Query('pageSize') pageSize?: string,
   ) {
     return this.campaigns.listTargets(id, {
       search,
       onlyCaught,
+      onlySubmitted,
       page,
       pageSize,
     });

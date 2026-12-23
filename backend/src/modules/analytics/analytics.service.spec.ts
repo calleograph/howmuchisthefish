@@ -27,7 +27,137 @@ describe('AnalyticsService — агрегации дашбордов', () => {
   let prisma: any;
   let service: AnalyticsService;
 
+  let targetsFixture: any[] = [];
+  let failNext = false;
+  let gatePromise: Promise<unknown> | null = null;
+  let lastBounds: { from: Date | null; to: Date | null } = {
+    from: null,
+    to: null,
+  };
+  const setTargets = (rows: any[]) => {
+    targetsFixture = rows;
+  };
+  const baseFixtures = [
+    {
+      id: 't1',
+      employee: {
+        id: 'emp1',
+        email: 'a@example.org',
+        firstName: 'Анна',
+        lastName: 'Иванова',
+        department: 'Продажи',
+      },
+      reviewStatus: 'UNREVIEWED',
+      notifiedAt: null,
+      events: [
+        event({ id: 'e1', type: 'EMAIL_SENT' }),
+        event({ id: 'e2', type: 'EMAIL_OPENED' }),
+        event({ id: 'e3', type: 'LINK_CLICKED' }),
+        event({
+          id: 'e4',
+          type: 'FORM_SUBMITTED',
+          ipAddress: '203.0.113.10',
+          geoCountry: 'Германия',
+          geoRegion: 'Бавария',
+          geoCity: 'Мюнхен',
+          geoLat: 48.137,
+          geoLon: 11.575,
+          credentials: [{ id: 'cred1', fieldName: 'password' }],
+        }),
+        event({ id: 'e5', type: 'WARNING_VIEWED' }),
+        event({ id: 'e6', type: 'NOTIFICATION_SENT' }),
+      ],
+    },
+    {
+      id: 't2',
+      employee: {
+        id: 'emp2',
+        email: 'b@example.org',
+        firstName: 'Борис',
+        lastName: 'Петров',
+        department: 'ИТ',
+      },
+      reviewStatus: 'ACTIVE',
+      notifiedAt: null,
+      events: [
+        event({ id: 'e7', type: 'EMAIL_SENT' }),
+        event({
+          id: 'e8',
+          type: 'EMAIL_OPENED',
+          ipAddress: '192.168.1.5',
+          geoInternal: true,
+        }),
+      ],
+    },
+    {
+      id: 't3',
+      employee: {
+        id: 'emp3',
+        email: 'c@example.org',
+        firstName: 'Вера',
+        lastName: 'Сидорова',
+        department: null,
+      },
+      reviewStatus: 'UNREVIEWED',
+      notifiedAt: null,
+      events: [],
+    },
+  ];
+
+  // Извлекает границы периода и scope из вложенных Prisma.sql фрагментов в $queryRaw.
+  function extractQueryInfo(values: any[]) {
+    let from: Date | null = null;
+    let to: Date | null = null;
+    let campaignId: string | null = null;
+    const walk = (v: any) => {
+      if (!v || typeof v !== 'object') return;
+      if (Array.isArray(v.strings) && Array.isArray(v.values)) {
+        for (let i = 0; i < v.values.length; i++) {
+          const text = String(v.strings[i] ?? '');
+          const val = v.values[i];
+          if (val instanceof Date) {
+            if (text.includes('>=')) from = val;
+            if (text.includes('<=')) to = val;
+          } else if (
+            text.includes('t."campaignId" = ') &&
+            typeof val === 'string'
+          ) {
+            campaignId = val;
+          }
+          walk(val);
+        }
+      } else if (Array.isArray(v)) {
+        for (const x of v) walk(x);
+      }
+    };
+    walk(values);
+    return { from, to, campaignId };
+  }
+
+  function periodEventsOf(
+    t: any,
+    info: { from: Date | null; to: Date | null },
+  ) {
+    return (t.events ?? [])
+      .filter((e: any) => {
+        const ts = new Date(e.createdAt).getTime();
+        if (info.from && ts < info.from.getTime()) return false;
+        if (info.to && ts > info.to.getTime()) return false;
+        return true;
+      })
+      .slice()
+      .sort(
+        (a: any, b: any) =>
+          new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime() ||
+          String(a.id).localeCompare(String(b.id)),
+      );
+  }
+
   beforeEach(() => {
+    targetsFixture = baseFixtures;
+    failNext = false;
+    gatePromise = null;
+    lastBounds = { from: null, to: null };
     prisma = {
       campaign: {
         findFirst: jest.fn().mockResolvedValue({
@@ -37,75 +167,141 @@ describe('AnalyticsService — агрегации дашбордов', () => {
         }),
         count: jest.fn().mockResolvedValue(2),
       },
-      employee: { count: jest.fn().mockResolvedValue(10) },
-      campaignTarget: {
-        findMany: jest.fn().mockResolvedValue([
-          {
-            id: 't1',
-            employee: {
-              id: 'emp1',
-              email: 'a@example.org',
-              firstName: 'Анна',
-              lastName: 'Иванова',
-              department: 'Продажи',
-            },
-            reviewStatus: 'UNREVIEWED',
-            notifiedAt: null,
-            events: [
-              event({ id: 'e1', type: 'EMAIL_SENT' }),
-              event({ id: 'e2', type: 'EMAIL_OPENED' }),
-              event({ id: 'e3', type: 'LINK_CLICKED' }),
-              event({
-                id: 'e4',
-                type: 'FORM_SUBMITTED',
-                ipAddress: '203.0.113.10',
-                geoCountry: 'Германия',
-                geoRegion: 'Бавария',
-                geoCity: 'Мюнхен',
-                geoLat: 48.137,
-                geoLon: 11.575,
-                credentials: [{ id: 'cred1', fieldName: 'password' }],
-              }),
-              event({ id: 'e5', type: 'WARNING_VIEWED' }),
-              event({ id: 'e6', type: 'NOTIFICATION_SENT' }),
-            ],
-          },
-          {
-            id: 't2',
-            employee: {
-              id: 'emp2',
-              email: 'b@example.org',
-              firstName: 'Борис',
-              lastName: 'Петров',
-              department: 'ИТ',
-            },
-            reviewStatus: 'ACTIVE',
-            notifiedAt: null,
-            events: [
-              event({ id: 'e7', type: 'EMAIL_SENT' }),
-              event({
-                id: 'e8',
-                type: 'EMAIL_OPENED',
-                ipAddress: '192.168.1.5',
-                geoInternal: true,
-              }),
-            ],
-          },
-          {
-            id: 't3',
-            employee: {
-              id: 'emp3',
-              email: 'c@example.org',
-              firstName: 'Вера',
-              lastName: 'Сидорова',
-              department: null,
-            },
-            reviewStatus: 'UNREVIEWED',
-            notifiedAt: null,
-            events: [],
-          },
-        ]),
+      employee: {
+        count: jest.fn().mockResolvedValue(10),
       },
+      $queryRaw: jest.fn(async (strings: any, ...values: any[]) => {
+        if (failNext) {
+          failNext = false;
+          throw new Error('boom');
+        }
+        if (gatePromise) await gatePromise;
+        const sqlText = Array.isArray(strings)
+          ? strings.join(' ')
+          : String(strings);
+        const info = extractQueryInfo(values);
+        lastBounds = { from: info.from, to: info.to };
+        const targets = targetsFixture.filter(
+          (t: any) =>
+            !info.campaignId ||
+            !t.campaignId ||
+            t.campaignId === info.campaignId,
+        );
+
+        if (sqlText.includes('agg:targets')) {
+          return targets.map((t: any) => {
+            const evs = periodEventsOf(t, info);
+            const times = (type: string) =>
+              evs
+                .filter((e: any) => e.type === type)
+                .map((e: any) => new Date(e.createdAt).getTime());
+            const minT = (arr: number[]) =>
+              arr.length ? new Date(Math.min(...arr)) : null;
+            const maxT = (arr: number[]) =>
+              arr.length ? new Date(Math.max(...arr)) : null;
+            const incTimes = [
+              ...times('LINK_CLICKED'),
+              ...times('FORM_SUBMITTED'),
+            ];
+            const has = (type: string) => evs.some((e: any) => e.type === type);
+            return {
+              id: t.id,
+              campaignId: t.campaignId ?? 'c1',
+              reviewStatus: t.reviewStatus ?? 'UNREVIEWED',
+              empId: t.employee?.id ?? null,
+              empEmail: t.employee?.email ?? null,
+              empFirstName: t.employee?.firstName ?? null,
+              empLastName: t.employee?.lastName ?? null,
+              empDepartment: t.employee?.department ?? null,
+              empIsActive: t.employee?.isActive ?? null,
+              hasAny: evs.length > 0,
+              hasSent: has('EMAIL_SENT'),
+              hasOpened: has('EMAIL_OPENED'),
+              hasClicked: has('LINK_CLICKED'),
+              hasSubmitted: has('FORM_SUBMITTED'),
+              hasWarning: has('WARNING_VIEWED'),
+              hasCourse: has('COURSE_VIEWED'),
+              hasReported: has('REPORTED_PHISHING'),
+              hasNotified: has('NOTIFICATION_SENT'),
+              firstSentAt: minT(times('EMAIL_SENT')),
+              firstClickAt: minT(times('LINK_CLICKED')),
+              firstReportAt: minT(times('REPORTED_PHISHING')),
+              lastIncidentAt: maxT(incTimes),
+            };
+          });
+        }
+        if (sqlText.includes('agg:geo')) {
+          const groups = new Map<string, any>();
+          for (const t of targets) {
+            for (const e of periodEventsOf(t, info)) {
+              const key = [
+                e.geoCountry,
+                e.geoRegion,
+                e.geoCity,
+                e.geoLat,
+                e.geoLon,
+                e.geoInternal,
+              ].join('|');
+              const g = groups.get(key) ?? {
+                geoCountry: e.geoCountry ?? null,
+                geoRegion: e.geoRegion ?? null,
+                geoCity: e.geoCity ?? null,
+                geoLat: e.geoLat ?? null,
+                geoLon: e.geoLon ?? null,
+                geoInternal: !!e.geoInternal,
+                n: 0,
+              };
+              g.n++;
+              groups.set(key, g);
+            }
+          }
+          return [...groups.values()];
+        }
+        if (sqlText.includes('agg:firstSubmit')) {
+          const out: any[] = [];
+          for (const t of targets) {
+            const first = periodEventsOf(t, info).find(
+              (e: any) => e.type === 'FORM_SUBMITTED',
+            );
+            if (!first) continue;
+            out.push({
+              targetId: t.id,
+              createdAt: new Date(first.createdAt),
+              ipAddress: first.ipAddress ?? null,
+              geoCountry: first.geoCountry ?? null,
+              geoRegion: first.geoRegion ?? null,
+              geoCity: first.geoCity ?? null,
+              geoLat: first.geoLat ?? null,
+              geoLon: first.geoLon ?? null,
+              geoInternal: !!first.geoInternal,
+            });
+          }
+          return out;
+        }
+        if (sqlText.includes('agg:credentials')) {
+          const out: any[] = [];
+          for (const t of targets) {
+            for (const e of periodEventsOf(t, info)) {
+              if (e.type !== 'FORM_SUBMITTED') continue;
+              for (const c of e.credentials ?? []) {
+                out.push({ id: c.id, fieldName: c.fieldName, targetId: t.id });
+              }
+            }
+          }
+          return out;
+        }
+        if (sqlText.includes('agg:sentDates')) {
+          const out: any[] = [];
+          for (const t of targets) {
+            for (const e of periodEventsOf(t, info)) {
+              if (e.type === 'EMAIL_SENT')
+                out.push({ createdAt: new Date(e.createdAt) });
+            }
+          }
+          return out;
+        }
+        throw new Error('Unexpected SQL in test: ' + sqlText.slice(0, 80));
+      }),
     };
     service = new AnalyticsService(prisma);
   });
@@ -149,46 +345,49 @@ describe('AnalyticsService — агрегации дашбордов', () => {
 
   it('кэширует результат в пределах TTL и сбрасывает по clearCache', async () => {
     await service.campaignDashboard('c1');
+    const afterFirst = prisma.$queryRaw.mock.calls.length;
     await service.campaignDashboard('c1');
-    expect(prisma.campaignTarget.findMany).toHaveBeenCalledTimes(1);
+    expect(prisma.$queryRaw.mock.calls.length).toBe(afterFirst);
     service.clearCache();
     await service.campaignDashboard('c1');
-    expect(prisma.campaignTarget.findMany).toHaveBeenCalledTimes(2);
+    expect(prisma.$queryRaw.mock.calls.length).toBeGreaterThan(afterFirst);
   });
 
   it('выбирает FORM_SUBMITTED детерминированно (createdAt asc, id asc)', async () => {
     await service.campaignDashboard('c1');
-    const arg = prisma.campaignTarget.findMany.mock.calls[0][0];
-    expect(arg.include.events.orderBy).toEqual([
-      { createdAt: 'asc' },
-      { id: 'asc' },
-    ]);
+    const sqlTexts = prisma.$queryRaw.mock.calls.map((c: any) =>
+      (c[0] as string[]).join(' '),
+    );
+    const firstSubmitSql = sqlTexts.find((q: string) =>
+      q.includes('agg:firstSubmit'),
+    );
+    expect(firstSubmitSql).toContain(
+      'ORDER BY ev."targetId", ev."createdAt" ASC, ev."id" ASC',
+    );
   });
 
   it('дедуплицирует одновременные промахи кэша', async () => {
-    let release!: (value: unknown) => void;
-    prisma.campaignTarget.findMany.mockImplementationOnce(
-      () => new Promise((resolve) => (release = resolve)),
-    );
+    let release!: (v: unknown) => void;
+    gatePromise = new Promise((r) => (release = r));
     const p1 = service.campaignDashboard('c1');
     const p2 = service.campaignDashboard('c1');
-    await new Promise((resolve) => setImmediate(resolve));
-    expect(prisma.campaignTarget.findMany).toHaveBeenCalledTimes(1);
-    release([]);
+    await new Promise((r) => setImmediate(r));
+    const callsWhileBlocked = prisma.$queryRaw.mock.calls.length;
+    expect(callsWhileBlocked).toBeGreaterThan(0);
+    release(undefined);
     const [r1, r2] = await Promise.all([p1, p2]);
-    expect(r1.totalTargets).toBe(0);
-    expect(r2.totalTargets).toBe(0);
-    expect(prisma.campaignTarget.findMany).toHaveBeenCalledTimes(1);
+    expect(r1.totalTargets).toBe(3);
+    expect(r2.totalTargets).toBe(3);
+    expect(prisma.$queryRaw.mock.calls.length).toBe(callsWhileBlocked);
     await service.campaignDashboard('c1');
-    expect(prisma.campaignTarget.findMany).toHaveBeenCalledTimes(1);
+    expect(prisma.$queryRaw.mock.calls.length).toBe(callsWhileBlocked);
   });
 
   it('не кэширует rejected и очищает in-flight', async () => {
-    prisma.campaignTarget.findMany.mockRejectedValueOnce(new Error('boom'));
+    failNext = true;
     await expect(service.campaignDashboard('c1')).rejects.toThrow('boom');
     const res = await service.campaignDashboard('c1');
     expect(res.totalTargets).toBe(3);
-    expect(prisma.campaignTarget.findMany).toHaveBeenCalledTimes(2);
   });
 
   it('удаляет истёкшие записи и ограничивает размер кэша', async () => {
@@ -234,18 +433,17 @@ describe('AnalyticsService — агрегации дашбордов', () => {
       const from = new Date('2026-12-01T00:00:00.000Z');
       const to = new Date('2026-12-02T23:59:59.999Z');
       await service.overview(from, to);
+      const callsAfterFirst = prisma.$queryRaw.mock.calls.length;
       await service.overview(from, to);
-      expect(prisma.campaignTarget.findMany).toHaveBeenCalledTimes(1);
-      const arg = prisma.campaignTarget.findMany.mock.calls[0][0];
-      expect(arg.include.events.where.createdAt).toEqual({
-        gte: from,
-        lte: to,
-      });
+      expect(prisma.$queryRaw.mock.calls.length).toBe(callsAfterFirst);
+      expect(lastBounds).toEqual({ from, to });
 
       await service.overview(new Date('2026-11-01T00:00:00.000Z'), to);
-      expect(prisma.campaignTarget.findMany).toHaveBeenCalledTimes(2);
+      expect(prisma.$queryRaw.mock.calls.length).toBeGreaterThan(
+        callsAfterFirst,
+      );
 
-      prisma.campaignTarget.findMany.mockResolvedValueOnce([]);
+      setTargets([]);
       const empty = await service.overview(
         new Date('2020-01-01T00:00:00.000Z'),
         new Date('2020-01-02T23:59:59.999Z'),
@@ -373,7 +571,7 @@ describe('AnalyticsService — агрегации дашбордов', () => {
     ];
 
     it('sentSeries (week), responseTime, repeatOffenders, coverage', async () => {
-      prisma.campaignTarget.findMany.mockResolvedValue(scheduledTargets());
+      setTargets(scheduledTargets());
       const from = new Date('2026-12-01T00:00:00.000Z');
       const to = new Date('2026-12-10T23:59:59.999Z');
       const res = await service.overview(from, to);
@@ -414,7 +612,7 @@ describe('AnalyticsService — агрегации дашбордов', () => {
 
     it('v1.4.1: охват и «Топ подразделений» на обзоре считают уникальных людей и ≤100%', async () => {
       prisma.employee.count.mockResolvedValue(2);
-      prisma.campaignTarget.findMany.mockResolvedValue([
+      setTargets([
         {
           id: 't1',
           campaignId: 'c1',
@@ -516,7 +714,7 @@ describe('AnalyticsService — агрегации дашбордов', () => {
     });
 
     it('all-time: гранулярность по фактическому разбросу EMAIL_SENT (week) и period = null', async () => {
-      prisma.campaignTarget.findMany.mockResolvedValue(scheduledTargets());
+      setTargets(scheduledTargets());
       const res = await service.overview();
       expect(res.period).toEqual({ from: null, to: null });
       expect(res.sentSeries).toEqual({
@@ -547,7 +745,7 @@ describe('AnalyticsService — агрегации дашбордов', () => {
           }),
         ],
       });
-      prisma.campaignTarget.findMany.mockResolvedValue([
+      setTargets([
         mk('t1', '2026-01-10T10:00:00Z'),
         mk('t2', '2026-09-01T10:00:00Z'),
       ]);
@@ -561,9 +759,7 @@ describe('AnalyticsService — агрегации дашбордов', () => {
       });
 
       service.clearCache();
-      prisma.campaignTarget.findMany.mockResolvedValue([
-        mk('t3', '2026-12-09T10:00:00Z'),
-      ]);
+      setTargets([mk('t3', '2026-12-09T10:00:00Z')]);
       const single = await service.overview();
       expect(single.sentSeries).toEqual({
         granularity: 'week',
@@ -606,7 +802,7 @@ describe('AnalyticsService — агрегации дашбордов', () => {
     });
 
     it('стадии: порядок, подписи, приоритет submitted > reported > clicked > course > opened > no_reaction', async () => {
-      prisma.campaignTarget.findMany.mockResolvedValue([
+      setTargets([
         mkTarget('t1', [
           'EMAIL_SENT',
           'FORM_SUBMITTED',
@@ -646,7 +842,7 @@ describe('AnalyticsService — агрегации дашбордов', () => {
     });
 
     it('обзор: стадии только для целей с EMAIL_SENT, черновики/без отправки исключены', async () => {
-      prisma.campaignTarget.findMany.mockResolvedValue([
+      setTargets([
         mkTarget('t1', ['EMAIL_SENT', 'FORM_SUBMITTED'], {
           empId: 'e1',
           department: 'Продажи',
@@ -698,7 +894,7 @@ describe('AnalyticsService — агрегации дашбордов', () => {
           department: 'Без формы',
         }),
       );
-      prisma.campaignTarget.findMany.mockResolvedValue(targets);
+      setTargets(targets);
       const res = await service.overview();
       expect(res.hotSpots.departments).toHaveLength(7);
       expect(res.hotSpots.departments.every((d) => d.submitted > 0)).toBe(true);
@@ -720,7 +916,7 @@ describe('AnalyticsService — агрегации дашбордов', () => {
           });
         }
       }
-      prisma.campaignTarget.findMany.mockResolvedValue(targets);
+      setTargets(targets);
       const res = await service.overview();
       expect(res.repeatOffenders).toHaveLength(100);
       expect(res.repeatOffendersTotal).toBe(105);
@@ -737,11 +933,47 @@ describe('AnalyticsService — агрегации дашбордов', () => {
           }),
         );
       }
-      prisma.campaignTarget.findMany.mockResolvedValue(targets);
+      setTargets(targets);
       const res = await service.overview();
       expect(res.compromised).toHaveLength(200);
       expect(res.compromisedTotal).toBe(205);
       expect(res.stagesTotal).toBe(205);
     });
+  });
+
+  it('>32 767 целей с периодом: плоские выборки без IN по targetId не падают P2035 и фильтруют период', async () => {
+    const big = Array.from({ length: 33500 }, (_, i) => ({
+      id: `t-${String(i).padStart(6, '0')}`,
+      campaignId: 'c1',
+      reviewStatus: 'UNREVIEWED',
+      employee: {
+        id: `e-${i % 30000}`,
+        email: `u${i % 30000}@example.org`,
+        firstName: 'И',
+        lastName: 'Т',
+        department: 'IT',
+      },
+      events:
+        i % 10 === 0
+          ? [
+              {
+                ...event({
+                  id: `ev-${i}`,
+                  type: 'EMAIL_OPENED',
+                  createdAt: new Date('2026-12-15T10:00:00Z'),
+                }),
+                targetId: `t-${String(i).padStart(6, '0')}`,
+              },
+            ]
+          : [],
+    }));
+    setTargets(big);
+    const from = new Date('2026-12-10T00:00:00Z');
+    const to = new Date('2026-12-20T00:00:00Z');
+    const res = await service.overview(from, to);
+    expect(res.totalTargets).toBe(3350);
+    expect(res.stages.reduce((sum, st) => sum + st.value, 0)).toBe(0); // все открытые без EMAIL_SENT → не в стадиях overview
+    expect(res.actions.opened).toBe(3350);
+    expect(prisma.$queryRaw).toHaveBeenCalled();
   });
 });

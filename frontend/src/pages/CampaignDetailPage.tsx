@@ -149,6 +149,7 @@ interface CampaignTargetsResponse {
   page: number;
   pageSize: number;
   caughtTotal: number;
+  submittedTotal: number;
 }
 
 const TARGETS_PAGE_SIZE = 25;
@@ -202,6 +203,7 @@ const EVENT_LABEL: Record<string, string> = {
 
 const AUDIENCE_LABEL: Record<string, string> = {
   COMPROMISED: "Скомпрометированные (клик/форма)",
+  SUBMITTED: "Ввели данные (форма)",
   NON_OPENERS: "Не открывшие письмо",
   ALL: "Все получившие письмо",
 };
@@ -275,6 +277,7 @@ export default function CampaignDetailPage() {
   const [testOpen, setTestOpen] = useState(false);
   const [testEmail, setTestEmail] = useState("");
   const [onlyCaught, setOnlyCaught] = useState(false);
+  const [onlySubmitted, setOnlySubmitted] = useState(false);
   const [dispatchView, setDispatchView] = useState<"auto" | "open" | "closed">(
     "auto",
   );
@@ -286,6 +289,7 @@ export default function CampaignDetailPage() {
   const [targetPage, setTargetPage] = useState(1);
   const [eventsPage, setEventsPage] = useState(1);
   const [eventsTypeFilter, setEventsTypeFilter] = useState("ALL");
+  const [dispatchDebouncedSearch, setDispatchDebouncedSearch] = useState("");
 
   useEffect(() => {
     const next = targetSearch.trim();
@@ -296,6 +300,16 @@ export default function CampaignDetailPage() {
     }, 300);
     return () => window.clearTimeout(timer);
   }, [targetSearch, targetDebouncedSearch]);
+
+  useEffect(() => {
+    const next = dispatchSearch.trim();
+    if (next === dispatchDebouncedSearch) return;
+    const timer = window.setTimeout(() => {
+      setDispatchDebouncedSearch(next);
+      setDispatchPage(1);
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [dispatchSearch, dispatchDebouncedSearch, setDispatchPage]);
 
   const {
     data: campaign,
@@ -311,6 +325,7 @@ export default function CampaignDetailPage() {
     queryKey: ["campaigns", id, "stats"],
     queryFn: () => api.get<Stats>(`/campaigns/${id}/stats`).then((r) => r.data),
     refetchInterval: () => (campaign?.status === "RUNNING" ? 5000 : false),
+    refetchIntervalInBackground: false,
   });
   const { data: dispatches } = useQuery({
     queryKey: [
@@ -318,7 +333,7 @@ export default function CampaignDetailPage() {
       id,
       "dispatches",
       dispatchFilter,
-      dispatchSearch,
+      dispatchDebouncedSearch,
       dispatchPage,
     ],
     queryFn: () =>
@@ -328,7 +343,9 @@ export default function CampaignDetailPage() {
             pageSize: 20,
             page: dispatchPage,
             ...(dispatchFilter !== "ALL" ? { state: dispatchFilter } : {}),
-            ...(dispatchSearch.trim() ? { search: dispatchSearch.trim() } : {}),
+            ...(dispatchDebouncedSearch
+              ? { search: dispatchDebouncedSearch }
+              : {}),
           },
         })
         .then((r) => r.data),
@@ -345,6 +362,7 @@ export default function CampaignDetailPage() {
       "targets",
       targetDebouncedSearch,
       onlyCaught,
+      onlySubmitted,
       targetPage,
     ],
     queryFn: () =>
@@ -353,6 +371,7 @@ export default function CampaignDetailPage() {
           params: {
             search: targetDebouncedSearch || undefined,
             onlyCaught: onlyCaught ? "true" : undefined,
+            onlySubmitted: onlySubmitted ? "true" : undefined,
             page: targetPage,
             pageSize: TARGETS_PAGE_SIZE,
           },
@@ -415,6 +434,7 @@ export default function CampaignDetailPage() {
 
   const targetItems = targetsData?.items ?? [];
   const caughtTotal = targetsData?.caughtTotal ?? 0;
+  const submittedTotal = targetsData?.submittedTotal ?? 0;
   const targetsTotal = targetsData?.total ?? 0;
   const targetsPageSize = targetsData?.pageSize ?? TARGETS_PAGE_SIZE;
   const currentTargetPage = targetsData?.page ?? targetPage;
@@ -1216,7 +1236,10 @@ export default function CampaignDetailPage() {
         analytics={analytics}
         loading={analyticsLoading}
         onShowAllCaught={() => {
-          setOnlyCaught(true);
+          // Карточка «Попавшиеся» показывает введших данные (FORM_SUBMITTED) —
+          // ведём в то же самое множество, а не в более широкий «клик или форма».
+          setOnlySubmitted(true);
+          setOnlyCaught(false);
           setTargetPage(1);
           document
             .getElementById("campaign-participants-card")
@@ -1225,7 +1248,7 @@ export default function CampaignDetailPage() {
       />
 
       <Card id="campaign-participants-card" className="scroll-mt-6">
-        <CardHeader className="flex flex-col gap-3">
+        <CardHeader className="flex flex-col items-stretch gap-3">
           <div className="flex flex-col gap-1">
             <CardTitle className="text-base">Участники и активность</CardTitle>
             <CardDescription>
@@ -1233,7 +1256,7 @@ export default function CampaignDetailPage() {
               участника: время, гео, IP, введённые поля.
             </CardDescription>
           </div>
-          <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
+          <div className="flex w-full flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
             <div className="relative w-full sm:max-w-xs">
               <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
               <Input
@@ -1245,21 +1268,38 @@ export default function CampaignDetailPage() {
               />
             </div>
             <Button
+              variant={onlySubmitted ? "default" : "outline"}
+              size="sm"
+              className="min-h-11 w-full shrink-0 sm:w-auto"
+              aria-pressed={onlySubmitted}
+              title="Показать только сотрудников, введших данные на странице"
+              onClick={() => {
+                const next = !onlySubmitted;
+                setOnlySubmitted(next);
+                if (next) setOnlyCaught(false);
+                setTargetPage(1);
+              }}
+            >
+              Ввели данные: {submittedTotal}
+            </Button>
+            <Button
               variant={onlyCaught ? "default" : "outline"}
               size="sm"
               className="min-h-11 w-full shrink-0 sm:w-auto"
               aria-pressed={onlyCaught}
               title={
                 onlyCaught
-                  ? "Показаны только ввёзшие данные или перешедшие по ссылке. Нажмите, чтобы снять фильтр"
-                  : "Показать только ввёзших данные или перешедших по ссылке"
+                  ? "Показаны сотрудники, которые перешли по ссылке или ввели данные. Нажмите, чтобы снять фильтр"
+                  : "Показать сотрудников, которые перешли по ссылке или ввели данные"
               }
               onClick={() => {
-                setOnlyCaught((v) => !v);
+                const next = !onlyCaught;
+                setOnlyCaught(next);
+                if (next) setOnlySubmitted(false);
                 setTargetPage(1);
               }}
             >
-              Только попавшиеся: {caughtTotal}
+              Клик или ввод данных: {caughtTotal}
             </Button>
           </div>
         </CardHeader>
@@ -1427,9 +1467,11 @@ export default function CampaignDetailPage() {
                       >
                         {targetSearch.trim()
                           ? "Ничего не найдено"
-                          : onlyCaught
-                            ? "Пока никто не перешёл по ссылке и не ввёл данные"
-                            : "Участников нет"}
+                          : onlySubmitted
+                            ? "Пока никто не ввёл данные"
+                            : onlyCaught
+                              ? "Пока никто не перешёл по ссылке и не ввёл данные"
+                              : "Участников нет"}
                       </TableCell>
                     </TableRow>
                   )}

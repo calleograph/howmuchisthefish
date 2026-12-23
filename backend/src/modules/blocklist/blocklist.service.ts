@@ -6,6 +6,8 @@ import {
 import { PrismaService } from '../../prisma/prisma.service';
 import { AuthService } from '../auth/auth.service';
 
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
 @Injectable()
 export class BlocklistService {
   constructor(
@@ -47,6 +49,49 @@ export class BlocklistService {
       ip,
     );
     return entry;
+  }
+
+  async addBulk(
+    text: string,
+    reason: string | undefined,
+    actorId: string,
+    ip?: string,
+  ) {
+    const tokens = text
+      .split(/[\s,;]+/)
+      .map((t) => t.trim())
+      .filter(Boolean);
+    const valid = new Set<string>();
+    for (const token of tokens) {
+      const email = token.toLowerCase();
+      if (email.length <= 320 && EMAIL_RE.test(email)) valid.add(email);
+    }
+    const uniqueValid = [...valid];
+    const normalizedReason = reason?.trim() || null;
+    let created = 0;
+    if (uniqueValid.length > 0) {
+      const res = await this.prisma.blocklistEntry.createMany({
+        data: uniqueValid.map((email) => ({
+          email,
+          reason: normalizedReason,
+          createdBy: actorId,
+        })),
+        skipDuplicates: true,
+      });
+      created = res.count;
+    }
+    const skipped = tokens.length - created;
+    if (tokens.length > 0) {
+      await this.auth.audit(
+        actorId,
+        'blocklist.bulk_added',
+        'BlocklistEntry',
+        null,
+        { created, skipped, total: tokens.length },
+        ip,
+      );
+    }
+    return { created, skipped, total: tokens.length };
   }
 
   async remove(id: string, actorId: string, ip?: string) {

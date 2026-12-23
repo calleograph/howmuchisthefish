@@ -527,7 +527,7 @@ export class CampaignsService {
   }
 
   async start(id: string, actorId?: string, ip?: string) {
-    let campaign = await this.get(id);
+    let campaign = await this.get(id, false);
     assertTransitionAllowed(campaign.status as CampaignStatus, 'RUNNING');
     // Расширенная аудитория пересобирается на момент запуска (новые сотрудники/чёрный список).
     if (campaign.audience) {
@@ -536,26 +536,40 @@ export class CampaignsService {
         normalizeAudience(campaign.audience),
         (campaign.allowedDomainsOverride as string[] | null) ?? null,
       );
-      campaign = await this.get(id);
+      campaign = await this.get(id, false);
     }
-    if (campaign.targets.length === 0) {
+    if (!campaign.targetsCount) {
       throw new BadRequestException('У кампании нет получателей');
     }
     // Статус RUNNING выставляем ДО постановки задач: worker проверяет статус
     // кампании и не должен успеть отбросить задачу как «не запущенную».
     // Если постановка в очередь не удалась — откатываем статус.
     const previousStatus = campaign.status;
-    const updated = await this.prisma.campaign.update({
-      where: { id },
-      data: { status: 'RUNNING', startedAt: campaign.startedAt ?? new Date() },
-    });
+    let updated: any;
+    try {
+      updated = await this.prisma.campaign.update({
+        where: { id, status: previousStatus },
+        data: {
+          status: 'RUNNING',
+          startedAt: campaign.startedAt ?? new Date(),
+        },
+      });
+    } catch (err: any) {
+      // Два параллельных start() с одного статуса не пройдут оба: второй получает P2025.
+      if (err?.code === 'P2025') {
+        throw new BadRequestException(
+          'Кампания уже запущена или её статус изменён — обновите страницу',
+        );
+      }
+      throw err;
+    }
     let enqueued = 0;
     let skipped = 0;
     try {
       ({ enqueued, skipped } = await this.mailerQueue.enqueueCampaign(id));
     } catch (err) {
-      await this.prisma.campaign.update({
-        where: { id },
+      await this.prisma.campaign.updateMany({
+        where: { id, status: 'RUNNING' },
         data: {
           status: previousStatus === 'SCHEDULED' ? 'SCHEDULED' : 'DRAFT',
         },
@@ -574,7 +588,7 @@ export class CampaignsService {
     void this.webhooks.emit('campaign.started', {
       campaignId: id,
       name: campaign.name,
-      targets: campaign.targets.length,
+      targets: campaign.targetsCount,
       enqueued,
       skipped,
     });
@@ -1046,6 +1060,7 @@ export class CampaignsService {
     query: {
       search?: string;
       onlyCaught?: string;
+      onlySubmitted?: string;
       page?: string;
       pageSize?: string;
     } = {},
@@ -1081,7 +1096,11 @@ export class CampaignsService {
       });
     }
     const onlyCaught = query.onlyCaught === 'true' || query.onlyCaught === '1';
-    if (onlyCaught) {
+    const onlySubmitted =
+      query.onlySubmitted === 'true' || query.onlySubmitted === '1';
+    if (onlySubmitted) {
+      and.push({ events: { some: { type: 'FORM_SUBMITTED' } } });
+    } else if (onlyCaught) {
       and.push({ events: { some: { type: { in: [...COMPROMISED_EVENTS] } } } });
     }
     if (and.length) where.AND = and;
@@ -1111,7 +1130,7 @@ export class CampaignsService {
       }),
     ]);
     const pageIds = rows.map((r) => r.id);
-    const [activityRows, caughtTotal] = await Promise.all([
+    const [activityRows, caughtTotal, submittedTotal] = await Promise.all([
       pageIds.length
         ? this.prisma.campaignEvent.findMany({
             where: {
@@ -1135,6 +1154,12 @@ export class CampaignsService {
         where: {
           campaignId,
           events: { some: { type: { in: [...COMPROMISED_EVENTS] } } },
+        },
+      }),
+      this.prisma.campaignTarget.count({
+        where: {
+          campaignId,
+          events: { some: { type: 'FORM_SUBMITTED' } },
         },
       }),
     ]);
@@ -1162,6 +1187,7 @@ export class CampaignsService {
       page,
       pageSize,
       caughtTotal,
+      submittedTotal,
     };
   }
 
@@ -1203,7 +1229,7 @@ export class CampaignsService {
     actorId: string,
     ip?: string,
   ) {
-    const campaign = await this.get(campaignId);
+    const campaign = await this.get(campaignId, false);
     const requestedIds = [...new Set(dto.dispatchIds ?? [])].sort();
     const fingerprint = createHash('sha256')
       .update(
@@ -1374,47 +1400,67 @@ export class CampaignsService {
       );
     }
     const now = new Date();
-    await this.prisma.$transaction(async (tx) => {
-      const alreadySent = await tx.campaignEvent.findFirst({
-        where: {
-          campaignId,
-          targetId: dispatch.targetId,
-          type: 'EMAIL_SENT',
-        },
-      });
-      if (!alreadySent) {
-        await tx.campaignEvent.create({
-          data: { campaignId, targetId: dispatch.targetId, type: 'EMAIL_SENT' },
+    try {
+      await this.prisma.$transaction(async (tx) => {
+        // Условный захват первым шагом в транзакции: если воркер уже перевёл
+        // доставку в SENDING/SENT или параллельный reconcile её завершил,
+        // update вернёт P2025 и вся транзакция (события/попытки) откатится.
+        const claimed = await tx.emailDispatch.update({
+          where: {
+            id: dispatch.id,
+            campaignId,
+            state: { in: ['FAILED', 'UNCERTAIN'] },
+          },
+          data: {
+            state: 'SENT',
+            outcome: 'ACCEPTED',
+            sentAt: now,
+            lastError: null,
+          },
         });
+        const alreadySent = await tx.campaignEvent.findFirst({
+          where: {
+            campaignId,
+            targetId: dispatch.targetId,
+            type: 'EMAIL_SENT',
+          },
+        });
+        if (!alreadySent) {
+          await tx.campaignEvent.create({
+            data: {
+              campaignId,
+              targetId: dispatch.targetId,
+              type: 'EMAIL_SENT',
+            },
+          });
+        }
+        await tx.emailDispatchAttempt.updateMany({
+          where: { dispatchId: dispatch.id, outcome: 'ACTIVE' },
+          data: {
+            outcome: 'UNKNOWN',
+            error: 'superseded_by_manual_reconcile',
+            finishedAt: now,
+          },
+        });
+        await tx.emailDispatchAttempt.create({
+          data: {
+            dispatchId: dispatch.id,
+            attempt: (claimed?.attemptCount ?? dispatch.attemptCount) + 1,
+            outcome: 'MANUAL_SENT',
+            comment: evidence,
+            startedAt: now,
+            finishedAt: now,
+          },
+        });
+      });
+    } catch (err: any) {
+      if (err?.code === 'P2025') {
+        throw new BadRequestException(
+          'Состояние отправки уже изменилось (не FAILED/UNCERTAIN) — обновите страницу',
+        );
       }
-      await tx.emailDispatch.update({
-        where: { id: dispatch.id },
-        data: {
-          state: 'SENT',
-          outcome: 'ACCEPTED',
-          sentAt: now,
-          lastError: null,
-        },
-      });
-      await tx.emailDispatchAttempt.updateMany({
-        where: { dispatchId: dispatch.id, outcome: 'ACTIVE' },
-        data: {
-          outcome: 'UNKNOWN',
-          error: 'superseded_by_manual_reconcile',
-          finishedAt: now,
-        },
-      });
-      await tx.emailDispatchAttempt.create({
-        data: {
-          dispatchId: dispatch.id,
-          attempt: dispatch.attemptCount + 1,
-          outcome: 'MANUAL_SENT',
-          comment: evidence,
-          startedAt: now,
-          finishedAt: now,
-        },
-      });
-    });
+      throw err;
+    }
     await this.auth.audit(
       actorId,
       'campaign.dispatch_reconciled',
@@ -1496,9 +1542,21 @@ export class CampaignsService {
   private async resolveFollowUpEmployeeIds(
     parentId: string,
     audience: string,
+    db: Pick<Prisma.TransactionClient, 'campaignTarget'> = this.prisma,
   ): Promise<string[]> {
+    if (audience === 'SUBMITTED') {
+      const targets = await db.campaignTarget.findMany({
+        where: {
+          campaignId: parentId,
+          employeeId: { not: null },
+          events: { some: { type: 'FORM_SUBMITTED' } },
+        },
+        select: { employeeId: true },
+      });
+      return [...new Set(targets.map((t) => t.employeeId!))];
+    }
     if (audience === 'COMPROMISED') {
-      const targets = await this.prisma.campaignTarget.findMany({
+      const targets = await db.campaignTarget.findMany({
         where: {
           campaignId: parentId,
           employeeId: { not: null },
@@ -1509,7 +1567,7 @@ export class CampaignsService {
       return [...new Set(targets.map((t) => t.employeeId!))];
     }
     if (audience === 'NON_OPENERS') {
-      const targets = await this.prisma.campaignTarget.findMany({
+      const targets = await db.campaignTarget.findMany({
         where: {
           campaignId: parentId,
           employeeId: { not: null },
@@ -1522,7 +1580,7 @@ export class CampaignsService {
       });
       return [...new Set(targets.map((t) => t.employeeId!))];
     }
-    const targets = await this.prisma.campaignTarget.findMany({
+    const targets = await db.campaignTarget.findMany({
       where: {
         campaignId: parentId,
         employeeId: { not: null },
@@ -1533,7 +1591,11 @@ export class CampaignsService {
     return [...new Set(targets.map((t) => t.employeeId!))];
   }
 
-  /** Создаёт дочернюю кампанию по правилу follow-up. Идемпотентно по статусу правила. */
+  /**
+   * Создаёт дочернюю кампанию по правилу follow-up атомарно. Параллельный вызов
+   * на том же правиле блокируется условным updateMany и row-lock PostgreSQL до
+   * конца транзакции: побеждает один, дубль кампании-сироты не создаётся.
+   */
   async materializeFollowUp(ruleId: string) {
     const rule = await this.prisma.followUpRule.findUnique({
       where: { id: ruleId },
@@ -1542,89 +1604,129 @@ export class CampaignsService {
     if (!rule || rule.status !== 'PENDING') return null;
     const parent = rule.parentCampaign;
     if (!parent || parent.status !== 'FINISHED') return null;
+
     try {
-      const candidateIds = await this.resolveFollowUpEmployeeIds(
-        parent.id,
-        rule.audience,
+      const out = await this.prisma.$transaction(
+        async (tx) => {
+          // Условный захват: второй параллельный вызов ждёт коммита и получит 0 строк.
+          const claim = await tx.followUpRule.updateMany({
+            where: { id: ruleId, status: 'PENDING' },
+            data: { status: 'DONE', executedAt: new Date() },
+          });
+          if (claim.count === 0) return null;
+
+          const fresh = await tx.followUpRule.findUnique({
+            where: { id: ruleId },
+            include: { parentCampaign: true },
+          });
+          const freshParent = fresh?.parentCampaign;
+          if (!fresh || !freshParent || freshParent.status !== 'FINISHED') {
+            throw new Error('Родительская кампания не в статусе FINISHED');
+          }
+
+          const candidateIds = await this.resolveFollowUpEmployeeIds(
+            freshParent.id,
+            fresh.audience,
+            tx,
+          );
+          const employees = await tx.employee.findMany({
+            where: { id: { in: candidateIds }, isActive: true },
+            select: { id: true, email: true },
+          });
+          const blocked = await tx.blocklistEntry
+            .findMany({
+              where: {
+                email: {
+                  in: employees.map((e) => e.email.toLowerCase()),
+                },
+              },
+              select: { email: true },
+            })
+            .then((rows) => new Set(rows.map((r) => r.email)));
+          const eligible = employees.filter(
+            (e) => !blocked.has(e.email.toLowerCase()),
+          );
+          if (eligible.length === 0) {
+            await tx.followUpRule.update({
+              where: { id: rule.id },
+              data: {
+                status: 'FAILED',
+                lastError: 'Нет подходящих получателей',
+                executedAt: new Date(),
+              },
+            });
+            return null;
+          }
+
+          const same = fresh.contentMode === 'same' && fresh.delayHours >= 0;
+          const child = await tx.campaign.create({
+            data: {
+              name: `Follow-up: ${freshParent.name}`.slice(0, 200),
+              status: 'DRAFT',
+              templateId: freshParent.templateId,
+              pageId: freshParent.pageId,
+              smtpConfigId: freshParent.smtpConfigId,
+              trainingCourseId: same ? freshParent.trainingCourseId : null,
+              trainingCourseUrl: same ? freshParent.trainingCourseUrl : null,
+              warningTemplateId: same ? freshParent.warningTemplateId : null,
+              postCampaignNotify: same ? freshParent.postCampaignNotify : true,
+              postCampaignAudience: same
+                ? freshParent.postCampaignAudience
+                : 'SUBMITTED',
+              sendRateLimit: freshParent.sendRateLimit,
+              allowedDomainsOverride:
+                freshParent.allowedDomainsOverride ?? undefined,
+              postActions: (same ? freshParent.postActions : []) as never,
+              targets: {
+                create: eligible.map((e) => ({
+                  employeeId: e.id,
+                  sourceKind: 'segment',
+                  sourceCampaignId: freshParent.id,
+                })),
+              },
+            },
+          });
+          await tx.followUpRule.update({
+            where: { id: rule.id },
+            data: {
+              status: 'DONE',
+              createdCampaignId: child.id,
+              executedAt: new Date(),
+              lastError: null,
+            },
+          });
+          return { child, autoStart: fresh.autoStart };
+        },
+        { timeout: 30_000, maxWait: 10_000 },
       );
-      const employees = await this.prisma.employee.findMany({
-        where: { id: { in: candidateIds }, isActive: true },
-        select: { id: true, email: true },
-      });
-      const blocked = await this.prisma.blocklistEntry
-        .findMany({
-          where: { email: { in: employees.map((e) => e.email.toLowerCase()) } },
-          select: { email: true },
-        })
-        .then((rows) => new Set(rows.map((r) => r.email)));
-      const eligible = employees.filter(
-        (e) => !blocked.has(e.email.toLowerCase()),
-      );
-      if (eligible.length === 0) {
-        await this.prisma.followUpRule.update({
-          where: { id: rule.id },
+
+      if (!out) return null;
+      if (out.autoStart) {
+        // Запуск после коммита: дочерняя кампания уже связана с правилом DONE,
+        // ошибка старта не должна откатывать связь или плодить сирот.
+        try {
+          await this.start(out.child.id);
+        } catch (startErr) {
+          this.logger.error(
+            `Follow-up ${ruleId}: дочерняя кампания ${out.child.id} создана, но autoStart не удался: ${(startErr as Error).message}`,
+          );
+        }
+      }
+      return out.child;
+    } catch (err) {
+      // Транзакция уже откатила и claim, и campaign.create — сирот нет.
+      await this.prisma.followUpRule
+        .updateMany({
+          where: { id: ruleId, status: 'PENDING' },
           data: {
             status: 'FAILED',
-            lastError: 'Нет подходящих получателей',
+            lastError: (err as Error).message.slice(0, 500),
             executedAt: new Date(),
           },
-        });
-        return null;
-      }
-      const same = rule.contentMode === 'same' && rule.delayHours >= 0;
-      const child = await this.prisma.campaign.create({
-        data: {
-          name: (rule.createdBy
-            ? `Follow-up: ${parent.name}`
-            : `Follow-up: ${parent.name}`
-          ).slice(0, 200),
-          status: 'DRAFT',
-          templateId: parent.templateId,
-          pageId: parent.pageId,
-          smtpConfigId: parent.smtpConfigId,
-          trainingCourseId: same ? parent.trainingCourseId : null,
-          trainingCourseUrl: same ? parent.trainingCourseUrl : null,
-          warningTemplateId: same ? parent.warningTemplateId : null,
-          postCampaignNotify: same ? parent.postCampaignNotify : true,
-          postCampaignAudience: same
-            ? parent.postCampaignAudience
-            : 'SUBMITTED',
-          sendRateLimit: parent.sendRateLimit,
-          allowedDomainsOverride: parent.allowedDomainsOverride ?? undefined,
-          postActions: (same ? parent.postActions : []) as never,
-          targets: {
-            create: eligible.map((e) => ({
-              employeeId: e.id,
-              sourceKind: 'segment',
-              sourceCampaignId: parent.id,
-            })),
-          },
-        },
-      });
-      await this.prisma.followUpRule.update({
-        where: { id: rule.id },
-        data: {
-          status: 'DONE',
-          createdCampaignId: child.id,
-          executedAt: new Date(),
-          lastError: null,
-        },
-      });
-      if (rule.autoStart) {
-        await this.start(child.id);
-      }
-      return child;
-    } catch (err) {
-      await this.prisma.followUpRule.update({
-        where: { id: rule.id },
-        data: {
-          status: 'FAILED',
-          lastError: (err as Error).message.slice(0, 500),
-          executedAt: new Date(),
-        },
-      });
+        })
+        .catch(() => undefined);
       this.logger.error(
-        `Follow-up ${rule.id} не выполнен: ${(err as Error).message}`,
+        `Follow-up ${ruleId} не выполнен: ${(err as Error).message}`,
       );
       return null;
     }

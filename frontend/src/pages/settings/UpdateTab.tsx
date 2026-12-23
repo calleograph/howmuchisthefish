@@ -103,6 +103,7 @@ export function UpdateTab() {
     // «Переговорке» (1.5с/8с там; здесь немного мягче, т.к. у нас нет
     // активных встреч, которым критична задержка).
     refetchInterval: (query) => (query.state.data?.running ? 2000 : 8000),
+    refetchIntervalInBackground: false,
   })
 
   const running = ov?.running ?? false
@@ -124,7 +125,9 @@ export function UpdateTab() {
         .catch(() => {})
     }
     fetchLog()
-    const t = window.setInterval(fetchLog, 2000)
+    const t = window.setInterval(() => {
+      if (!document.hidden) fetchLog()
+    }, 2000)
     return () => window.clearInterval(t)
   }, [running])
 

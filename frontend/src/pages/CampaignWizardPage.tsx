@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, errorMessage } from "@/lib/api";
@@ -109,6 +109,39 @@ export default function CampaignWizardPage() {
   const [windowTz, setWindowTz] = useState(
     Intl.DateTimeFormat().resolvedOptions().timeZone || "Europe/Moscow",
   );
+
+  const containerRef = useRef<HTMLDivElement>(null);
+  const dirtyRef = useRef(false);
+
+  useEffect(() => {
+    const root = containerRef.current;
+    const markDirty = () => {
+      dirtyRef.current = true;
+    };
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (dirtyRef.current) {
+        e.preventDefault();
+        e.returnValue = "";
+      }
+    };
+    root?.addEventListener("input", markDirty);
+    root?.addEventListener("change", markDirty);
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => {
+      root?.removeEventListener("input", markDirty);
+      root?.removeEventListener("change", markDirty);
+      window.removeEventListener("beforeunload", onBeforeUnload);
+    };
+  }, []);
+
+  function confirmLeave(): boolean {
+    if (!dirtyRef.current) return true;
+    const ok = window.confirm(
+      "Выйти из мастера без сохранения? Несохранённые изменения будут потеряны.",
+    );
+    if (ok) dirtyRef.current = false;
+    return ok;
+  }
 
   const { data: existingCampaign } = useQuery({
     queryKey: ["campaigns", id],
@@ -221,7 +254,7 @@ export default function CampaignWizardPage() {
   const createMutation = useMutation({
     mutationFn: async () => {
       const payload: Record<string, unknown> = {
-        name,
+        name: name.trim(),
         templateId,
         pageId,
         smtpConfigId,
@@ -276,6 +309,7 @@ export default function CampaignWizardPage() {
       return { ...res.data, id: campaignId };
     },
     onSuccess: (campaign) => {
+      dirtyRef.current = false;
       queryClient.invalidateQueries({ queryKey: ["campaigns"] });
       queryClient.invalidateQueries({ queryKey: ["campaigns", id] });
       if (isEdit) {
@@ -291,12 +325,14 @@ export default function CampaignWizardPage() {
       }
       navigate(`/campaigns/${campaign.id}`);
     },
-    onError: (err: any) =>
+    onError: (err) =>
       toast.error(
-        err.response?.data?.message ??
-          (isEdit
+        errorMessage(
+          err,
+          isEdit
             ? "Не удалось сохранить кампанию"
-            : "Не удалось создать кампанию"),
+            : "Не удалось создать кампанию",
+        ),
       ),
   });
 
@@ -339,22 +375,24 @@ export default function CampaignWizardPage() {
         })
         .then((r) => r.data),
     onSuccess: (data) => setAudiencePreview(data),
-    onError: (err: any) =>
-      toast.error(
-        err.response?.data?.message ?? "Не удалось рассчитать аудиторию",
-      ),
+    onError: (err) =>
+      toast.error(errorMessage(err, "Не удалось рассчитать аудиторию")),
   });
 
   const toggleId = (list: string[], id: string, set: (v: string[]) => void) =>
     set(list.includes(id) ? list.filter((x) => x !== id) : [...list, id]);
 
   const step = STEPS[stepIndex];
-  const canLeaveBasics = !!name;
+  const randomCountNum = Number(randomCount);
+  const canLeaveBasics = name.trim().length > 0;
   const canLeaveRecipients =
     targetMode === "keep" ||
     (targetMode === "group" && !!groupId) ||
     (targetMode === "segment" && !!segmentCampaignId) ||
-    (targetMode === "random" && !!randomCount) ||
+    (targetMode === "random" &&
+      randomCount.trim() !== "" &&
+      Number.isInteger(randomCountNum) &&
+      randomCountNum > 0) ||
     (targetMode === "audience" &&
       (audienceMode === "all" || audienceGroups.length > 0));
   const canLeaveTemplate = !!templateId;
@@ -379,20 +417,55 @@ export default function CampaignWizardPage() {
   }
   function goBack() {
     if (stepIndex === 0) {
+      if (!confirmLeave()) return;
       navigate("/campaigns");
       return;
     }
     setStepIndex((i) => i - 1);
   }
 
+  function submitCampaign() {
+    const invalid = STEPS.find((s) => !stepValid[s.key]);
+    if (invalid) {
+      toast.error(
+        `Проверьте шаг «${invalid.label}»: заполнены не все обязательные поля или указаны некорректные значения`,
+      );
+      setStepIndex(STEPS.findIndex((s) => s.key === invalid.key));
+      return;
+    }
+    createMutation.mutate();
+  }
+
+  if (isEdit && existingCampaign && existingCampaign.status !== "DRAFT") {
+    return (
+      <div className="flex flex-col gap-4">
+        <PageHeader
+          title="Редактирование недоступно"
+          description={`Кампания «${existingCampaign.name}» уже не черновик (${existingCampaign.status}). Изменять можно только кампании в статусе черновика.`}
+        />
+        <div>
+          <Button
+            nativeButton={false}
+            render={<Link to={`/campaigns/${id}`} />}
+          >
+            Открыть карточку кампании
+          </Button>
+        </div>
+      </div>
+    );
+  }
+
   return (
-    <div className="flex flex-col gap-6">
+    <div ref={containerRef} className="flex flex-col gap-6">
       <div>
         {/* Та же ось и тот же паттерн возврата, что в карточке сотрудника:
             ссылка сверху, заголовок и остальное содержимое — от левого края
             страницы. */}
         <Link
           to="/campaigns"
+          onClick={(e) => {
+            if (!confirmLeave()) e.preventDefault();
+          }}
           className="-mx-2 mb-1 inline-flex min-h-11 items-center gap-1 px-2 text-sm text-muted-foreground hover:underline"
         >
           <ArrowLeft className="size-3.5" />К кампаниям
@@ -1018,7 +1091,7 @@ export default function CampaignWizardPage() {
         {step.key === "review" ? (
           <Button
             className="min-h-11"
-            onClick={() => createMutation.mutate()}
+            onClick={submitCampaign}
             disabled={createMutation.isPending}
           >
             {createMutation.isPending

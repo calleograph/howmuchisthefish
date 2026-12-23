@@ -3501,6 +3501,14 @@
             }
           },
           {
+            "name": "onlySubmitted",
+            "required": true,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "page",
             "required": true,
             "in": "query",
@@ -4295,6 +4303,35 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/AddBlocklistDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "tags": [
+          "blocklist"
+        ]
+      }
+    },
+    "/api/blocklist/bulk": {
+      "post": {
+        "operationId": "BlocklistController_addBulk",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BulkBlocklistDto"
               }
             }
           }
@@ -5612,7 +5649,7 @@
   "info": {
     "title": "HowMuchIsTheFish API",
     "description": "REST API платформы учебных фишинговых кампаний",
-    "version": "1.4.2",
+    "version": "1.4.3",
     "contact": {}
   },
   "tags": [],
@@ -6095,7 +6132,8 @@
             "type": "string"
           },
           "parentGroupId": {
-            "type": "string"
+            "type": "string",
+            "nullable": true
           }
         }
       },
@@ -6884,6 +6922,7 @@
             "type": "string",
             "enum": [
               "COMPROMISED",
+              "SUBMITTED",
               "NON_OPENERS",
               "ALL"
             ]
@@ -6947,6 +6986,21 @@
         },
         "required": [
           "email"
+        ]
+      },
+      "BulkBlocklistDto": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "Email-адреса через пробел, запятую, точку с запятой или перенос строки"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
         ]
       },
       "CreateTrainingCourseDto": {

@@ -39,12 +39,12 @@ describe('CampaignsService — планировщик, follow-up, аудитор
     deletedAt: null,
     startedAt: null,
     targets: [],
-    _count: { targets: 0 },
     followUpRules: [],
     template: {},
     page: {},
     smtpConfig: { id: 's1', passwordEnc: 'enc', name: 'SMTP' },
     ...overrides,
+    _count: overrides._count ?? { targets: (overrides.targets ?? []).length },
   });
 
   beforeEach(() => {
@@ -67,12 +67,27 @@ describe('CampaignsService — планировщик, follow-up, аудитор
         groupBy: jest.fn().mockResolvedValue([]),
         count: jest.fn().mockResolvedValue(0),
         findMany: jest.fn().mockResolvedValue([]),
+        findFirst: jest.fn().mockResolvedValue(null),
+        create: jest.fn(async ({ data }: any) => ({ id: 'ev-new', ...data })),
       },
       emailDispatch: {
         count: jest.fn().mockResolvedValue(0),
         findMany: jest.fn().mockResolvedValue([]),
+        findFirst: jest.fn(),
+        update: jest.fn(async ({ data }: any) => ({
+          id: 'd1',
+          attemptCount: 2,
+          ...data,
+        })),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
-      $transaction: jest.fn(async (ops: any[]) => Promise.all(ops)),
+      emailDispatchAttempt: {
+        updateMany: jest.fn().mockResolvedValue({ count: 0 }),
+        create: jest.fn(async ({ data }: any) => ({ id: 'att1', ...data })),
+      },
+      $transaction: jest.fn(async (ops: any) =>
+        typeof ops === 'function' ? ops(prisma) : Promise.all(ops),
+      ),
       employee: { findMany: jest.fn().mockResolvedValue([]) },
       group: { findMany: jest.fn().mockResolvedValue([]) },
       employeeGroup: { findMany: jest.fn().mockResolvedValue([]) },
@@ -86,6 +101,7 @@ describe('CampaignsService — планировщик, follow-up, аудитор
         findMany: jest.fn().mockResolvedValue([]),
         findUnique: jest.fn(),
         update: jest.fn(async ({ data }: any) => ({ id: 'rule1', ...data })),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
       emailDispatchRetryRequest: {
         findUnique: jest.fn().mockResolvedValue(null),
@@ -992,11 +1008,29 @@ describe('CampaignsService — планировщик, follow-up, аудитор
         page: 1,
         pageSize: 25,
         caughtTotal: 0,
+        submittedTotal: 0,
       });
       const findArg = prisma.campaignTarget.findMany.mock.calls.at(-1)[0];
       expect(findArg.skip).toBe(0);
       expect(findArg.take).toBe(25);
       expect(prisma.campaignEvent.findMany).not.toHaveBeenCalled();
+    });
+
+    it('listTargets: onlySubmitted=true фильтрует только FORM_SUBMITTED (не клики)', async () => {
+      prisma.campaign.findFirst.mockResolvedValue({ id: 'c1' });
+      prisma.campaignTarget.count.mockResolvedValue(0);
+      prisma.campaignTarget.findMany.mockResolvedValue([]);
+      await service.listTargets('c1', {
+        onlySubmitted: 'true',
+        onlyCaught: 'true',
+      });
+      const findArg = prisma.campaignTarget.findMany.mock.calls.at(-1)[0];
+      expect(findArg.where.AND).toContainEqual({
+        events: { some: { type: 'FORM_SUBMITTED' } },
+      });
+      expect(findArg.where.AND).not.toContainEqual({
+        events: { some: { type: { in: ['LINK_CLICKED', 'FORM_SUBMITTED'] } } },
+      });
     });
 
     it('listTargets: 404 для несуществующей кампании', async () => {
@@ -1079,6 +1113,131 @@ describe('CampaignsService — планировщик, follow-up, аудитор
       const arg = prisma.campaign.findMany.mock.calls.at(-1)[0];
       expect(arg.where.finishedAt).toEqual({ not: null });
       expect(prisma.campaignEvent.groupBy).not.toHaveBeenCalled();
+    });
+  });
+  describe('Атомарность сверки и follow-up (аудит надёжности)', () => {
+    it('reconcileDispatch: при параллельной смене статуса (P2025) возвращает 400 и не пишет события/попытки', async () => {
+      prisma.campaign.findFirst.mockResolvedValue(
+        draftCampaign({ status: 'RUNNING' }),
+      );
+      prisma.emailDispatch.findFirst.mockResolvedValue({
+        id: 'd1',
+        campaignId: 'c1',
+        targetId: 't1',
+        state: 'UNCERTAIN',
+        attemptCount: 2,
+        campaign: { id: 'c1', status: 'RUNNING' },
+      });
+      prisma.emailDispatch.update.mockRejectedValueOnce({ code: 'P2025' });
+      await expect(
+        service.reconcileDispatch(
+          'c1',
+          'd1',
+          { outcome: 'sent', evidence: 'сверка с MTA' } as any,
+          'admin-1',
+        ),
+      ).rejects.toThrow(BadRequestException);
+      expect(prisma.campaignEvent.create).not.toHaveBeenCalled();
+      expect(prisma.emailDispatchAttempt.create).not.toHaveBeenCalled();
+    });
+
+    it('reconcileDispatch: успешная сверка пишет событие, MANUAL_SENT попытку и ставит SENT', async () => {
+      prisma.campaign.findFirst.mockResolvedValue(
+        draftCampaign({ status: 'FINISHED' }),
+      );
+      prisma.emailDispatch.findFirst.mockResolvedValue({
+        id: 'd1',
+        campaignId: 'c1',
+        targetId: 't1',
+        state: 'FAILED',
+        attemptCount: 2,
+        campaign: { id: 'c1', status: 'FINISHED' },
+      });
+      prisma.emailDispatch.update.mockResolvedValueOnce({
+        id: 'd1',
+        attemptCount: 2,
+      });
+      const res = await service.reconcileDispatch(
+        'c1',
+        'd1',
+        { outcome: 'sent', evidence: 'Проверено в логе MTA' } as any,
+        'admin-1',
+      );
+      expect(res).toEqual({ ok: true, outcome: 'sent' });
+      expect(prisma.campaignEvent.create).toHaveBeenCalledTimes(1);
+      expect(prisma.emailDispatchAttempt.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ attempt: 3, outcome: 'MANUAL_SENT' }),
+        }),
+      );
+    });
+
+    it('materializeFollowUp: параллельный вызов при claim count=0 не создаёт вторую дочернюю кампанию', async () => {
+      prisma.followUpRule.findUnique.mockResolvedValue({
+        id: 'rule1',
+        status: 'PENDING',
+        audience: 'COMPROMISED',
+        contentMode: 'same',
+        autoStart: false,
+        delayHours: 1,
+        parentCampaign: draftCampaign({ id: 'p1', status: 'FINISHED' }),
+      });
+      prisma.followUpRule.updateMany.mockResolvedValueOnce({ count: 0 });
+      const child = await service.materializeFollowUp('rule1');
+      expect(child).toBeNull();
+      expect(prisma.campaign.create).not.toHaveBeenCalled();
+    });
+
+    it('materializeFollowUp: сбой создания кампании в транзакции не оставляет сироту и помечает правило FAILED', async () => {
+      prisma.followUpRule.findUnique.mockResolvedValue({
+        id: 'rule1',
+        status: 'PENDING',
+        audience: 'SUBMITTED',
+        contentMode: 'same',
+        autoStart: true,
+        delayHours: 1,
+        parentCampaign: draftCampaign({
+          id: 'p1',
+          status: 'FINISHED',
+          name: 'P',
+        }),
+      });
+      prisma.campaignTarget.findMany.mockResolvedValue([{ employeeId: 'e1' }]);
+      prisma.employee.findMany.mockResolvedValue([
+        { id: 'e1', email: 'a@example.org' },
+      ]);
+      prisma.campaign.create.mockRejectedValueOnce(
+        new Error('db write failed'),
+      );
+      const startSpy = jest.spyOn(service, 'start');
+      const child = await service.materializeFollowUp('rule1');
+      expect(child).toBeNull();
+      expect(startSpy).not.toHaveBeenCalled();
+      expect(prisma.followUpRule.updateMany).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          where: { id: 'rule1', status: 'PENDING' },
+          data: expect.objectContaining({ status: 'FAILED' }),
+        }),
+      );
+    });
+
+    it('resolveFollowUpEmployeeIds: аудитория SUBMITTED выбирает только FORM_SUBMITTED', async () => {
+      prisma.campaignTarget.findMany.mockResolvedValue([
+        { employeeId: 'e1' },
+        { employeeId: 'e2' },
+      ]);
+      const ids = await (service as any).resolveFollowUpEmployeeIds(
+        'p1',
+        'SUBMITTED',
+      );
+      expect(ids).toEqual(['e1', 'e2']);
+      expect(prisma.campaignTarget.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            events: { some: { type: 'FORM_SUBMITTED' } },
+          }),
+        }),
+      );
     });
   });
 });

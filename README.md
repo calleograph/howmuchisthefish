@@ -43,14 +43,14 @@ HowMuchIsTheFish помогает службе информационной бе
 - **Сеть и домен:** в режиме встроенного HTTPS — DNS A-запись на сервер и открытые порты 80/443 (Caddy получит сертификат Let's Encrypt автоматически). Для встроенного прокси организации используйте режим `external` и свой nginx/Traefik.
 - **Исходящая почта:** SMTP-релей с TLS (порт 465 или 587 с STARTTLS и доверенным сертификатом). Собственный почтовый сервер платформа не поднимает и не требует — подходит корпоративный релей или SMTP-сервис с валидным TLS.
 
-1. Склонируйте репозиторий и переключитесь на нужный [выпуск](https://github.com/calleograph/howmuchisthefish/releases/latest). Ниже показан `v1.4.2`:
+1. Склонируйте репозиторий и переключитесь на нужный [выпуск](https://github.com/calleograph/howmuchisthefish/releases/latest). Ниже показан `v1.4.3`:
 
    ```bash
    sudo mkdir -p /opt/howmuchisthefish
    sudo chown "$USER" /opt/howmuchisthefish
    git clone https://github.com/calleograph/howmuchisthefish.git /opt/howmuchisthefish
    cd /opt/howmuchisthefish
-   git checkout v1.4.2
+   git checkout v1.4.3
    ```
 
 2. Создайте файл окружения и укажите в нём домен сервера:

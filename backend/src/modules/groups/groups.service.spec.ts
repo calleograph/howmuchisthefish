@@ -74,4 +74,23 @@ describe('GroupsService — защита от циклов в иерархии �
       service.update('group-a', { parentGroupId: 'group-b' }),
     ).resolves.toEqual({ id: 'group-a', parentGroupId: 'group-b' });
   });
+
+  it('принимает parentGroupId: null (сброс в корень) без ошибки цикла', async () => {
+    prisma.group.findUnique.mockResolvedValue({
+      id: 'group-a',
+      parentGroupId: 'group-b',
+    });
+    prisma.group.update.mockResolvedValue({
+      id: 'group-a',
+      parentGroupId: null,
+    });
+
+    await expect(
+      service.update('group-a', { parentGroupId: null }),
+    ).resolves.toEqual({ id: 'group-a', parentGroupId: null });
+    expect(prisma.group.update).toHaveBeenCalledWith({
+      where: { id: 'group-a' },
+      data: { parentGroupId: null },
+    });
+  });
 });

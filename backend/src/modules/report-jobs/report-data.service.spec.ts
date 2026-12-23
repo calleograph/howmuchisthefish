@@ -118,3 +118,105 @@ describe('ReportDataService — buildAuditLog (v1.4: фильтры и маск�
     ).rejects.toThrow('Некорректная дата');
   });
 });
+
+describe('ReportDataService — согласованность отчётов с экранами (v1.4.3)', () => {
+  it('overview: считает только живые кампании, активных сотрудников и события за from/to с фильтром deletedAt', async () => {
+    const prisma: any = {
+      campaign: { count: jest.fn().mockResolvedValue(4) },
+      employee: { count: jest.fn().mockResolvedValue(25) },
+      group: { count: jest.fn().mockResolvedValue(3) },
+      campaignEvent: {
+        groupBy: jest.fn().mockResolvedValue([
+          { type: 'EMAIL_SENT', _count: 10 },
+          { type: 'FORM_SUBMITTED', _count: 2 },
+        ]),
+      },
+    };
+    const service = new ReportDataService(prisma);
+    const table = await service.build('overview', {
+      from: '2026-12-01',
+      to: '2026-12-31',
+    });
+    expect(prisma.campaign.count).toHaveBeenCalledWith({
+      where: { deletedAt: null },
+    });
+    expect(prisma.employee.count).toHaveBeenCalledWith({
+      where: { isActive: true },
+    });
+    expect(prisma.campaignEvent.groupBy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          campaign: { deletedAt: null },
+          createdAt: {
+            gte: new Date('2026-12-01T00:00:00.000Z'),
+            lte: new Date('2026-12-31T23:59:59.999Z'),
+          },
+        },
+      }),
+    );
+    expect(table.rows).toEqual(
+      expect.arrayContaining([
+        ['campaigns', 4],
+        ['employees', 25],
+        ['events_sent', 10],
+      ]),
+    );
+  });
+
+  it('analytics: фильтрует по периоду и deletedAt кампании, считает события и применяет filter=submitted', async () => {
+    const prisma: any = {
+      campaignTarget: {
+        findMany: jest.fn().mockResolvedValue([
+          {
+            employee: {
+              id: 'e1',
+              email: 'a@example.org',
+              firstName: 'А',
+              lastName: 'А',
+              department: 'ИТ',
+            },
+            events: [
+              { type: 'FORM_SUBMITTED' },
+              { type: 'EMAIL_OPENED' },
+              { type: 'EMAIL_OPENED' },
+            ],
+          },
+          {
+            employee: {
+              id: 'e2',
+              email: 'b@example.org',
+              firstName: 'Б',
+              lastName: 'Б',
+              department: 'ИТ',
+            },
+            events: [{ type: 'EMAIL_OPENED' }],
+          },
+        ]),
+      },
+    };
+    const service = new ReportDataService(prisma);
+    const table = await service.build('analytics', {
+      from: '2026-12-01',
+      to: '2026-12-31',
+      filter: 'submitted',
+    });
+    const arg = prisma.campaignTarget.findMany.mock.calls[0][0];
+    expect(arg.where).toEqual({
+      employeeId: { not: null },
+      campaign: { deletedAt: null },
+    });
+    expect(arg.include.events.where.createdAt.gte).toEqual(
+      new Date('2026-12-01T00:00:00.000Z'),
+    );
+    // Только e1 ввёл данные — e2 отфильтрован.
+    expect(table.rows).toHaveLength(1);
+    expect(table.rows[0][0]).toBe('a@example.org');
+    // opened = 2 события (как счётчик событий на странице userStats)
+    const openedIdx = table.headers.indexOf('opened');
+    expect(table.rows[0][openedIdx]).toBe(2);
+
+    await expect(
+      service.build('analytics', { filter: 'bogus' }),
+    ).rejects.toThrow('filter');
+  });
+});

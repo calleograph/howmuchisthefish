@@ -1,4 +1,9 @@
-import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
+import {
+  Injectable,
+  Logger,
+  OnModuleInit,
+  ServiceUnavailableException,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { readFile } from 'fs/promises';
 import { join } from 'path';
@@ -7,7 +12,12 @@ import { SmtpConfigService } from '../smtp/smtp-config.service';
 import { MjmlRenderService } from '../templates/mjml-render.service';
 import { TrackingSignerService } from '../auth/tracking-signer.service';
 import { QueueService } from '../queue/queue.service';
-import { normalizeSendWindowSafe, scheduleSendTimes } from './send-window';
+import {
+  isInsideWindow,
+  nextAllowedTime,
+  normalizeSendWindowSafe,
+  scheduleSendTimes,
+} from './send-window';
 import { rewriteTrackingLinks } from './link-rewriter';
 import { SettingsService } from '../integrations/settings.service';
 
@@ -18,6 +28,8 @@ export const RETRY_LIMIT = 3;
 export const QUEUE_RETRY_LIMIT = RETRY_LIMIT - 1;
 const PAUSE_REDELAY_SECONDS = 60;
 const DEFAULT_STALE_MINUTES = 10;
+const NOTIFY_CLAIM_TTL_MS = 5 * 60 * 1000;
+const NOTIFY_CLAIM_RECHECK_SECONDS = 60;
 
 export interface SendJobData {
   campaignId: string;
@@ -83,9 +95,17 @@ export class MailerQueueService implements OnModuleInit {
   async enqueueCampaign(campaignId: string) {
     const campaign = await this.prisma.campaign.findUnique({
       where: { id: campaignId },
-      include: {
-        targets: { include: { employee: true } },
+      select: {
+        id: true,
+        sendRateLimit: true,
+        sendWindow: true,
         smtpConfig: { select: { maxPerMinute: true } },
+        targets: {
+          select: {
+            id: true,
+            employee: { select: { email: true } },
+          },
+        },
       },
     });
     if (!campaign) return { enqueued: 0, skipped: 0 };
@@ -98,35 +118,70 @@ export class MailerQueueService implements OnModuleInit {
       .then((rows) => new Set(rows.map((r) => r.email)))
       .catch(() => new Set<string>());
 
-    const pending: Array<{ target: any; dispatch: any }> = [];
-    let skipped = 0;
+    // Диспатчи чанками по 5000 ключей IN (никогда не приближаемся к 32767).
+    const allTargetIds = campaign.targets.map((t) => t.id);
+    const selectDisp = { id: true, targetId: true, state: true };
+    const fetchDispatches = async () => {
+      const rows: Array<{ id: string; targetId: string; state: string }> = [];
+      for (let i = 0; i < allTargetIds.length; i += 5000) {
+        const part = await this.prisma.emailDispatch.findMany({
+          where: { targetId: { in: allTargetIds.slice(i, i + 5000) } },
+          select: selectDisp,
+        });
+        for (const r of part) rows.push(r);
+      }
+      return rows;
+    };
+    const existing = await fetchDispatches();
+    const knownTargetIds = new Set(existing.map((d) => d.targetId));
+    const missingData = campaign.targets
+      .filter((t) => t.employee && !knownTargetIds.has(t.id))
+      .map((t) => ({
+        campaignId,
+        targetId: t.id,
+        state: 'PENDING' as const,
+      }));
+    for (let i = 0; i < missingData.length; i += 5000) {
+      await this.prisma.emailDispatch.createMany({
+        data: missingData.slice(i, i + 5000),
+        skipDuplicates: true,
+      });
+    }
+    const dispByTarget = new Map(
+      (missingData.length ? await fetchDispatches() : existing).map((d) => [
+        d.targetId,
+        d,
+      ]),
+    );
+
+    const pending: Array<{ targetId: string; dispatchId: string }> = [];
+    const blockedIds: string[] = [];
     for (const target of campaign.targets) {
       if (!target.employee) continue;
-      const dispatch = await this.prisma.emailDispatch.upsert({
-        where: { targetId: target.id },
-        create: { campaignId, targetId: target.id, state: 'PENDING' },
-        update: {},
-      });
-      if (dispatch.state === 'SENT' || dispatch.state === 'SKIPPED') continue;
+      const d = dispByTarget.get(target.id);
+      if (!d || d.state === 'SENT' || d.state === 'SKIPPED') continue;
       if (blocked.has(target.employee.email.toLowerCase())) {
-        await this.prisma.emailDispatch.update({
-          where: { id: dispatch.id },
-          data: {
-            state: 'SKIPPED',
-            outcome: 'SKIPPED',
-            lastError: 'blocklist',
-          },
-        });
-        skipped++;
+        blockedIds.push(d.id);
         continue;
       }
-      if (dispatch.state === 'FAILED' || dispatch.state === 'UNCERTAIN')
-        continue;
-      pending.push({ target, dispatch });
+      if (d.state === 'FAILED' || d.state === 'UNCERTAIN') continue;
+      pending.push({ targetId: target.id, dispatchId: d.id });
     }
 
-    // Per-SMTP throttling: эффективная скорость = min(кампания, лимит SMTP-профиля),
-    // плюс окна рассылки по дням/времени/часовому поясу (ADR-0011).
+    let skipped = 0;
+    for (let i = 0; i < blockedIds.length; i += 1000) {
+      const res = await this.prisma.emailDispatch.updateMany({
+        where: {
+          id: { in: blockedIds.slice(i, i + 1000) },
+          state: { notIn: ['SENT', 'SKIPPED'] },
+        },
+        data: { state: 'SKIPPED', outcome: 'SKIPPED', lastError: 'blocklist' },
+      });
+      skipped += res.count;
+    }
+
+    // Per-SMTP throttling и окно рассылки при первичной постановке (ADR-0011);
+    // в воркере окно перепроверяется перед каждой отправкой.
     const smtpLimit = campaign.smtpConfig?.maxPerMinute ?? null;
     const effectiveRate = Math.max(
       1,
@@ -142,28 +197,55 @@ export class MailerQueueService implements OnModuleInit {
     });
 
     let enqueued = 0;
-    for (let i = 0; i < pending.length; i++) {
-      const { target, dispatch } = pending[i];
-      const startAfter = Math.max(
-        0,
-        Math.round((times[i].getTime() - now.getTime()) / 1000),
-      );
-      const jobData: SendJobData = { campaignId, targetId: target.id };
-      await this.queue.send(SEND_QUEUE, jobData, {
-        ...this.jobOptions(
-          `dispatch-${dispatch.id}`,
-          startAfter,
-          QUEUE_RETRY_LIMIT,
-        ),
-        singletonKey: `dispatch-${dispatch.id}`,
-      });
-      await this.prisma.emailDispatch.update({
-        where: { id: dispatch.id },
+    for (let i = 0; i < pending.length; i += 500) {
+      const slice = pending.slice(i, i + 500);
+      const ids = slice.map((p) => p.dispatchId);
+      // Сначала QUEUED условно (не перезаписываем чужой SENT/SENDING), затем пачка задач.
+      const upd = await this.prisma.emailDispatch.updateMany({
+        where: { id: { in: ids }, state: { in: ['PENDING', 'QUEUED'] } },
         data: { state: 'QUEUED' },
       });
-      enqueued++;
+      if (upd.count === 0) continue;
+      const jobs: Array<Record<string, unknown>> = [];
+      for (let j = 0; j < slice.length; j++) {
+        const p = slice[j];
+        const startAfter = Math.max(
+          0,
+          Math.round((times[i + j].getTime() - now.getTime()) / 1000),
+        );
+        jobs.push({
+          data: { campaignId, targetId: p.targetId } satisfies SendJobData,
+          ...this.jobOptions(
+            `dispatch-${p.dispatchId}`,
+            startAfter,
+            QUEUE_RETRY_LIMIT,
+          ),
+          singletonKey: `dispatch-${p.dispatchId}`,
+        });
+      }
+      await this.enqueueBatch(SEND_QUEUE, jobs);
+      enqueued += jobs.length;
     }
     return { enqueued, skipped };
+  }
+
+  /** Пакетная постановка в pg-boss (insert) с безопасным фолбэком для тестовых моков. */
+  private async enqueueBatch(
+    queueName: string,
+    jobs: Array<Record<string, unknown>>,
+  ) {
+    if (jobs.length === 0) return;
+    if (
+      typeof (this.queue as unknown as { insert?: unknown }).insert ===
+      'function'
+    ) {
+      await this.queue.insert(queueName, jobs);
+    } else {
+      for (const job of jobs) {
+        const { data, ...opts } = job;
+        await this.queue.send(queueName, data, opts);
+      }
+    }
   }
 
   /** Ручной повтор FAILED/UNCERTAIN диспатча (только для RUNNING-кампании). */
@@ -178,26 +260,70 @@ export class MailerQueueService implements OnModuleInit {
     if (dispatch.state !== 'FAILED' && dispatch.state !== 'UNCERTAIN') {
       return { retried: false, reason: 'not_failed' };
     }
-    await this.prisma.emailDispatch.update({
-      where: { id: dispatch.id },
-      data: {
-        state: 'QUEUED',
-        outcome: null,
-        attemptCount: 0,
-        lastError: null,
-        claimedAt: null,
-      },
-    });
+    // Атомарный захват FAILED/UNCERTAIN → QUEUED: джобу ставит только тот вызов,
+    // который реально перевёл состояние (параллельные retry не дублируют письмо).
+    try {
+      await this.prisma.emailDispatch.update({
+        where: {
+          id: dispatch.id,
+          state: { in: ['FAILED', 'UNCERTAIN'] },
+        },
+        data: {
+          state: 'QUEUED',
+          outcome: null,
+          attemptCount: 0,
+          lastError: null,
+          claimedAt: null,
+        },
+      });
+    } catch (err: any) {
+      if (err?.code === 'P2025')
+        return { retried: false, reason: 'not_failed' };
+      throw err;
+    }
+    try {
+      await this.enqueueRetryJob(campaignId, dispatch.targetId, dispatch.id);
+    } catch {
+      // Постановка в очередь не удалась — возвращаем прежнее терминальное состояние,
+      // чтобы доставка не осталась висеть в QUEUED без единой задачи в pg-boss.
+      await this.prisma.emailDispatch
+        .updateMany({
+          where: { id: dispatch.id, state: 'QUEUED' },
+          data: {
+            state: dispatch.state,
+            outcome: dispatch.outcome,
+            attemptCount: dispatch.attemptCount,
+            lastError: dispatch.lastError,
+            claimedAt: dispatch.claimedAt,
+          },
+        })
+        .catch((revertErr: any) =>
+          this.logger.error(
+            `Не удалось вернуть dispatch ${dispatch.id} в ${dispatch.state} после сбоя очереди: ${String(revertErr?.message ?? revertErr)}`,
+          ),
+        );
+      throw new ServiceUnavailableException(
+        'Не удалось поставить повтор в очередь — состояние доставки не изменено',
+      );
+    }
+    return { retried: true };
+  }
+
+  /** Ставит задачу повтора в очередь для уже переведённого в QUEUED диспатча. */
+  async enqueueRetryJob(
+    campaignId: string,
+    targetId: string,
+    dispatchId: string,
+  ) {
     await this.queue.send(
       SEND_QUEUE,
-      { campaignId, targetId: dispatch.targetId } satisfies SendJobData,
+      { campaignId, targetId } satisfies SendJobData,
       {
         retryLimit: QUEUE_RETRY_LIMIT,
         retryBackoff: true,
-        singletonKey: `dispatch-${dispatch.id}-retry-${Date.now()}`,
+        singletonKey: `dispatch-${dispatchId}-retry-${Date.now()}`,
       },
     );
-    return { retried: true };
   }
 
   /** Останавливает незавершённые доставки (при finish/archive/delete). */
@@ -228,13 +354,21 @@ export class MailerQueueService implements OnModuleInit {
       where: { targetId: target.id },
     });
     if (!dispatch) {
-      dispatch = await this.prisma.emailDispatch.create({
-        data: {
-          campaignId: campaign.id,
-          targetId: target.id,
-          state: 'PENDING',
-        },
-      });
+      try {
+        dispatch = await this.prisma.emailDispatch.create({
+          data: {
+            campaignId: campaign.id,
+            targetId: target.id,
+            state: 'PENDING',
+          },
+        });
+      } catch (err: any) {
+        if (err?.code !== 'P2002') throw err;
+        dispatch = await this.prisma.emailDispatch.findUnique({
+          where: { targetId: target.id },
+        });
+      }
+      if (!dispatch) return;
     }
     // Терминальные статусы окончательны: повтор возможен только через явный
     // ручной retry, который сбрасывает dispatch в QUEUED (ADR-0016). Это
@@ -271,19 +405,59 @@ export class MailerQueueService implements OnModuleInit {
       return;
     }
     if (
-      campaign.status !== 'RUNNING' ||
       campaign.deletedAt ||
-      campaign.archivedAt
+      campaign.archivedAt ||
+      campaign.status === 'FINISHED'
     ) {
       await this.prisma.emailDispatch.update({
         where: { id: dispatch.id },
         data: {
           state: 'SKIPPED',
           outcome: 'SKIPPED',
-          lastError: `campaign_${campaign.status.toLowerCase()}`,
+          lastError: campaign.deletedAt
+            ? 'campaign_deleted'
+            : campaign.archivedAt
+              ? 'campaign_archived'
+              : 'campaign_finished',
         },
       });
       return;
+    }
+    if (campaign.status !== 'RUNNING') {
+      // Частичный сбой start() (откат в DRAFT) или временный DRAFT в tick():
+      // НЕ сжигаем получателя в терминальный SKIPPED — откладываем задачу.
+      await this.queue.send(SEND_QUEUE, data, {
+        ...this.jobOptions(
+          `dispatch-${dispatch.id}-inactive-${Date.now()}`,
+          PAUSE_REDELAY_SECONDS,
+          QUEUE_RETRY_LIMIT,
+        ),
+      });
+      return;
+    }
+
+    // Окно рассылки проверяется в воркере (повторы/пауза/троттлинг тоже не должны уходить ночью).
+    const sendWindow = normalizeSendWindowSafe(campaign.sendWindow);
+    if (sendWindow) {
+      const now = new Date();
+      if (!isInsideWindow(now, sendWindow)) {
+        const nextAt = nextAllowedTime(now, sendWindow);
+        const delaySec = Math.max(
+          60,
+          Math.min(
+            7 * 24 * 3600,
+            Math.ceil((nextAt.getTime() - now.getTime()) / 1000),
+          ),
+        );
+        await this.queue.send(SEND_QUEUE, data, {
+          ...this.jobOptions(
+            `dispatch-${dispatch.id}-window-${Date.now()}`,
+            delaySec,
+            QUEUE_RETRY_LIMIT,
+          ),
+        });
+        return;
+      }
     }
 
     const email = target.employee.email.toLowerCase();
@@ -320,23 +494,33 @@ export class MailerQueueService implements OnModuleInit {
       }
     }
 
-    const attempt = dispatch.attemptCount + 1;
+    // Атомарный захват PENDING/QUEUED → SENDING одной условной командой UPDATE:
+    // pg-boss singletonKey при стандартной политике очереди задачи не дедуплицирует,
+    // поэтому от двойной отправки защищает только этот захват. Зависший SENDING
+    // при падении воркера переводит в UNCERTAIN sweeper (reconcileStaleDispatches).
     const startedAt = new Date();
+    let claimed: { attemptCount?: number } | null = null;
+    try {
+      claimed = await this.prisma.emailDispatch.update({
+        where: { id: dispatch.id, state: { in: ['PENDING', 'QUEUED'] } },
+        data: {
+          state: 'SENDING',
+          attemptCount: { increment: 1 },
+          claimedAt: startedAt,
+          lastError: null,
+        },
+      });
+    } catch (err: any) {
+      if (err?.code === 'P2025') return; // задача-дубль или доставку уже забрали
+      throw err;
+    }
+    const attempt = claimed?.attemptCount ?? dispatch.attemptCount + 1;
     const attemptRow = await this.prisma.emailDispatchAttempt.create({
       data: {
         dispatchId: dispatch.id,
         attempt,
         outcome: 'ACTIVE',
         startedAt,
-      },
-    });
-    await this.prisma.emailDispatch.update({
-      where: { id: dispatch.id },
-      data: {
-        state: 'SENDING',
-        attemptCount: attempt,
-        claimedAt: startedAt,
-        lastError: null,
       },
     });
 
@@ -361,15 +545,12 @@ export class MailerQueueService implements OnModuleInit {
           },
         });
       }
-      await this.prisma.emailDispatch.update({
-        where: { id: dispatch.id },
-        data: {
-          state: 'SENT',
-          outcome: 'ACCEPTED',
-          sentAt: new Date(),
-          lastError: null,
-          messageId: info?.messageId ?? null,
-        },
+      await this.updateClaimedDispatch(dispatch.id, {
+        state: 'SENT',
+        outcome: 'ACCEPTED',
+        sentAt: new Date(),
+        lastError: null,
+        messageId: info?.messageId ?? null,
       });
       if (attemptRow?.id) {
         await this.prisma.emailDispatchAttempt
@@ -385,10 +566,16 @@ export class MailerQueueService implements OnModuleInit {
       }
     } catch (err: any) {
       const message = String(err?.message ?? err).slice(0, 500);
-      const finalAttempt = attempt >= RETRY_LIMIT;
-      const outcome = /timeout|ETIMEDOUT|ECONNRESET|EPIPE/i.test(message)
-        ? 'UNKNOWN'
-        : 'NOT_ACCEPTED';
+      const responseCode = Number(err?.responseCode);
+      const permanent =
+        Number.isInteger(responseCode) &&
+        responseCode >= 500 &&
+        responseCode < 600;
+      const finalAttempt = attempt >= RETRY_LIMIT || permanent;
+      const outcome =
+        !permanent && /timeout|ETIMEDOUT|ECONNRESET|EPIPE/i.test(message)
+          ? 'UNKNOWN'
+          : 'NOT_ACCEPTED';
       if (attemptRow?.id) {
         await this.prisma.emailDispatchAttempt
           .update({
@@ -401,19 +588,36 @@ export class MailerQueueService implements OnModuleInit {
           })
           .catch(() => undefined);
       }
-      await this.prisma.emailDispatch.update({
-        where: { id: dispatch.id },
-        data: {
-          state: finalAttempt
-            ? outcome === 'UNKNOWN'
-              ? 'UNCERTAIN'
-              : 'FAILED'
-            : 'QUEUED',
-          outcome: finalAttempt ? outcome : null,
-          lastError: message,
-        },
+      await this.updateClaimedDispatch(dispatch.id, {
+        state: finalAttempt
+          ? outcome === 'UNKNOWN'
+            ? 'UNCERTAIN'
+            : 'FAILED'
+          : 'QUEUED',
+        outcome: finalAttempt ? outcome : null,
+        lastError: message,
       });
+      if (permanent) {
+        // Постоянный отказ SMTP (5xx, например 550 invalid recipient): повторять и
+        // ставить в pg-boss retry бессмысленно — сразу терминальный FAILED.
+        return;
+      }
       throw err;
+    }
+  }
+
+  /** Обновляет доставку только из захваченного нами состояния SENDING. */
+  private async updateClaimedDispatch(
+    id: string,
+    data: Record<string, unknown>,
+  ) {
+    try {
+      await this.prisma.emailDispatch.update({
+        where: { id, state: 'SENDING' },
+        data,
+      });
+    } catch (err: any) {
+      if (err?.code !== 'P2025') throw err;
     }
   }
 
@@ -515,15 +719,16 @@ export class MailerQueueService implements OnModuleInit {
       where: { id: campaignId },
       data: { notificationsSentAt: campaign.notificationsSentAt ?? new Date() },
     });
-    for (const target of eligible) {
-      await this.queue.send(
-        NOTIFY_QUEUE,
-        { campaignId, targetId: target.id } satisfies SendJobData,
-        {
-          ...this.jobOptions(`notify-${target.id}`),
-          singletonKey: `notify-${target.id}`,
-        },
-      );
+    for (let i = 0; i < eligible.length; i += 500) {
+      const jobs = eligible.slice(i, i + 500).map((target) => ({
+        data: {
+          campaignId,
+          targetId: target.id,
+        } satisfies SendJobData,
+        ...this.jobOptions(`notify-${target.id}`),
+        singletonKey: `notify-${target.id}`,
+      }));
+      await this.enqueueBatch(NOTIFY_QUEUE, jobs);
     }
     return { queued: eligible.length, total: campaign.targets.length };
   }
@@ -566,6 +771,124 @@ export class MailerQueueService implements OnModuleInit {
         return;
       }
     }
+
+    // Аренда захвата notifyClaimedAt (TTL 5 мин) отделена от факта отправки notifiedAt:
+    // - параллельная задача не отправляет то же письмо одновременно (singletonKey в
+    //   pg-boss v12 при стандартной политике очереди задачи не дедуплицирует);
+    // - сбой записи события в БД ПОСЛЕ принятого SMTP не сбрасывает аренду и не
+    //   вызывает повторную отправку уже принятого письма;
+    // - при падении воркера до SMTP аренда истекает через TTL, и отложенная проверка
+    //   подхватывает отправку (не остаётся потерянной навсегда).
+    const claimedAt = new Date();
+    const leaseCutoff = new Date(claimedAt.getTime() - NOTIFY_CLAIM_TTL_MS);
+    const claim = await this.prisma.campaignTarget.updateMany({
+      where: {
+        id: target.id,
+        notifiedAt: null,
+        OR: [
+          { notifyClaimedAt: null },
+          { notifyClaimedAt: { lt: leaseCutoff } },
+        ],
+      },
+      data: { notifyClaimedAt: claimedAt },
+    });
+    if (claim.count !== 1) {
+      await this.queue.send(
+        NOTIFY_QUEUE,
+        data,
+        this.jobOptions(
+          `notify-${target.id}-recheck-${Date.now()}`,
+          NOTIFY_CLAIM_RECHECK_SECONDS,
+          1,
+        ),
+      );
+      return;
+    }
+
+    let prepared: {
+      transport: { sendMail: (opts: any) => Promise<any> };
+      fromAddress: string;
+      subject: string;
+      html: string;
+    };
+    try {
+      prepared = await this.preparePostNotificationMail(target, campaign);
+    } catch (err) {
+      await this.releaseNotifyClaim(target.id);
+      throw err;
+    }
+
+    try {
+      await prepared.transport.sendMail({
+        from: prepared.fromAddress,
+        to: target.employee.email,
+        subject: prepared.subject,
+        html: prepared.html,
+      });
+    } catch (err) {
+      await this.releaseNotifyClaim(target.id);
+      throw err;
+    }
+
+    // SMTP принял письмо: notifiedAt и NOTIFICATION_SENT фиксируются одной транзакцией.
+    // Если сама запись в БД сейчас недоступна — задачу НЕ проваливаем в pg-boss retry
+    // (это переслало бы уже принятое письмо); аренда продолжает удерживать повтор до TTL.
+    try {
+      await this.prisma.$transaction(async (tx: any) => {
+        await tx.campaignTarget.update({
+          where: { id: target.id },
+          data: { notifiedAt: new Date(), notifyClaimedAt: null },
+        });
+        const already = await tx.campaignEvent.findFirst({
+          where: {
+            campaignId: campaign.id,
+            targetId: target.id,
+            type: 'NOTIFICATION_SENT',
+          },
+        });
+        if (!already) {
+          await tx.campaignEvent.create({
+            data: {
+              campaignId: campaign.id,
+              targetId: target.id,
+              type: 'NOTIFICATION_SENT',
+            },
+          });
+        }
+      });
+    } catch (dbErr: any) {
+      this.logger.error(
+        `SMTP принял пост-уведомление цели ${target.id}, но запись notifiedAt/события не удалась (автоповтор не ставится, чтобы не дублировать письмо): ${String(dbErr?.message ?? dbErr)}`,
+      );
+      return;
+    }
+    await this.prisma.auditLog
+      .create({
+        data: {
+          userId: null,
+          action: 'campaign.notification_sent',
+          entityType: 'CampaignTarget',
+          entityId: target.id,
+          metadata: {
+            campaignId: campaign.id,
+            email: target.employee.email,
+            subject: prepared.subject,
+          },
+        },
+      })
+      .catch(() => undefined);
+  }
+
+  private async releaseNotifyClaim(targetId: string) {
+    await this.prisma.campaignTarget
+      .updateMany({
+        where: { id: targetId, notifiedAt: null },
+        data: { notifyClaimedAt: null },
+      })
+      .catch(() => undefined);
+  }
+
+  private async preparePostNotificationMail(target: any, campaign: any) {
     const [settings, training, branding] = await Promise.all([
       this.settings.getPostCampaignNotification(),
       this.settings.getTraining(),
@@ -614,49 +937,12 @@ export class MailerQueueService implements OnModuleInit {
       campaign.smtpConfigId,
     );
     const smtpConfig = await this.smtp.get(campaign.smtpConfigId);
-    await transport.sendMail({
-      from: smtpConfig.fromAddress,
-      to: target.employee.email,
+    return {
+      transport,
+      fromAddress: smtpConfig.fromAddress,
       subject,
       html,
-    });
-    // Сначала событие и аудит, затем notifiedAt: наблюдатель, увидевший
-    // notifiedAt, гарантированно видит и NOTIFICATION_SENT (без гонки).
-    const already = await this.prisma.campaignEvent.findFirst({
-      where: {
-        campaignId: campaign.id,
-        targetId: target.id,
-        type: 'NOTIFICATION_SENT',
-      },
-    });
-    if (!already) {
-      await this.prisma.campaignEvent.create({
-        data: {
-          campaignId: campaign.id,
-          targetId: target.id,
-          type: 'NOTIFICATION_SENT',
-        },
-      });
-    }
-    await this.prisma.auditLog
-      .create({
-        data: {
-          userId: null,
-          action: 'campaign.notification_sent',
-          entityType: 'CampaignTarget',
-          entityId: target.id,
-          metadata: {
-            campaignId: campaign.id,
-            email: target.employee.email,
-            subject,
-          },
-        },
-      })
-      .catch(() => undefined);
-    await this.prisma.campaignTarget.update({
-      where: { id: target.id },
-      data: { notifiedAt: new Date() },
-    });
+    };
   }
 
   private acquireSmtpSlot(
@@ -685,6 +971,16 @@ export class MailerQueueService implements OnModuleInit {
     try {
       return await this.sendVia(campaign.smtpConfigId, target, campaign);
     } catch (primaryErr: any) {
+      const msg = String(primaryErr?.message ?? '');
+      const rc = Number(primaryErr?.responseCode);
+      if (
+        /timeout|ETIMEDOUT|ECONNRESET|EPIPE/i.test(msg) ||
+        (Number.isInteger(rc) && rc >= 500 && rc < 600)
+      ) {
+        // Таймаут/обрыв — письмо могло быть принято (failover дал бы дубль);
+        // 5xx — постоянный отказ (повторять через другой SMTP бессмысленно).
+        throw primaryErr;
+      }
       if (retryCount < RETRY_LIMIT - 1) {
         this.logger.error(
           `Не удалось отправить письмо цели ${target.id} через SMTP ${campaign.smtpConfigId} (попытка ${retryCount + 1}): ${primaryErr.message}`,

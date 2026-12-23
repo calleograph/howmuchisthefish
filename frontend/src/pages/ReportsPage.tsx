@@ -102,10 +102,29 @@ export default function ReportsPage() {
               </div>
             )}
             <MethodologyDialog />
-            <ReportButton type="analytics" label="Отчёт по аналитике" />
+            <ReportButton
+              type="analytics"
+              label="Отчёт по аналитике"
+              filters={{
+                from: from || undefined,
+                to: to || undefined,
+                ...(tab === 'employees' && filterKey ? { filter: filterKey } : {}),
+              }}
+            />
           </>
         }
       />
+
+      {rawFilter && !filterKey && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive">
+          <span>
+            Неизвестный фильтр «{rawFilter}» — показаны все сотрудники без фильтра.
+          </span>
+          <Button variant="outline" size="sm" className="min-h-9" onClick={resetFilter}>
+            Сбросить фильтр
+          </Button>
+        </div>
+      )}
 
       <PeriodSelector value={{ from, to }} onChange={setPeriod} allowAll />
 
@@ -231,6 +250,7 @@ function ReportHistory() {
     queryFn: () => api.get<ReportJobRow[]>('/report-jobs').then((r) => r.data),
     refetchInterval: (q) =>
       q.state.data?.some((j) => j.status === 'pending' || j.status === 'running') ? 2000 : false,
+    refetchIntervalInBackground: false,
   })
   return (
     <Card className="overflow-visible">

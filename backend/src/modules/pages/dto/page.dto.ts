@@ -2,6 +2,7 @@ import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import {
   IsBoolean,
   IsOptional,
+  IsUUID,
   IsString,
   IsUrl,
   Matches,
@@ -63,7 +64,7 @@ export class CreatePageDto {
       'cloneId из ответа POST /pages/clone-preview — переносит скачанные ресурсы (CSS/JS/картинки) из временного хранилища под эту страницу',
   })
   @IsOptional()
-  @IsString()
+  @IsUUID()
   cloneId?: string;
 }
 
