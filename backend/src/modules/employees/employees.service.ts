@@ -62,13 +62,28 @@ export class EmployeesService {
     }
   }
 
-  async list(params: {
+  private async expandGroupHierarchy(rootGroupId: string): Promise<string[]> {
+    const visited = new Set<string>([rootGroupId]);
+    let frontier = [rootGroupId];
+    while (frontier.length > 0) {
+      const children = await this.prisma.group.findMany({
+        where: { parentGroupId: { in: frontier } },
+        select: { id: true },
+      });
+      const next = children.map((c) => c.id).filter((id) => !visited.has(id));
+      next.forEach((id) => visited.add(id));
+      frontier = next;
+    }
+    return [...visited];
+  }
+
+  private async buildListWhere(params: {
     search?: string;
     groupId?: string;
-    page: number;
-    pageSize: number;
+    isActive?: string | boolean;
+    includeSubgroups?: string | boolean;
   }) {
-    const { search, groupId, page, pageSize } = params;
+    const { search, groupId, isActive, includeSubgroups } = params;
     const where: any = {};
     if (search) {
       where.OR = [
@@ -77,10 +92,32 @@ export class EmployeesService {
         { lastName: { contains: search, mode: 'insensitive' } },
       ];
     }
+    if (isActive === true || isActive === 'true') where.isActive = true;
+    else if (isActive === false || isActive === 'false') where.isActive = false;
     if (groupId) {
-      where.groups = { some: { groupId } };
+      const withSubgroups =
+        includeSubgroups !== false && includeSubgroups !== 'false';
+      where.groups = withSubgroups
+        ? {
+            some: {
+              groupId: { in: await this.expandGroupHierarchy(groupId) },
+            },
+          }
+        : { some: { groupId } };
     }
+    return where;
+  }
 
+  async list(params: {
+    search?: string;
+    groupId?: string;
+    isActive?: string | boolean;
+    includeSubgroups?: string | boolean;
+    page: number;
+    pageSize: number;
+  }) {
+    const { page, pageSize } = params;
+    const where = await this.buildListWhere(params);
     const [items, total] = await Promise.all([
       this.prisma.employee.findMany({
         where,
@@ -321,25 +358,74 @@ export class EmployeesService {
     return { updated: employeeIds.length };
   }
 
-  /** Экспорт сотрудников в CSV — симметрично импорту (csv-import.service.ts), те же колонки. */
-  async exportCsv(): Promise<string> {
-    const employees = await this.prisma.employee.findMany({
-      orderBy: { lastName: 'asc' },
-    });
-    const header = 'email,firstName,lastName,department,position,isActive\n';
+  /** Экспорт сотрудников в CSV — симметрично импорту (csv-import.service.ts). */
+  async exportCsv(
+    params: {
+      search?: string;
+      groupId?: string;
+      isActive?: string | boolean;
+      includeSubgroups?: string | boolean;
+    } = {},
+  ): Promise<string> {
+    const where = await this.buildListWhere(params);
+    const [employees, customDefs] = await Promise.all([
+      this.prisma.employee.findMany({
+        where,
+        orderBy: { lastName: 'asc' },
+        include: {
+          groups: { include: { group: { select: { name: true } } } },
+        },
+      }),
+      this.prisma.customFieldDef.findMany({
+        select: { key: true },
+        orderBy: { key: 'asc' },
+      }),
+    ]);
+    const baseColumns = [
+      'email',
+      'firstName',
+      'lastName',
+      'department',
+      'position',
+      'groupNames',
+      'isActive',
+    ];
+    const baseSet = new Set(baseColumns);
+    const customKeys = customDefs
+      .map((d: { key: string }) => d.key)
+      .filter((key: string) => !baseSet.has(key));
+    const header =
+      [...baseColumns, ...customKeys].map(csvCell).join(',') + '\n';
     const rows = employees
-      .map((e) =>
-        [
+      .map((e: any) => {
+        const cf =
+          e.customFields && typeof e.customFields === 'object'
+            ? (e.customFields as Record<string, unknown>)
+            : {};
+        const groupNames = (e.groups ?? [])
+          .map((g: any) => g.group?.name)
+          .filter(Boolean)
+          .sort()
+          .join(';');
+        const customValues = customKeys.map((key) => {
+          const v = cf[key];
+          if (v === null || v === undefined) return '';
+          if (typeof v === 'boolean') return v ? 'true' : 'false';
+          return typeof v === 'object' ? JSON.stringify(v) : String(v);
+        });
+        return [
           csvCell(e.email),
           csvCell(e.firstName),
           csvCell(e.lastName),
           csvCell(e.department ?? ''),
           csvCell(e.position ?? ''),
-          e.isActive,
-        ].join(','),
-      )
+          csvCell(groupNames),
+          e.isActive ? 'true' : 'false',
+          ...customValues.map(csvCell),
+        ].join(',');
+      })
       .join('\n');
-    return header + rows;
+    return header + (rows ? `${rows}\n` : '');
   }
 
   async history(employeeId: string) {

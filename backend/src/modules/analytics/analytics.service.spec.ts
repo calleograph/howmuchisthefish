@@ -515,14 +515,233 @@ describe('AnalyticsService — агрегации дашбордов', () => {
       expect(dept).toMatchObject({ total: 3, submitted: 2, rate: 66.7 });
     });
 
-    it('all-time: гранулярность month и period = null', async () => {
+    it('all-time: гранулярность по фактическому разбросу EMAIL_SENT (week) и period = null', async () => {
       prisma.campaignTarget.findMany.mockResolvedValue(scheduledTargets());
       const res = await service.overview();
       expect(res.period).toEqual({ from: null, to: null });
       expect(res.sentSeries).toEqual({
-        granularity: 'month',
-        points: [{ period: '2026-12', sent: 4 }],
+        granularity: 'week',
+        points: [
+          { period: '2026-11-30', sent: 2 },
+          { period: '2026-12-07', sent: 2 },
+        ],
       });
+    });
+
+    it('all-time: разброс EMAIL_SENT >183 дней → month, одна дата → week', async () => {
+      const mk = (id: string, sentAt: string) => ({
+        id,
+        campaignId: 'c1',
+        employee: {
+          id: `emp-${id}`,
+          email: `${id}@example.org`,
+          firstName: 'Имя',
+          lastName: 'Фамилия',
+          department: 'ИТ',
+        },
+        events: [
+          event({
+            id: `${id}-s`,
+            type: 'EMAIL_SENT',
+            createdAt: new Date(sentAt),
+          }),
+        ],
+      });
+      prisma.campaignTarget.findMany.mockResolvedValue([
+        mk('t1', '2026-01-10T10:00:00Z'),
+        mk('t2', '2026-09-01T10:00:00Z'),
+      ]);
+      const long = await service.overview();
+      expect(long.sentSeries).toEqual({
+        granularity: 'month',
+        points: [
+          { period: '2026-01', sent: 1 },
+          { period: '2026-09', sent: 1 },
+        ],
+      });
+
+      service.clearCache();
+      prisma.campaignTarget.findMany.mockResolvedValue([
+        mk('t3', '2026-12-09T10:00:00Z'),
+      ]);
+      const single = await service.overview();
+      expect(single.sentSeries).toEqual({
+        granularity: 'week',
+        points: [{ period: '2026-12-07', sent: 1 }],
+      });
+    });
+  });
+
+  describe('v1.4.2 — стадии, горячие точки и полные счётчики', () => {
+    const mkTarget = (
+      id: string,
+      types: string[],
+      over: {
+        empId?: string;
+        department?: string | null;
+        credentials?: boolean;
+      } = {},
+    ) => ({
+      id,
+      campaignId: 'c1',
+      employee: {
+        id: over.empId ?? `emp-${id}`,
+        email: `${over.empId ?? id}@example.org`,
+        firstName: 'Имя',
+        lastName: id,
+        department: over.department ?? 'ИТ',
+        isActive: true,
+      },
+      reviewStatus: 'UNREVIEWED',
+      notifiedAt: null,
+      events: types.map((type, i) =>
+        event({
+          id: `${id}-e${i}`,
+          type,
+          credentials: over.credentials
+            ? [{ id: `${id}-cred`, fieldName: 'password' }]
+            : [],
+        }),
+      ),
+    });
+
+    it('стадии: порядок, подписи, приоритет submitted > reported > clicked > course > opened > no_reaction', async () => {
+      prisma.campaignTarget.findMany.mockResolvedValue([
+        mkTarget('t1', [
+          'EMAIL_SENT',
+          'FORM_SUBMITTED',
+          'REPORTED_PHISHING',
+          'LINK_CLICKED',
+          'COURSE_VIEWED',
+          'EMAIL_OPENED',
+        ]),
+        mkTarget('t2', [
+          'EMAIL_SENT',
+          'REPORTED_PHISHING',
+          'LINK_CLICKED',
+          'COURSE_VIEWED',
+          'EMAIL_OPENED',
+        ]),
+        mkTarget('t3', [
+          'EMAIL_SENT',
+          'LINK_CLICKED',
+          'COURSE_VIEWED',
+          'EMAIL_OPENED',
+        ]),
+        mkTarget('t4', ['EMAIL_SENT', 'COURSE_VIEWED', 'EMAIL_OPENED']),
+        mkTarget('t5', ['EMAIL_SENT', 'EMAIL_OPENED']),
+        mkTarget('t6', ['EMAIL_SENT']),
+        mkTarget('t7', []),
+      ]);
+      const res = await service.campaignDashboard('c1');
+      expect(res.stages).toEqual([
+        { key: 'submitted', label: 'Ввели данные', value: 1 },
+        { key: 'reported', label: 'Сообщили о фишинге', value: 1 },
+        { key: 'clicked', label: 'Перешли по ссылке', value: 1 },
+        { key: 'course', label: 'Открыли обучение', value: 1 },
+        { key: 'opened', label: 'Открыли письмо', value: 1 },
+        { key: 'no_reaction', label: 'Не отреагировали', value: 2 },
+      ]);
+      expect(res.stagesTotal).toBe(7);
+    });
+
+    it('обзор: стадии только для целей с EMAIL_SENT, черновики/без отправки исключены', async () => {
+      prisma.campaignTarget.findMany.mockResolvedValue([
+        mkTarget('t1', ['EMAIL_SENT', 'FORM_SUBMITTED'], {
+          empId: 'e1',
+          department: 'Продажи',
+        }),
+        mkTarget('t2', ['EMAIL_SENT', 'REPORTED_PHISHING'], {
+          empId: 'e2',
+          department: 'Бухгалтерия',
+        }),
+        mkTarget('t3', ['FORM_SUBMITTED', 'LINK_CLICKED'], {
+          empId: 'e3',
+          department: 'ИТ',
+        }),
+        mkTarget('t4', [], { empId: 'e4', department: 'ИТ' }),
+      ]);
+      const res = await service.overview();
+      expect(res.totalTargets).toBe(4);
+      expect(res.stagesTotal).toBe(2);
+      expect(res.stages).toEqual([
+        { key: 'submitted', label: 'Ввели данные', value: 1 },
+        { key: 'reported', label: 'Сообщили о фишинге', value: 1 },
+        { key: 'clicked', label: 'Перешли по ссылке', value: 0 },
+        { key: 'course', label: 'Открыли обучение', value: 0 },
+        { key: 'opened', label: 'Открыли письмо', value: 0 },
+        { key: 'no_reaction', label: 'Не отреагировали', value: 0 },
+      ]);
+      expect(res.stages.reduce((s, x) => s + x.value, 0)).toBe(2);
+
+      service.clearCache();
+      const draftOnly = await service.campaignDashboard('c1');
+      expect(draftOnly.stagesTotal).toBe(4);
+      expect(draftOnly.stages.find((s) => s.key === 'submitted')?.value).toBe(
+        2,
+      );
+    });
+
+    it('hotSpots.departments возвращает все подразделения с submitted > 0 без среза 5', async () => {
+      const targets = [];
+      for (let i = 1; i <= 7; i++) {
+        targets.push(
+          mkTarget(`t${i}`, ['EMAIL_SENT', 'FORM_SUBMITTED'], {
+            empId: `e${i}`,
+            department: `Отдел ${i}`,
+          }),
+        );
+      }
+      targets.push(
+        mkTarget('t8', ['EMAIL_SENT'], {
+          empId: 'e8',
+          department: 'Без формы',
+        }),
+      );
+      prisma.campaignTarget.findMany.mockResolvedValue(targets);
+      const res = await service.overview();
+      expect(res.hotSpots.departments).toHaveLength(7);
+      expect(res.hotSpots.departments.every((d) => d.submitted > 0)).toBe(true);
+      expect(res.hotSpots.departments.map((d) => d.department)).not.toContain(
+        'Без формы',
+      );
+    });
+
+    it('repeatOffenders: срез 100, repeatOffendersTotal = полное число до среза', async () => {
+      const targets = [];
+      for (let i = 0; i < 105; i++) {
+        for (const campaignId of ['c1', 'c2']) {
+          targets.push({
+            ...mkTarget(`t${i}-${campaignId}`, ['EMAIL_SENT', 'LINK_CLICKED'], {
+              empId: `emp${i}`,
+              department: 'ИТ',
+            }),
+            campaignId,
+          });
+        }
+      }
+      prisma.campaignTarget.findMany.mockResolvedValue(targets);
+      const res = await service.overview();
+      expect(res.repeatOffenders).toHaveLength(100);
+      expect(res.repeatOffendersTotal).toBe(105);
+    });
+
+    it('compromised: срез 200, compromisedTotal = полное число до среза', async () => {
+      const targets = [];
+      for (let i = 0; i < 205; i++) {
+        targets.push(
+          mkTarget(`t${i}`, ['EMAIL_SENT', 'FORM_SUBMITTED'], {
+            empId: `emp${i}`,
+            department: 'Продажи',
+            credentials: true,
+          }),
+        );
+      }
+      prisma.campaignTarget.findMany.mockResolvedValue(targets);
+      const res = await service.overview();
+      expect(res.compromised).toHaveLength(200);
+      expect(res.compromisedTotal).toBe(205);
+      expect(res.stagesTotal).toBe(205);
     });
   });
 });

@@ -16,7 +16,14 @@ describe('EmployeesService — массовые операции и экспор
     prisma = {
       employee: {
         updateMany: jest.fn().mockResolvedValue({ count: 2 }),
-        findMany: jest.fn(),
+        findMany: jest.fn().mockResolvedValue([]),
+        count: jest.fn().mockResolvedValue(0),
+      },
+      group: {
+        findMany: jest.fn().mockResolvedValue([]),
+      },
+      customFieldDef: {
+        findMany: jest.fn().mockResolvedValue([]),
       },
       employeeHistory: {
         createMany: jest.fn().mockResolvedValue({ count: 2 }),
@@ -92,7 +99,7 @@ describe('EmployeesService — массовые операции и экспор
   });
 
   describe('exportCsv()', () => {
-    it('формирует CSV с заголовком и экранированием запятых', async () => {
+    it('формирует CSV с заголовком, группой через `;`, isActive и доп. полями', async () => {
       prisma.employee.findMany.mockResolvedValue([
         {
           email: 'ivan@example.com',
@@ -101,16 +108,105 @@ describe('EmployeesService — массовые операции и экспор
           department: 'IT, Support', // запятая — проверяем экранирование
           position: 'Инженер',
           isActive: true,
+          customFields: { office: 'Москва', vip: false, meta: { a: 1 } },
+          groups: [
+            { group: { name: 'Москва' } },
+            { group: { name: 'Разработка' } },
+          ],
         },
+      ]);
+      prisma.customFieldDef.findMany.mockResolvedValue([
+        { key: 'department' }, // системная колонка не дублируется
+        { key: 'meta' },
+        { key: 'office' },
+        { key: 'vip' },
       ]);
 
       const csv = await service.exportCsv();
 
-      expect(csv).toContain(
-        'email,firstName,lastName,department,position,isActive',
+      const lines = csv.trimEnd().split('\n');
+      expect(lines[0]).toBe(
+        'email,firstName,lastName,department,position,groupNames,isActive,meta,office,vip',
       );
-      expect(csv).toContain('"IT, Support"');
-      expect(csv).toContain('ivan@example.com');
+      expect(lines[1]).toBe(
+        'ivan@example.com,Иван,Петров,"IT, Support",Инженер,Москва;Разработка,true,"{""a"":1}",Москва,false',
+      );
+      expect(csv.endsWith('\n')).toBe(true);
+    });
+
+    it('exportCsv применяет те же фильтры, что и list, включая подгруппы и isActive', async () => {
+      prisma.group.findMany.mockImplementation(async ({ where }: any) => {
+        if (where.parentGroupId.in.includes('g-root'))
+          return [{ id: 'g-child' }];
+        return [];
+      });
+      await service.exportCsv({
+        search: 'иван',
+        groupId: 'g-root',
+        isActive: 'false',
+      });
+      const arg = prisma.employee.findMany.mock.calls.at(-1)[0];
+      expect(arg.where.isActive).toBe(false);
+      expect(arg.where.groups).toEqual({
+        some: { groupId: { in: ['g-root', 'g-child'] } },
+      });
+      expect(arg.where.OR).toEqual([
+        { email: { contains: 'иван', mode: 'insensitive' } },
+        { firstName: { contains: 'иван', mode: 'insensitive' } },
+        { lastName: { contains: 'иван', mode: 'insensitive' } },
+      ]);
+      expect(arg.orderBy).toEqual({ lastName: 'asc' });
+    });
+  });
+
+  describe('list()', () => {
+    it('фильтрует по isActive и раскрывает подгруппы по умолчанию, включая поиск по фамилии', async () => {
+      prisma.group.findMany.mockImplementation(async ({ where }: any) => {
+        if (where.parentGroupId.in.includes('g-root'))
+          return [{ id: 'g-child' }];
+        if (where.parentGroupId.in.includes('g-child'))
+          return [{ id: 'g-grandchild' }, { id: 'g-root' }]; // цикл не зацикливает обход
+        return [];
+      });
+      await service.list({
+        groupId: 'g-root',
+        page: 1,
+        pageSize: 25,
+        search: 'Петров',
+        isActive: 'true',
+      });
+      const findArg = prisma.employee.findMany.mock.calls.at(-1)[0];
+      const countArg = prisma.employee.count.mock.calls.at(-1)[0];
+      expect(findArg.where).toEqual(countArg.where);
+      expect(findArg.where.isActive).toBe(true);
+      expect(findArg.where.groups).toEqual({
+        some: {
+          groupId: { in: ['g-root', 'g-child', 'g-grandchild'] },
+        },
+      });
+      expect(findArg.where.OR).toEqual([
+        { email: { contains: 'Петров', mode: 'insensitive' } },
+        { firstName: { contains: 'Петров', mode: 'insensitive' } },
+        { lastName: { contains: 'Петров', mode: 'insensitive' } },
+      ]);
+      expect(findArg.skip).toBe(0);
+      expect(findArg.take).toBe(25);
+    });
+
+    it('includeSubgroups=false фильтрует только прямое членство; isActive вне true/false игнорируется', async () => {
+      await service.list({
+        groupId: 'g-root',
+        includeSubgroups: 'false',
+        isActive: 'maybe',
+        page: 2,
+        pageSize: 10,
+      });
+      const findArg = prisma.employee.findMany.mock.calls.at(-1)[0];
+      expect(findArg.where).toEqual({
+        groups: { some: { groupId: 'g-root' } },
+      });
+      expect(findArg.skip).toBe(10);
+      expect(prisma.group.findMany).not.toHaveBeenCalled();
     });
   });
 });

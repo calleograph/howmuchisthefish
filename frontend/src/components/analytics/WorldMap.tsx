@@ -6,6 +6,19 @@ import type { AnalyticsCity } from '@/lib/analytics-types'
 
 const WIDTH = 800
 const HEIGHT = 400
+const PAD = 10
+const EVENTS_COLOR = '#2563eb'
+const COMPROMISED_COLOR = '#dc2626'
+
+function pluralRu(n: number, forms: [string, string, string]) {
+  const abs = Math.abs(n)
+  const mod100 = abs % 100
+  const mod10 = abs % 10
+  if (mod100 > 10 && mod100 < 20) return forms[2]
+  if (mod10 > 1 && mod10 < 5) return forms[1]
+  if (mod10 === 1) return forms[0]
+  return forms[2]
+}
 
 // world-atlas — статический TopoJSON (Natural Earth, public domain), без
 // сетевых запросов и внешних карт-API (ADR-0013).
@@ -22,14 +35,15 @@ export const WorldMap = memo(function WorldMap({
   className?: string
 }) {
   const { paths, project } = useMemo(() => {
-    const projection = geoNaturalEarth1().fitSize(
-      [WIDTH, HEIGHT],
+    const projection = geoNaturalEarth1().fitExtent(
+      [
+        [PAD, PAD],
+        [WIDTH - PAD, HEIGHT - PAD],
+      ],
       countries as never,
     )
     const pathGen = geoPath(projection)
-    const countryPaths = countries.features
-      .map((f) => pathGen(f as never))
-      .filter((d): d is string => !!d)
+    const countryPaths = countries.features.map((f) => pathGen(f as never)).filter((d): d is string => !!d)
     return {
       paths: countryPaths,
       project: (lon: number, lat: number) => projection([lon, lat]),
@@ -44,6 +58,8 @@ export const WorldMap = memo(function WorldMap({
     [points],
   )
 
+  const maxEvents = useMemo(() => Math.max(1, ...located.map((p) => Math.max(0, p.events))), [located])
+
   return (
     <div className={className}>
       <div className="relative overflow-hidden rounded-lg border bg-muted/20">
@@ -51,7 +67,7 @@ export const WorldMap = memo(function WorldMap({
           viewBox={`0 0 ${WIDTH} ${HEIGHT}`}
           className="block h-auto w-full"
           role="img"
-          aria-label="Карта мира с отметками геолокации событий"
+          aria-label="Карта мира: синие кольца — события по числу событий, красные точки — ввод данных"
         >
           <g>
             {paths.map((d, i) => (
@@ -70,22 +86,34 @@ export const WorldMap = memo(function WorldMap({
               const xy = project(p.lon as number, p.lat as number)
               if (!xy) return null
               const [x, y] = xy
-              const r = Math.min(
-                16,
-                3 + Math.sqrt(Math.max(1, p.events)) * 1.4 + Math.min(6, p.compromised * 2),
-              )
-              const color = p.compromised > 0 ? 'var(--destructive)' : 'var(--primary)'
-              const label = `${p.city ?? p.country ?? 'Точка'}: событий ${p.events}${
-                p.compromised > 0 ? `, ввели данные ${p.compromised}` : ''
-              }`
+              const r = 4 + Math.sqrt(Math.max(0, p.events) / maxEvents) * 8
+              const innerR = Math.min(4.5, Math.max(2.5, r * 0.45))
+              const place = [p.city, p.country].filter(Boolean).join(', ') || p.country || 'Точка'
+              const label = `${place}: ${p.events} ${pluralRu(p.events, [
+                'событие',
+                'события',
+                'событий',
+              ])} · ввели данные: ${p.compromised}`
               return (
                 <g key={`${p.lat}:${p.lon}:${i}`} transform={`translate(${x}, ${y})`}>
+                  <circle
+                    r={r}
+                    fill={EVENTS_COLOR}
+                    fillOpacity={0.2}
+                    stroke={EVENTS_COLOR}
+                    strokeWidth={1.2}
+                    vectorEffect="non-scaling-stroke"
+                  />
                   {p.compromised > 0 && (
-                    <circle r={r + 3} fill={color} opacity={0.18} />
+                    <circle
+                      r={innerR}
+                      fill={COMPROMISED_COLOR}
+                      stroke="#ffffff"
+                      strokeWidth={1}
+                      vectorEffect="non-scaling-stroke"
+                    />
                   )}
-                  <circle r={r} fill={color} opacity={0.85} stroke="var(--background)" strokeWidth={1}>
-                    <title>{label}</title>
-                  </circle>
+                  <title>{label}</title>
                 </g>
               )
             })}
@@ -99,16 +127,37 @@ export const WorldMap = memo(function WorldMap({
           </div>
         )}
       </div>
-      <div className="mt-2 flex flex-wrap items-center gap-4 text-xs text-muted-foreground">
+      <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
         <span className="inline-flex items-center gap-1.5">
-          <span className="size-2.5 rounded-full bg-primary" aria-hidden="true" />
+          <svg width={14} height={14} viewBox="0 0 14 14" aria-hidden="true">
+            <circle
+              cx={7}
+              cy={7}
+              r={5.5}
+              fill={EVENTS_COLOR}
+              fillOpacity={0.2}
+              stroke={EVENTS_COLOR}
+              strokeWidth={1.2}
+            />
+          </svg>
           события
         </span>
         <span className="inline-flex items-center gap-1.5">
-          <span className="size-2.5 rounded-full bg-destructive" aria-hidden="true" />
+          <svg width={14} height={14} viewBox="0 0 14 14" aria-hidden="true">
+            <circle
+              cx={7}
+              cy={7}
+              r={5.5}
+              fill={EVENTS_COLOR}
+              fillOpacity={0.2}
+              stroke={EVENTS_COLOR}
+              strokeWidth={1.2}
+            />
+            <circle cx={7} cy={7} r={2.5} fill={COMPROMISED_COLOR} stroke="#ffffff" strokeWidth={1} />
+          </svg>
           ввели данные
         </span>
-        <span>размер точки — число событий</span>
+        <span>размер кольца — число событий</span>
       </div>
     </div>
   )

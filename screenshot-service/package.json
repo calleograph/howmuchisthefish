@@ -1,6 +1,6 @@
 {
   "name": "screenshot-service",
-  "version": "1.4.1",
+  "version": "1.4.2",
   "description": "Опциональный сервис превью-скриншотов учебных страниц — отдельный образ с Chromium, не часть основного backend-образа.",
   "private": true,
   "main": "server.js",

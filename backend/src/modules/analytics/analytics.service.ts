@@ -27,18 +27,28 @@ interface PeriodExtras {
     campaigns: number;
     lastIncidentAt: string;
   }>;
+  repeatOffendersTotal: number;
   coverage: { sentTargets: number; activeEmployees: number; percent: number };
 }
 
 const CACHE_TTL_MS = 30_000;
 const CACHE_MAX_ENTRIES = 200;
 const STAGE_ORDER = [
-  'course',
   'submitted',
+  'reported',
   'clicked',
+  'course',
   'opened',
   'no_reaction',
 ] as const;
+const STAGE_LABELS: Record<(typeof STAGE_ORDER)[number], string> = {
+  submitted: 'Ввели данные',
+  reported: 'Сообщили о фишинге',
+  clicked: 'Перешли по ссылке',
+  course: 'Открыли обучение',
+  opened: 'Открыли письмо',
+  no_reaction: 'Не отреагировали',
+};
 
 /**
  * Аналитика для дашбордов (ADR-0013): агрегация на бэкенде, фронт только
@@ -264,6 +274,7 @@ export class AnalyticsService {
       const has = (type: string) => t.events.some((e) => e.type === type);
       const hasOpened = has('EMAIL_OPENED');
       const hasClicked = has('LINK_CLICKED');
+      const hasReported = has('REPORTED_PHISHING');
       const submittedEvents = t.events.filter(
         (e) => e.type === 'FORM_SUBMITTED',
       );
@@ -271,8 +282,9 @@ export class AnalyticsService {
       const hasWarning = has('WARNING_VIEWED');
       const hasCourse = has('COURSE_VIEWED');
       const hasNotified = has('NOTIFICATION_SENT');
+      const hasSent = has('EMAIL_SENT');
 
-      if (has('EMAIL_SENT')) actionCounts.sent++;
+      if (hasSent) actionCounts.sent++;
       if (hasOpened) {
         actionCounts.opened++;
         deptEntry.opened++;
@@ -289,25 +301,29 @@ export class AnalyticsService {
       }
       if (hasWarning) actionCounts.warningViewed++;
       if (hasCourse) actionCounts.courseViewed++;
-      if (has('REPORTED_PHISHING')) actionCounts.reportedPhishing++;
+      if (hasReported) actionCounts.reportedPhishing++;
       if (hasNotified) actionCounts.notified++;
       if (submittedEvents.some((e) => e.credentials.length > 0))
         actionCounts.compromised++;
 
-      // Взаимоисключающие стадии для круговой диаграммы (сумма = totalTargets).
-      // Приоритет стадий: ввод данных важнее просмотра курса (тот, кто ввёл
-      // данные и потом открыл курс, остаётся в категории «Ввели данные»;
-      // «Прошли курс» — те, кто открыл обучение без ввода данных).
-      const stage = submitted
-        ? 'submitted'
-        : hasCourse
-          ? 'course'
-          : hasClicked
-            ? 'clicked'
-            : hasOpened
-              ? 'opened'
-              : 'no_reaction';
-      stageByTarget[stage]++;
+      // Взаимоисключающие стадии для круговой диаграммы (stagesTotal = сумма).
+      // Приоритет: submitted > reported > clicked > course > opened >
+      // no_reaction. В общем «Обзоре» без отправленного письма цель не
+      // относится ни к одной стадии (черновики/запланированные кампании).
+      if (scope.campaignId || hasSent) {
+        const stage = submitted
+          ? 'submitted'
+          : hasReported
+            ? 'reported'
+            : hasClicked
+              ? 'clicked'
+              : hasCourse
+                ? 'course'
+                : hasOpened
+                  ? 'opened'
+                  : 'no_reaction';
+        stageByTarget[stage]++;
+      }
 
       // Гео по всем событиям цели (для карты и топов).
       const submittedEvent = submittedEvents[0];
@@ -429,35 +445,22 @@ export class AnalyticsService {
       }))
       .sort((a, b) => b.compromised - a.compromised || b.events - a.events);
     const points = cities.filter((c) => c.lat !== null && c.lon !== null);
-    const stages = [
-      { key: 'course', label: 'Прошли курс', value: stageByTarget.course },
-      {
-        key: 'submitted',
-        label: 'Ввели данные',
-        value: stageByTarget.submitted,
-      },
-      {
-        key: 'clicked',
-        label: 'Перешли по ссылке',
-        value: stageByTarget.clicked,
-      },
-      { key: 'opened', label: 'Открыли письмо', value: stageByTarget.opened },
-      {
-        key: 'no_reaction',
-        label: 'Не отреагировали',
-        value: stageByTarget.no_reaction,
-      },
-    ];
+    const stages = STAGE_ORDER.map((key) => ({
+      key,
+      label: STAGE_LABELS[key],
+      value: stageByTarget[key],
+    }));
+    const stagesTotal = stages.reduce((sum, s) => sum + s.value, 0);
     compromised.sort(
       (a, b) =>
         new Date(b.submittedAt as Date).getTime() -
         new Date(a.submittedAt as Date).getTime(),
     );
+    const compromisedTotal = compromised.length;
 
     const hotDepartments = [...departments]
       .filter((d) => d.submitted > 0)
-      .sort((a, b) => b.submitted - a.submitted || b.rate - a.rate)
-      .slice(0, 5);
+      .sort((a, b) => b.submitted - a.submitted || b.rate - a.rate);
     const hotCities = [...cities]
       .filter((c) => c.compromised > 0 || c.events > 0)
       .slice(0, 5);
@@ -474,6 +477,7 @@ export class AnalyticsService {
       totalTargets,
       actions: actionCounts,
       stages,
+      stagesTotal,
       funnel: [
         {
           stage: 'sent',
@@ -507,7 +511,7 @@ export class AnalyticsService {
         },
         {
           stage: 'course',
-          label: 'Прошли обучение',
+          label: 'Открыли обучение',
           count: actionCounts.courseViewed,
           percent: pct(actionCounts.courseViewed),
         },
@@ -524,6 +528,7 @@ export class AnalyticsService {
       points,
       geoSummary: { internalEvents, locatedEvents, unlocatedEvents },
       compromised: compromised.slice(0, 200),
+      compromisedTotal,
       hotSpots: { cities: hotCities, departments: hotDepartments },
       ...periodExtras,
     };
@@ -550,6 +555,7 @@ export class AnalyticsService {
     const round1 = (n: number) => Math.round(n * 10) / 10;
 
     // Серия EMAIL_SENT: неделя (пн YYYY-MM-DD) для периодов ≤183 дней, иначе месяц.
+    // В «Всё время» шаг определяем по фактическому разбросу дат отправки.
     let granularity: 'week' | 'month' = 'month';
     if (period.from && period.to) {
       const spanDays = Math.max(
@@ -557,6 +563,21 @@ export class AnalyticsService {
         Math.ceil((period.to.getTime() - period.from.getTime()) / DAY_MS),
       );
       granularity = spanDays <= 183 ? 'week' : 'month';
+    } else {
+      let minSent: number | null = null;
+      let maxSent: number | null = null;
+      for (const t of targets) {
+        for (const ev of t.events) {
+          if (ev.type !== 'EMAIL_SENT') continue;
+          const ts = new Date(ev.createdAt).getTime();
+          if (minSent === null || ts < minSent) minSent = ts;
+          if (maxSent === null || ts > maxSent) maxSent = ts;
+        }
+      }
+      if (minSent !== null && maxSent !== null) {
+        const spanDays = Math.max(1, Math.ceil((maxSent - minSent) / DAY_MS));
+        granularity = spanDays <= 183 ? 'week' : 'month';
+      }
     }
     const buckets = new Map<string, number>();
     for (const t of targets) {
@@ -666,7 +687,7 @@ export class AnalyticsService {
       }
       offenderMap.set(em.id, entry);
     }
-    const repeatOffenders = [...offenderMap.values()]
+    const allRepeatOffenders = [...offenderMap.values()]
       .filter((o) => o.campaigns.size >= 2)
       .map((o) => ({
         employeeId: o.employeeId,
@@ -682,8 +703,9 @@ export class AnalyticsService {
           b.incidents - a.incidents ||
           new Date(b.lastIncidentAt).getTime() -
             new Date(a.lastIncidentAt).getTime(),
-      )
-      .slice(0, 20);
+      );
+    const repeatOffendersTotal = allRepeatOffenders.length;
+    const repeatOffenders = allRepeatOffenders.slice(0, 100);
 
     // Покрытие — доля активных сотрудников с отправленным письмом: один
     // сотрудник учитывается один раз, даже если цель есть в нескольких
@@ -702,6 +724,12 @@ export class AnalyticsService {
         activeEmployees > 0 ? round1((sentTargets / activeEmployees) * 100) : 0,
     };
 
-    return { sentSeries, responseTime, repeatOffenders, coverage };
+    return {
+      sentSeries,
+      responseTime,
+      repeatOffenders,
+      repeatOffendersTotal,
+      coverage,
+    };
   }
 }

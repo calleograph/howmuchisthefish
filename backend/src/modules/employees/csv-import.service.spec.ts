@@ -56,7 +56,20 @@ describe('CsvImportService — доп. поля и группы', () => {
           memberships.add(`${create.employeeId}:${create.groupId}`);
           return create;
         }),
+        deleteMany: jest.fn(async ({ where }: any) => {
+          let count = 0;
+          for (const key of [...memberships]) {
+            const [employeeId, groupId] = key.split(':');
+            if (employeeId !== where.employeeId) continue;
+            if (where.groupId?.notIn && where.groupId.notIn.includes(groupId))
+              continue;
+            memberships.delete(key);
+            count++;
+          }
+          return { count };
+        }),
       },
+      $transaction: jest.fn(async (cb: any) => cb(prisma)),
     };
     service = new CsvImportService(prisma);
   });
@@ -142,5 +155,113 @@ describe('CsvImportService — доп. поля и группы', () => {
       null,
     );
     expect(noData.errors.length).toBeGreaterThan(0);
+  });
+
+  it('isActive: false деактивирует существующего, пустая ячейка не меняет статус', async () => {
+    employees.set('old@example.org', {
+      id: 'e-old',
+      email: 'old@example.org',
+      firstName: 'Старое',
+      lastName: 'Имя',
+      isActive: true,
+      customFields: {},
+    });
+    const csv = [
+      'email,firstName,lastName,isActive',
+      'old@example.org,Новое,Имя,false',
+      'empty@example.org,Пусто,Значение,',
+    ].join('\n');
+    const res = await service.importFromBuffer(Buffer.from(csv, 'utf8'), null);
+    expect(res.errors).toEqual([]);
+    expect(employees.get('old@example.org').isActive).toBe(false);
+    expect(employees.get('empty@example.org').isActive).toBeUndefined();
+  });
+
+  it('isActive: неверное значение пропускает строку с ошибкой и не меняет БД', async () => {
+    employees.set('old@example.org', {
+      id: 'e-old',
+      email: 'old@example.org',
+      firstName: 'Старое',
+      lastName: 'Имя',
+      isActive: true,
+      customFields: {},
+    });
+    const csv = [
+      'email,firstName,lastName,isActive',
+      'old@example.org,Новое,Имя,может быть',
+      'ok@example.org,Хороший,Сотрудник,да',
+    ].join('\n');
+    const res = await service.importFromBuffer(Buffer.from(csv, 'utf8'), null);
+    expect(res.skipped).toBe(1);
+    expect(res.errors).toEqual([
+      {
+        row: 2,
+        email: 'old@example.org',
+        reason: 'Некорректное значение isActive: ожидается true/false',
+      },
+    ]);
+    expect(employees.get('old@example.org').firstName).toBe('Старое');
+    expect(employees.get('old@example.org').isActive).toBe(true);
+    expect(employees.get('ok@example.org').isActive).toBe(true);
+  });
+
+  it('syncGroups: true заменяет группы, пустая ячейка при наличии колонки очищает, без колонки — не трогает', async () => {
+    employees.set('old@example.org', {
+      id: 'e-old',
+      email: 'old@example.org',
+      firstName: 'Старое',
+      lastName: 'Имя',
+      customFields: {},
+    });
+    groups.set('Старая', { id: 'g-old', name: 'Старая' });
+    memberships.add('e-old:g-old');
+
+    // без опции по умолчанию только добавляет, старую группу не удаляет
+    await service.importFromBuffer(
+      Buffer.from(
+        'email,firstName,lastName,groupName\nold@example.org,Старое,Имя,Новая',
+        'utf8',
+      ),
+      null,
+    );
+    const firstGroupId = groups.get('Новая').id;
+    expect([...memberships].sort()).toEqual(
+      [`e-old:${firstGroupId}`, 'e-old:g-old'].sort(),
+    );
+
+    // syncGroups=true с колонкой: старая группа удаляется
+    await service.importFromBuffer(
+      Buffer.from(
+        'email,firstName,lastName,groupName\nold@example.org,Старое,Имя,Новая2',
+        'utf8',
+      ),
+      null,
+      { syncGroups: true },
+    );
+    const secondGroupId = groups.get('Новая2').id;
+    expect([...memberships]).toEqual([`e-old:${secondGroupId}`]);
+
+    // пустая ячейка при наличии колонки очищает группы
+    await service.importFromBuffer(
+      Buffer.from(
+        'email,firstName,lastName,groupName\nold@example.org,Старое,Имя,',
+        'utf8',
+      ),
+      null,
+      { syncGroups: true },
+    );
+    expect(memberships.size).toBe(0);
+
+    // колонки групп нет вообще — существующие группы не очищаются
+    memberships.add('e-old:g-keep');
+    await service.importFromBuffer(
+      Buffer.from(
+        'email,firstName,lastName\nold@example.org,Старое,Имя',
+        'utf8',
+      ),
+      null,
+      { syncGroups: true },
+    );
+    expect([...memberships]).toEqual(['e-old:g-keep']);
   });
 });

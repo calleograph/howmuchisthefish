@@ -228,7 +228,7 @@ export class ReportsService {
     if (!employee) throw new NotFoundException('Сотрудник не найден');
 
     const targets = await this.prisma.campaignTarget.findMany({
-      where: { employeeId },
+      where: { employeeId, campaign: { deletedAt: null } },
       include: {
         campaign: { select: { id: true, name: true, status: true } },
         events: {
@@ -450,16 +450,88 @@ export class ReportsService {
       ORDER BY 1 ASC
     `);
 
-    return rows
-      .map((r) => ({
-        date: r.date,
-        sent: Number(r.sent ?? 0),
-        opened: Number(r.opened ?? 0),
-        clicked: Number(r.clicked ?? 0),
-        submitted: Number(r.submitted ?? 0),
-        reportedPhishing: Number(r.reportedPhishing ?? 0),
-      }))
-      .sort((a, b) => a.date.localeCompare(b.date));
+    if (rows.length === 0) return [];
+    const mapped = rows.map((r) => ({
+      date: r.date,
+      sent: Number(r.sent ?? 0),
+      opened: Number(r.opened ?? 0),
+      clicked: Number(r.clicked ?? 0),
+      submitted: Number(r.submitted ?? 0),
+      reportedPhishing: Number(r.reportedPhishing ?? 0),
+    }));
+
+    // Дополняем пропущенные календарные интервалы нулями, чтобы график не
+    // соединял соседние точки через многодневные паузы.
+    const dayStart = (d: Date) =>
+      Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
+    const todayMs = dayStart(new Date());
+    const endMs = Math.min(to ? dayStart(to) : todayMs, todayMs);
+    let startMs: number | null = from ? dayStart(from) : null;
+    if (startMs === null) {
+      const firstRow = mapped.reduce<string | null>(
+        (min, r) => (min === null || r.date < min ? r.date : min),
+        null,
+      );
+      if (firstRow === null) return [];
+      startMs = dayStart(new Date(`${firstRow}T00:00:00Z`));
+    }
+    if (startMs > endMs)
+      return mapped.sort((a, b) => a.date.localeCompare(b.date));
+
+    const spanDays = Math.round((endMs - startMs) / PERIOD_DAY_MS) + 1;
+    const mondayKey = (dateStr: string) => {
+      const d = new Date(`${dateStr}T00:00:00Z`);
+      d.setUTCDate(d.getUTCDate() - ((d.getUTCDay() + 6) % 7));
+      return d.toISOString().slice(0, 10);
+    };
+    const empty = (date: string) => ({
+      date,
+      sent: 0,
+      opened: 0,
+      clicked: 0,
+      submitted: 0,
+      reportedPhishing: 0,
+    });
+
+    if (spanDays <= 400) {
+      const byDate = new Map(mapped.map((r) => [r.date, r]));
+      const result: Array<ReturnType<typeof empty>> = [];
+      for (let i = 0; i < spanDays; i++) {
+        const date = new Date(startMs + i * PERIOD_DAY_MS)
+          .toISOString()
+          .slice(0, 10);
+        result.push(byDate.get(date) ?? empty(date));
+      }
+      return result;
+    }
+
+    const sums = new Map<string, ReturnType<typeof empty>>();
+    for (const r of mapped) {
+      const key = mondayKey(r.date);
+      const entry = sums.get(key) ?? empty(key);
+      entry.sent += r.sent;
+      entry.opened += r.opened;
+      entry.clicked += r.clicked;
+      entry.submitted += r.submitted;
+      entry.reportedPhishing += r.reportedPhishing;
+      sums.set(key, entry);
+    }
+    const startMonday = dayStart(
+      new Date(
+        `${mondayKey(new Date(startMs).toISOString().slice(0, 10))}T00:00:00Z`,
+      ),
+    );
+    const endMonday = dayStart(
+      new Date(
+        `${mondayKey(new Date(endMs).toISOString().slice(0, 10))}T00:00:00Z`,
+      ),
+    );
+    const result: Array<ReturnType<typeof empty>> = [];
+    for (let ms = startMonday; ms <= endMonday; ms += 7 * PERIOD_DAY_MS) {
+      const date = new Date(ms).toISOString().slice(0, 10);
+      result.push(sums.get(date) ?? empty(date));
+    }
+    return result;
   }
 
   /** Сравнение кампаний по ключевым метрикам. */
@@ -491,6 +563,23 @@ export class ReportsService {
       entry[row.type] = Number(row._count._all);
       countsByCampaign.set(row.campaignId, entry);
     }
+    // Уникальные цели, отправившие форму (повторные FORM_SUBMITTED одной цели
+    // не увеличивают долю и не дают >100%).
+    const submitters = await this.prisma.campaignEvent.groupBy({
+      by: ['campaignId', 'targetId'],
+      where: {
+        campaignId: { in: ids },
+        type: 'FORM_SUBMITTED',
+        ...(eventsWhere ? { createdAt: eventsWhere.createdAt } : {}),
+      },
+    });
+    const submittersByCampaign = new Map<string, number>();
+    for (const row of submitters) {
+      submittersByCampaign.set(
+        row.campaignId,
+        (submittersByCampaign.get(row.campaignId) ?? 0) + 1,
+      );
+    }
     return campaigns.map((c) => {
       const byType = countsByCampaign.get(c.id) ?? {};
       const counts = {
@@ -500,6 +589,7 @@ export class ReportsService {
         submitted: byType.FORM_SUBMITTED ?? 0,
         reportedPhishing: byType.REPORTED_PHISHING ?? 0,
       };
+      const submittingTargets = submittersByCampaign.get(c.id) ?? 0;
       return {
         campaignId: c.id,
         name: c.name,
@@ -508,7 +598,7 @@ export class ReportsService {
         ...counts,
         submissionRate:
           c._count.targets > 0
-            ? Math.round((counts.submitted / c._count.targets) * 100)
+            ? Math.round((submittingTargets / c._count.targets) * 100)
             : 0,
       };
     });
@@ -707,7 +797,6 @@ export class ReportsService {
       prevTargetsByEmployee.set(row.employeeId, Number(row.prevTargetIds ?? 0));
     }
     const totalIncidents = Number(totalRows[0]?.total ?? 0);
-    const allTime = !period.from && !period.to;
 
     let rows = groups.map((group) => {
       const memberIds = subtreeEmployees(group.id);
@@ -740,7 +829,7 @@ export class ReportsService {
         incidents,
         rate,
         prevRate,
-        delta: allTime ? 0 : round1(rate - prevRate),
+        delta: period.previous ? round1(rate - prevRate) : 0,
         share:
           totalIncidents > 0 ? round1((incidents / totalIncidents) * 100) : 0,
       };
@@ -906,7 +995,6 @@ export class ReportsService {
       );
     }
     const totalIncidents = Number(totalRows[0]?.total ?? 0);
-    const allTime = !period.from && !period.to;
 
     let rows = employees.map((em) => {
       const agg = statsByEmployee.get(em.id);
@@ -933,7 +1021,7 @@ export class ReportsService {
         reportedPhishing,
         incidents,
         prevIncidents,
-        delta: allTime ? 0 : incidents - prevIncidents,
+        delta: period.previous ? incidents - prevIncidents : 0,
         share:
           totalIncidents > 0 ? round1((incidents / totalIncidents) * 100) : 0,
         rate:
@@ -1048,21 +1136,34 @@ export class ReportsService {
   async exportCampaignUsersCsv(campaignId: string): Promise<string> {
     const targets = await this.prisma.campaignTarget.findMany({
       where: { campaignId },
-      include: { employee: true, events: { select: { type: true } } },
+      include: {
+        employee: true,
+        events: { select: { type: true } },
+        dispatch: { select: { state: true } },
+      },
       orderBy: { createdAt: 'asc' },
     });
 
-    const header = 'email,sent,opened,clicked,submitted,reported_phishing\n';
+    const header =
+      'email,sent,opened,clicked,submitted,reported_phishing,firstName,lastName,department,position,reviewStatus,notifiedAt,dispatchState\n';
     const rows = targets
       .map((t) => {
         const types = new Set(t.events.map((e) => e.type));
+        const employee = t.employee;
         return [
-          csvCell(t.employee?.email ?? ''),
+          csvCell(employee?.email ?? ''),
           types.has('EMAIL_SENT'),
           types.has('EMAIL_OPENED'),
           types.has('LINK_CLICKED'),
           types.has('FORM_SUBMITTED'),
           types.has('REPORTED_PHISHING'),
+          csvCell(employee?.firstName ?? ''),
+          csvCell(employee?.lastName ?? ''),
+          csvCell(employee?.department ?? ''),
+          csvCell(employee?.position ?? ''),
+          csvCell(t.reviewStatus ?? 'UNREVIEWED'),
+          csvCell(t.notifiedAt ? new Date(t.notifiedAt).toISOString() : ''),
+          csvCell(t.dispatch?.state ?? ''),
         ].join(',');
       })
       .join('\n');

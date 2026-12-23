@@ -926,45 +926,6 @@ async function main() {
       },
     );
 
-    let childCampaignId = '';
-    await step(
-      'follow-up: правило материализуется планировщиком в дочернюю кампанию',
-      async () => {
-        const rule = await api(
-          'POST',
-          `/api/campaigns/${campaignId}/follow-up`,
-          {
-            token: operatorToken,
-            body: { audience: 'COMPROMISED', delayHours: 0, autoStart: false },
-          },
-        );
-        assert.equal(rule.status, 201, JSON.stringify(rule.body));
-        const rules = await waitFor(
-          async () => {
-            const r = await api(
-              'GET',
-              `/api/campaigns/${campaignId}/follow-ups`,
-              { token: viewerToken },
-            );
-            return r.body && r.body[0] && r.body[0].status === 'DONE'
-              ? r.body
-              : null;
-          },
-          { timeout: 8000, label: 'follow-up DONE' },
-        );
-        childCampaignId = rules[0].createdCampaignId;
-        assert.ok(childCampaignId);
-        const child = await api('GET', `/api/campaigns/${childCampaignId}`, {
-          token: viewerToken,
-        });
-        assert.equal(child.body.name, 'Follow-up: E2E-кампания');
-        assert.deepEqual(
-          child.body.targets.map((t) => t.employee.email),
-          ['anna@example.org'],
-        );
-      },
-    );
-
     await step(
       'планировщик запускает SCHEDULED-кампанию по времени',
       async () => {
@@ -1548,6 +1509,71 @@ async function main() {
           { token: viewerToken },
         );
         assert.equal(failedFiltered.body.total, 0);
+      },
+    );
+
+    // Follow-up материализуется только после завершения родителя (v1.4.2), поэтому
+    // шаг перенесён после всех проверок, требующих RUNNING у campaignId.
+    await step(
+      'follow-up: правило ждёт завершения родителя и материализуется в дочернюю кампанию; архив/возврат из архива',
+      async () => {
+        const fin = await api('POST', `/api/campaigns/${campaignId}/finish`, {
+          token: operatorToken,
+        });
+        assert.ok(
+          fin.status === 200 || fin.status === 201,
+          JSON.stringify(fin.body),
+        );
+        const rule = await api(
+          'POST',
+          `/api/campaigns/${campaignId}/follow-up`,
+          {
+            token: operatorToken,
+            body: { audience: 'COMPROMISED', delayHours: 0, autoStart: false },
+          },
+        );
+        assert.equal(rule.status, 201, JSON.stringify(rule.body));
+        const rules = await waitFor(
+          async () => {
+            const r = await api(
+              'GET',
+              `/api/campaigns/${campaignId}/follow-ups`,
+              { token: viewerToken },
+            );
+            return r.body && r.body[0] && r.body[0].status === 'DONE'
+              ? r.body
+              : null;
+          },
+          { timeout: 10000, label: 'follow-up DONE после FINISHED' },
+        );
+        const childCampaignId = rules[0].createdCampaignId;
+        assert.ok(childCampaignId);
+        const child = await api('GET', `/api/campaigns/${childCampaignId}`, {
+          token: viewerToken,
+        });
+        assert.equal(child.body.name, 'Follow-up: E2E-кампания');
+        assert.deepEqual(
+          child.body.targets.map((t) => t.employee.email),
+          ['anna@example.org'],
+        );
+
+        // Архив кампании и возврат из архива (v1.4.2).
+        const arch = await api('POST', `/api/campaigns/${campaignId}/archive`, {
+          token: operatorToken,
+        });
+        assert.ok(arch.status === 200 || arch.status === 201, JSON.stringify(arch.body));
+        const archGet = await api('GET', `/api/campaigns/${campaignId}`, {
+          token: viewerToken,
+        });
+        assert.ok(archGet.body.archivedAt, 'archivedAt выставлен');
+        const unarch = await api('POST', `/api/campaigns/${campaignId}/unarchive`, {
+          token: operatorToken,
+        });
+        assert.ok(unarch.status === 200 || unarch.status === 201, JSON.stringify(unarch.body));
+        const unarchGet = await api('GET', `/api/campaigns/${campaignId}`, {
+          token: viewerToken,
+        });
+        assert.equal(unarchGet.body.archivedAt, null, 'archivedAt сброшен после unarchive');
       },
     );
 
@@ -2730,12 +2756,21 @@ async function main() {
         assert.equal(targetsSearch.body.total, 1);
         assert.equal(targetsSearch.body.items.length, 1);
         assert.equal(targetsSearch.body.items[0].employee.email, 'anna@example.org');
-        assert.deepEqual(targetsSearch.body.items[0].activity, {
-          opened: true,
-          clicked: true,
-          submitted: false,
-          reported: false,
-        });
+        assert.deepEqual(
+          (({ opened, clicked, submitted, reported }) => ({
+            opened,
+            clicked,
+            submitted,
+            reported,
+          }))(targetsSearch.body.items[0].activity),
+          {
+            opened: true,
+            clicked: true,
+            submitted: false,
+            reported: false,
+          },
+        );
+        assert.equal(typeof targetsSearch.body.items[0].activity.sent, 'boolean');
         assert.equal(targetsSearch.body.caughtTotal, 1);
         const targetsFullName = await api(
           'GET',
@@ -2788,6 +2823,29 @@ async function main() {
           { token: operatorToken },
         );
         assert.equal(eventsBadLimitText.status, 400);
+        // v1.4.2: серверная пагинация и фильтр типа журнала событий кампании.
+        const eventsPageRes = await api(
+          'GET',
+          `/api/campaigns/${cid}/events/page?limit=10&offset=0&type=LINK_CLICKED`,
+          { token: operatorToken },
+        );
+        assert.equal(eventsPageRes.status, 200, JSON.stringify(eventsPageRes.body));
+        assert.equal(eventsPageRes.body.total, 1);
+        assert.equal(eventsPageRes.body.items.length, 1);
+        assert.equal(eventsPageRes.body.items[0].type, 'LINK_CLICKED');
+        assert.ok(Array.isArray(eventsPageRes.body.items[0].credentials));
+        const eventsPageBadType = await api(
+          'GET',
+          `/api/campaigns/${cid}/events/page?type=NOT_A_TYPE`,
+          { token: operatorToken },
+        );
+        assert.equal(eventsPageBadType.status, 400);
+        const eventsPageBadOffset = await api(
+          'GET',
+          `/api/campaigns/${cid}/events/page?offset=-1`,
+          { token: operatorToken },
+        );
+        assert.equal(eventsPageBadOffset.status, 400);
         const userStats = await api(
           'GET',
           `/api/reports/user-stats?from=2000-01-01&to=2099-12-31&search=anna@example.org`,
@@ -2958,6 +3016,12 @@ async function main() {
         assert.ok(
           csvRes.text.includes(`"'=HYPERLINK(""http://x"")"`),
           'CSV должен префиксовать формулу апострофом и экранировать кавычки',
+        );
+        // v1.4.2: экспорт содержит groupNames и isActive для кругового импорта.
+        const csvHeader = (csvRes.text.split(/\r?\n/)[0] || '').replace(/^\uFEFF/, '');
+        assert.ok(
+          csvHeader.includes('groupNames') && csvHeader.includes('isActive'),
+          `в CSV-экспорте должны быть groupNames и isActive, получено: ${csvHeader}`,
         );
         assert.ok(
           await prisma.auditLog.findFirst({

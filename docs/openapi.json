@@ -1009,6 +1009,22 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "isActive",
+            "required": true,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "includeSubgroups",
+            "required": true,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -1056,7 +1072,40 @@
     "/api/employees/export.csv": {
       "get": {
         "operationId": "EmployeesController_exportCsv",
-        "parameters": [],
+        "parameters": [
+          {
+            "name": "search",
+            "required": true,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "groupId",
+            "required": true,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "isActive",
+            "required": true,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "includeSubgroups",
+            "required": true,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": ""
@@ -1283,6 +1332,35 @@
       "post": {
         "operationId": "EmployeesController_importCsv",
         "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "file"
+                ],
+                "properties": {
+                  "file": {
+                    "type": "string",
+                    "format": "binary",
+                    "description": "CSV-файл сотрудников (до 10 МБ)"
+                  },
+                  "syncGroups": {
+                    "type": "string",
+                    "enum": [
+                      "true",
+                      "false"
+                    ],
+                    "default": "false",
+                    "description": "false — группы из groupNames добавляются к существующим; true — заменяют список групп (только если колонка groupNames есть в файле; пустая ячейка очищает группы)"
+                  }
+                }
+              }
+            }
+          }
+        },
         "responses": {
           "201": {
             "description": ""
@@ -2362,6 +2440,58 @@
         },
         "tags": [
           "public-pages"
+        ]
+      }
+    },
+    "/api/campaigns/{campaignId}/events/page": {
+      "get": {
+        "operationId": "EventsController_page",
+        "parameters": [
+          {
+            "name": "campaignId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "required": true,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "offset",
+            "required": true,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "type",
+            "required": true,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "tags": [
+          "events"
         ]
       }
     },
@@ -3792,6 +3922,34 @@
     "/api/campaigns/{id}/archive": {
       "post": {
         "operationId": "CampaignsController_archive",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "tags": [
+          "campaigns"
+        ]
+      }
+    },
+    "/api/campaigns/{id}/unarchive": {
+      "post": {
+        "operationId": "CampaignsController_unarchive",
         "parameters": [
           {
             "name": "id",
@@ -5454,7 +5612,7 @@
   "info": {
     "title": "HowMuchIsTheFish API",
     "description": "REST API платформы учебных фишинговых кампаний",
-    "version": "1.4.1",
+    "version": "1.4.2",
     "contact": {}
   },
   "tags": [],

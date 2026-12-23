@@ -87,6 +87,10 @@ describe('CampaignsService — планировщик, follow-up, аудитор
         findUnique: jest.fn(),
         update: jest.fn(async ({ data }: any) => ({ id: 'rule1', ...data })),
       },
+      emailDispatchRetryRequest: {
+        findUnique: jest.fn().mockResolvedValue(null),
+        create: jest.fn(async ({ data }: any) => data),
+      },
     };
     mailer = {
       enqueueCampaign: jest.fn().mockResolvedValue({ enqueued: 1, skipped: 0 }),
@@ -169,6 +173,38 @@ describe('CampaignsService — планировщик, follow-up, аудитор
         expect.objectContaining({ archivedAt: expect.any(Date) }),
       );
     });
+
+    it('unarchive снимает archivedAt и пишет аудит; повтор идемпотентен без лишнего аудита', async () => {
+      prisma.campaign.findFirst.mockResolvedValue(
+        draftCampaign({
+          status: 'FINISHED',
+          archivedAt: new Date('2026-01-01T00:00:00Z'),
+        }),
+      );
+      const res: any = await service.unarchive('c1', 'admin-1', '10.0.0.1');
+      expect(res.archivedAt).toBeNull();
+      expect(prisma.campaign.update).toHaveBeenCalledWith({
+        where: { id: 'c1' },
+        data: { archivedAt: null },
+      });
+      expect(auth.audit).toHaveBeenCalledWith(
+        'admin-1',
+        'campaign.unarchived',
+        'Campaign',
+        'c1',
+        null,
+        '10.0.0.1',
+      );
+      auth.audit.mockClear();
+      prisma.campaign.update.mockClear();
+      prisma.campaign.findFirst.mockResolvedValue(
+        draftCampaign({ status: 'FINISHED', archivedAt: null }),
+      );
+      const again: any = await service.unarchive('c1', 'admin-1');
+      expect(again.archivedAt).toBeNull();
+      expect(prisma.campaign.update).not.toHaveBeenCalled();
+      expect(auth.audit).not.toHaveBeenCalled();
+    });
   });
 
   describe('аудитория и исключения', () => {
@@ -222,7 +258,10 @@ describe('CampaignsService — планировщик, follow-up, аудитор
   });
 
   describe('follow-up', () => {
-    it('создаёт правило с runAt = now + delayHours', async () => {
+    it('создаёт правило с runAt = now + delayHours для RUNNING и FINISHED', async () => {
+      prisma.campaign.findFirst.mockResolvedValue(
+        draftCampaign({ status: 'RUNNING' }),
+      );
       const rule = await service.createFollowUp(
         'c1',
         { audience: 'COMPROMISED', delayHours: 2, autoStart: true },
@@ -240,6 +279,47 @@ describe('CampaignsService — планировщик, follow-up, аудитор
         expect.anything(),
         undefined,
       );
+
+      prisma.campaign.findFirst.mockResolvedValue(
+        draftCampaign({ status: 'FINISHED' }),
+      );
+      await expect(
+        service.createFollowUp(
+          'c1',
+          { audience: 'ALL', delayHours: 1 },
+          'admin-1',
+        ),
+      ).resolves.toMatchObject({ audience: 'ALL' });
+    });
+
+    it('отклоняет создание правила для DRAFT и SCHEDULED без записи в БД', async () => {
+      for (const status of ['DRAFT', 'SCHEDULED']) {
+        prisma.campaign.findFirst.mockResolvedValue(draftCampaign({ status }));
+        prisma.followUpRule.create.mockClear();
+        await expect(
+          service.createFollowUp('c1', { audience: 'ALL' }, 'admin-1'),
+        ).rejects.toThrow(BadRequestException);
+        await expect(
+          service.createFollowUp('c1', { audience: 'ALL' }, 'admin-1'),
+        ).rejects.toThrow('RUNNING/FINISHED');
+        expect(prisma.followUpRule.create).not.toHaveBeenCalled();
+      }
+    });
+
+    it('materializeFollowUp не срабатывает на незавершённом родителе', async () => {
+      prisma.followUpRule.findUnique.mockResolvedValue({
+        id: 'rule1',
+        status: 'PENDING',
+        audience: 'ALL',
+        contentMode: 'same',
+        autoStart: false,
+        delayHours: 1,
+        parentCampaign: draftCampaign({ id: 'parent1', status: 'RUNNING' }),
+      });
+      const child = await service.materializeFollowUp('rule1');
+      expect(child).toBeNull();
+      expect(prisma.campaign.create).not.toHaveBeenCalled();
+      expect(prisma.followUpRule.update).not.toHaveBeenCalled();
     });
 
     it('COMPROMISED: дочерняя кампания создаётся с целями по кликнувшим/отправившим форму, autoStart запускает её', async () => {
@@ -336,7 +416,7 @@ describe('CampaignsService — планировщик, follow-up, аудитор
       );
     });
 
-    it('tick материализует созревшие правила', async () => {
+    it('tick материализует созревшие правила только завершённого родителя', async () => {
       prisma.followUpRule.findMany.mockResolvedValue([{ id: 'rule1' }]);
       const matSpy = jest
         .spyOn(service, 'materializeFollowUp')
@@ -344,6 +424,114 @@ describe('CampaignsService — планировщик, follow-up, аудитор
       const res = await service.tick();
       expect(res.followUps).toBe(1);
       expect(matSpy).toHaveBeenCalledWith('rule1');
+      expect(prisma.followUpRule.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            status: 'PENDING',
+            parentCampaign: { status: 'FINISHED' },
+          }),
+        }),
+      );
+    });
+  });
+
+  describe('retryDispatchesBatch', () => {
+    beforeEach(() => {
+      prisma.campaign.findFirst.mockResolvedValue(
+        draftCampaign({ status: 'RUNNING' }),
+      );
+      prisma.emailDispatchRetryRequest.findUnique.mockResolvedValue(null);
+      prisma.emailDispatchRetryRequest.create.mockImplementation(
+        async ({ data }: any) => data,
+      );
+    });
+
+    it('ограничивает requestedIds первой 500 и возвращает remaining без отрицательных skipped', async () => {
+      const requestedIds = Array.from({ length: 620 }, (_, i) =>
+        String(i).padStart(4, '0'),
+      );
+      prisma.emailDispatch.findMany.mockResolvedValue([
+        { id: '0000', state: 'FAILED' },
+        { id: '0001', state: 'UNCERTAIN' },
+        { id: '0002', state: 'SENT' },
+      ]);
+      prisma.emailDispatch.count.mockResolvedValue(17);
+      mailer.retryDispatch.mockResolvedValue({ retried: true });
+      const res: any = await service.retryDispatchesBatch(
+        'c1',
+        { requestId: 'r1', dispatchIds: requestedIds },
+        'admin-1',
+      );
+      const arg = prisma.emailDispatch.findMany.mock.calls.at(-1)[0];
+      expect(arg.take).toBe(500);
+      expect(arg.where.id.in).toHaveLength(500);
+      expect(arg.where.id.in[499]).toBe('0499');
+      expect(res.requested).toBe(500);
+      expect(res.retried).toBe(2);
+      expect(res.skipped).toBe(498);
+      expect(res.remaining).toBe(17);
+      expect(res.retried + res.skipped).toBeLessThanOrEqual(res.requested);
+    });
+
+    it('без dispatchIds выбирает FAILED/UNCERTAIN с take 500 и считает remaining', async () => {
+      prisma.emailDispatch.findMany.mockResolvedValue([
+        { id: 'd1', state: 'FAILED' },
+      ]);
+      prisma.emailDispatch.count.mockResolvedValue(4);
+      mailer.retryDispatch.mockResolvedValue({ retried: true });
+      const res: any = await service.retryDispatchesBatch(
+        'c1',
+        { requestId: 'r2' },
+        'admin-1',
+      );
+      const arg = prisma.emailDispatch.findMany.mock.calls.at(-1)[0];
+      expect(arg.take).toBe(500);
+      expect(arg.where).toEqual({
+        campaignId: 'c1',
+        state: { in: ['FAILED', 'UNCERTAIN'] },
+      });
+      expect(res).toMatchObject({
+        requested: 1,
+        retried: 1,
+        skipped: 0,
+        remaining: 4,
+      });
+    });
+
+    it('повтор с тем же requestId возвращает сохранённый результат и нормализует remaining', async () => {
+      prisma.emailDispatch.findMany.mockResolvedValue([
+        { id: 'd1', state: 'FAILED' },
+      ]);
+      prisma.emailDispatch.count.mockResolvedValue(2);
+      mailer.retryDispatch.mockResolvedValue({ retried: true });
+      const first: any = await service.retryDispatchesBatch(
+        'c1',
+        { requestId: 'r3', dispatchIds: ['d1'] },
+        'admin-1',
+      );
+      expect(first.remaining).toBe(2);
+      expect(prisma.emailDispatchRetryRequest.create).toHaveBeenCalled();
+
+      const savedData =
+        prisma.emailDispatchRetryRequest.create.mock.calls.at(-1)[0].data;
+      prisma.emailDispatchRetryRequest.findUnique.mockResolvedValue({
+        fingerprint: savedData.fingerprint,
+        result: {
+          requestId: 'old',
+          requested: 1,
+          retried: 1,
+          skipped: 0,
+          dispatchIds: ['d1'],
+        },
+      });
+      prisma.emailDispatch.findMany.mockClear();
+      const replay: any = await service.retryDispatchesBatch(
+        'c1',
+        { requestId: 'r3', dispatchIds: ['d1'] },
+        'admin-1',
+      );
+      expect(replay).toMatchObject({ requestId: 'old', remaining: 0 });
+      expect(prisma.emailDispatch.findMany).not.toHaveBeenCalled();
     });
   });
 
@@ -611,6 +799,57 @@ describe('CampaignsService — планировщик, follow-up, аудитор
       expect(res.pendingDispatches).toBe(2);
     });
 
+    it('stats: уникальные цели открытий/кликов/жалоб и прежние поля событий', async () => {
+      prisma.campaign.findFirst.mockResolvedValue({ id: 'c1' });
+      prisma.campaignEvent.groupBy.mockResolvedValue([
+        { type: 'EMAIL_SENT', _count: { _all: 10 } },
+        { type: 'EMAIL_OPENED', _count: { _all: 8 } },
+        { type: 'LINK_CLICKED', _count: { _all: 5 } },
+        { type: 'FORM_SUBMITTED', _count: { _all: 3 } },
+        { type: 'REPORTED_PHISHING', _count: { _all: 2 } },
+      ]);
+      prisma.emailDispatch.count.mockResolvedValue(0);
+      prisma.campaignEvent.count.mockResolvedValue(10);
+      prisma.campaignTarget.count.mockImplementation(async ({ where }: any) => {
+        if (!where.events && !where.notifiedAt) return 20;
+        if (where.events?.some?.credentials) return 4;
+        if (where.notifiedAt) return 6;
+        const type = where.events?.some?.type;
+        if (type === 'FORM_SUBMITTED') return 3;
+        if (type === 'EMAIL_OPENED') return 7;
+        if (type === 'LINK_CLICKED') return 4;
+        if (type === 'REPORTED_PHISHING') return 2;
+        return 0;
+      });
+      const res = await service.stats('c1');
+      expect(res).toMatchObject({
+        totalTargets: 20,
+        sent: 10,
+        opened: 8,
+        clicked: 5,
+        submitted: 3,
+        submittedTargets: 3,
+        notifiedTargets: 6,
+        openedTargets: 7,
+        clickedTargets: 4,
+        reportedPhishingTargets: 2,
+        reportedPhishing: 2,
+        compromised: 4,
+      });
+      expect(prisma.campaignTarget.count).toHaveBeenCalledWith({
+        where: { campaignId: 'c1', events: { some: { type: 'EMAIL_OPENED' } } },
+      });
+      expect(prisma.campaignTarget.count).toHaveBeenCalledWith({
+        where: { campaignId: 'c1', events: { some: { type: 'LINK_CLICKED' } } },
+      });
+      expect(prisma.campaignTarget.count).toHaveBeenCalledWith({
+        where: {
+          campaignId: 'c1',
+          events: { some: { type: 'REPORTED_PHISHING' } },
+        },
+      });
+    });
+
     it('stats: 404 для несуществующей кампании', async () => {
       prisma.campaign.findFirst.mockResolvedValue(null);
       await expect(service.stats('missing')).rejects.toThrow(NotFoundException);
@@ -690,6 +929,7 @@ describe('CampaignsService — планировщик, follow-up, аудитор
             clicked: true,
             submitted: false,
             reported: false,
+            sent: false,
           },
         },
       ]);
@@ -721,6 +961,7 @@ describe('CampaignsService — планировщик, follow-up, аудитор
       expect(activityArg.where.campaignId).toBe('c1');
       expect(activityArg.where.targetId).toEqual({ in: ['t1'] });
       expect(activityArg.where.type.in).toEqual([
+        'EMAIL_SENT',
         'EMAIL_OPENED',
         'LINK_CLICKED',
         'FORM_SUBMITTED',
