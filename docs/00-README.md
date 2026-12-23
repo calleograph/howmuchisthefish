@@ -23,7 +23,7 @@
 | [open-questions.md](open-questions.md) | Открытые вопросы владельцу Q-01…Q-10 (Q-02 закрыт; новый Q-10 — клонирование/бренды) | ✅ актуален |
 | [risk-register.md](risk-register.md) | Риски и митигации (R-01…R-34; R-31 обновлён в v1.4) | ✅ актуален (остаточные риски — `V1.4_LOG.md`) |
 | [finalization-plan.md](finalization-plan.md) / [FINALIZATION_LOG.md](FINALIZATION_LOG.md) | План и журнал финализации v1.0 (исторический; живой restore в §3.5) | ⚠️ исторический |
-| [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md) | Чек-лист выпуска v1.4.1 (актуальный); v1.4.0/v1.3/v1.2/v1.0 — история | ✅ актуален (v1.4.1) |
+| [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md) | Чек-лист выпуска v1.4.2 (актуальный); v1.4.1/v1.4.0/v1.3/v1.2/v1.0 — история | ✅ актуален (v1.4.2) |
 | [V1.2_FINAL_REPORT.md](V1.2_FINAL_REPORT.md) | Итоговый отчёт v1.2: результаты проверок, нагрузка, релиз, стенд | ✅ актуален |
 | [FINAL_REPORT.md](FINAL_REPORT.md) | Отчёт финализации v1.0 | ⚠️ исторический |
 | [RECON_APPLICATION_LOG.md](RECON_APPLICATION_LOG.md) | Журнал применения разведки: этапы, решения, коммиты | ⚠️ исторический |
