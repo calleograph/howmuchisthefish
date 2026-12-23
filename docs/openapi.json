@@ -5649,7 +5649,7 @@
   "info": {
     "title": "HowMuchIsTheFish API",
     "description": "REST API платформы учебных фишинговых кампаний",
-    "version": "1.4.3",
+    "version": "1.4.4",
     "contact": {}
   },
   "tags": [],
