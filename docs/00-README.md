@@ -1,12 +1,16 @@
-# Документация HowMuchIsTheFish v1.4
+# Документация HowMuchIsTheFish
 
-Оглавление и статус документов (обновлено 22.12.2026). Версия продукта в `VERSION`/`package.json` — 1.4.0 (самоанализ, данные, скорость и чистота UI); фактические изменения и проверки — `V1.4_SELF_ANALYSIS.md`, `V1.4_LOG.md`, `V1.4_FINAL_REPORT.md`; история v1.3 — `V1.3_UX_AUDIT.md`, `V1.3_LOG.md`, `V1.3_FINAL_REPORT.md`; v1.2 — `V1.2_LOG.md`, `V1.2_FINAL_REPORT.md`.
+Оглавление и статус документов (обновлено 23.12.2026). Актуальная версия продукта в `VERSION`/`package.json` — **1.4.1** (исправление показателей «Обзора» и срезов групп, гейтинг вкладок настроек по правам, закрытие high-advisories `domutils` и `parse5`, переработанные руководства и Wiki со снимками интерфейса).
+
+- **Точка входа для пользователей и администраторов:** [README.md](../README.md) и [GitHub Wiki](https://github.com/calleograph/howmuchisthefish/wiki). Исходники Wiki хранятся в репозитории в каталоге `../wiki/` (24 публичные страницы, 17 снимков интерфейса в `../wiki/images/`, редакционный стандарт и метаданные — в `../wiki/_meta/`), публикуются скриптом `./scripts/publish-wiki.sh` с проверкой `./scripts/check_wiki.py`.
+- **Журнал изменений:** [CHANGELOG.md](../CHANGELOG.md) (раздел `[1.4.1]` и `[1.4.0]`).
+- **История релизов:** v1.4.0 — `V1.4_SELF_ANALYSIS.md`, `V1.4_LOG.md`, `V1.4_FINAL_REPORT.md`; v1.3 — `V1.3_UX_AUDIT.md`, `V1.3_LOG.md`, `V1.3_FINAL_REPORT.md`; v1.2 — `V1.2_LOG.md`, `V1.2_FINAL_REPORT.md`. Документы внутренних циклов v1.1–v1.4.0 ниже сохранены как исторический архив — при расхождении формулировок ориентируйтесь на раздел «Эксплуатационная документация» (актуализирована под 1.4.1), Wiki и `CHANGELOG.md`.
 
 ## Основные документы
 
 | Документ | Содержание | Статус |
 |---|---|---|
-| [requirements.md](requirements.md) | Реестр функций legacy-продукта (приоритеты must/should/could/drop), статусы v1.2 и коллизии ID | ✅ актуален |
+| [requirements.md](requirements.md) | Реестр функций продукта (приоритеты must/should/could/drop), статусы v1.2 и коллизии ID | ⚠️ исторический реестр v1.2 |
 | [feature-matrix.md](feature-matrix.md) | Матрица «функция → статус → решение», улучшения v1.1/v1.2 | ✅ актуален |
 | [deviations.md](deviations.md) | Осознанные отклонения D-01…D-36, решения v1.2, объединение D-24→D-19 | ✅ актуален |
 | [architecture.md](architecture.md) | Архитектура (C4-диаграммы Mermaid), модули и потоки v1.1–v1.2, безопасность, деплой | ✅ актуален |
@@ -19,7 +23,7 @@
 | [open-questions.md](open-questions.md) | Открытые вопросы владельцу Q-01…Q-10 (Q-02 закрыт; новый Q-10 — клонирование/бренды) | ✅ актуален |
 | [risk-register.md](risk-register.md) | Риски и митигации (R-01…R-34; R-31 обновлён в v1.4) | ✅ актуален (остаточные риски — `V1.4_LOG.md`) |
 | [finalization-plan.md](finalization-plan.md) / [FINALIZATION_LOG.md](FINALIZATION_LOG.md) | План и журнал финализации v1.0 (исторический; живой restore в §3.5) | ⚠️ исторический |
-| [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md) | Чек-лист выпуска v1.4.0 (актуальный); v1.3/v1.2/v1.0 — история | ✅ актуален (v1.4) |
+| [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md) | Чек-лист выпуска v1.4.1 (актуальный); v1.4.0/v1.3/v1.2/v1.0 — история | ✅ актуален (v1.4.1) |
 | [V1.2_FINAL_REPORT.md](V1.2_FINAL_REPORT.md) | Итоговый отчёт v1.2: результаты проверок, нагрузка, релиз, стенд | ✅ актуален |
 | [FINAL_REPORT.md](FINAL_REPORT.md) | Отчёт финализации v1.0 | ⚠️ исторический |
 | [RECON_APPLICATION_LOG.md](RECON_APPLICATION_LOG.md) | Журнал применения разведки: этапы, решения, коммиты | ⚠️ исторический |
@@ -52,16 +56,23 @@
 | [V1.4_LOG.md](V1.4_LOG.md) | Журнал v1.4: исполнители, независимая проверка, ревью, исправления, выпуск, стенд | ✅ актуален |
 | [V1.4_FINAL_REPORT.md](V1.4_FINAL_REPORT.md) | Итоговый отчёт v1.4: проверки, нагрузка, PR/Release/GHCR, стенд 192.168.1.107 | ✅ актуален |
 
-## Эксплуатационная документация
+## Эксплуатационная документация (актуализирована под v1.4.1)
 
-| Документ | Статус |
-|---|---|
-| [OPERATIONS.md](OPERATIONS.md) | ✅ эксплуатация v1.2: обновление, бэкапы/RPO/RTO/restore-drill/offsite, мониторинг/health 503, инциденты, секреты/ротация, OIDC/SMTP-TLS, GeoIP-база, предупреждение/уведомления, масштабирование и HA |
-| [INSTALL.md](INSTALL.md) | ✅ обновлён под v1.2 (`install.sh`, этапы `backup`/secrets, `/warning/*` в прокси, OIDC/Dex, SMTP-TLS, настройки курса/предупреждения) |
-| [SECURITY.md](SECURITY.md) | ✅ обновлён под v1.2 (доступ `/lp` по токену, скрапер, SSRF/CSV, health/бэкапы) |
-| [CONFIGURATION.md](CONFIGURATION.md) | ✅ актуален для v1.2 (переменные, CORS same-origin, OIDC без SAML, опциональный `CREDENTIAL_ENCRYPTION_KEY`, `INTEGRATIONS_ALLOWED_HOSTS`, `SCREENSHOT_INTERNAL_TOKEN`, бэкапы) |
-| [ADMIN_GUIDE.md](ADMIN_GUIDE.md), [USER_GUIDE.md](USER_GUIDE.md) | ⚠️ частично устарели (интерфейс v1.0–v1.2 расширен: пользователи, аудит, интеграции, безопасность, доставка, сотрудники) |
-| [BACKUP_RESTORE.md](BACKUP_RESTORE.md), [UPDATE.md](UPDATE.md), [SMTP_SETUP.md](SMTP_SETUP.md), [SYSTEM_REQUIREMENTS.md](SYSTEM_REQUIREMENTS.md) | ⚠️ в основном актуальны; скрипты backup/restore/update синхронизированы в v1.0/v1.2 |
+Эти руководства переработаны под версию 1.4.1, сверены с кодом и названиями элементов интерфейса, с правами ролей и скриптами:
+
+| Документ | Содержание | Статус |
+|---|---|---|
+| [INSTALL.md](INSTALL.md) | Установка на чистый сервер: подготовка, `.env`, этапы `install.sh`, `TLS_MODE` (`caddy`/`external`), reverse-proxy, OIDC, `install.sh --dry-run` | ✅ переработан в v1.4.1 |
+| [SYSTEM_REQUIREMENTS.md](SYSTEM_REQUIREMENTS.md) | Минимальные и рекомендуемые CPU/RAM/диск для пилота и рабочего контура, требования к SMTP, БД и сети | ✅ переработан в v1.4.1 |
+| [UPDATE.md](UPDATE.md) | Обновление из интерфейса через root-helper и вручную, этапы и автооткат (`apply_update.sh`), миграции `prisma migrate deploy`, откат | ✅ переработан в v1.4.1 |
+| [BACKUP_RESTORE.md](BACKUP_RESTORE.md) | Шифрованные бэкапы, ключ `/var/lib/howmuchisthefish/backup.key`, `verify-backup.sh`, `restore.sh` (включая флаг `--keep-env` с v1.4.1), безопасный restore-drill и RPO/RTO | ✅ переработан в v1.4.1, drill проверен живым прогоном |
+| [ADMIN_GUIDE.md](ADMIN_GUIDE.md) | Руководство администратора: роли и права (4 роли), настройки и скрытие вкладок по правам, SMTP, доставка и сверка, интеграции, обновление | ✅ переработан в v1.4.1 |
+| [USER_GUIDE.md](USER_GUIDE.md) | Руководство оператора/сотрудника: сотрудники и группы, шаблоны и страницы, мастер кампании, события, аналитика, публичный путь сотрудника | ✅ переработан в v1.4.1 |
+| [SECURITY.md](SECURITY.md) | Модель угроз и защита: RBAC, сессии, TOTP/OIDC (включая различие MFA при SSO), ключи `APP_MASTER_KEY`/`CREDENTIAL_ENCRYPTION_KEY`, формы, скрапер, зависимости (0 high/critical на 23.12.2026, 46 moderate) | ✅ обновлён в v1.4.1 |
+| [OPERATIONS.md](OPERATIONS.md) | Эксплуатационный runbook: мониторинг `/health` и `/metrics`, бэкапы/offsite/restore-drill с `--keep-env`, инциденты (429, SMTP, OIDC, помощник обновлений), ротация секретов (D-22), GeoIP | ✅ обновлён в v1.4.1 |
+| [CONFIGURATION.md](CONFIGURATION.md) | Справочник переменных окружения (`deployment/.env.example`), CORS, OIDC, `CREDENTIAL_ENCRYPTION_KEY`, `INTEGRATIONS_ALLOWED_HOSTS`, `METRICS_TOKEN` | ✅ актуален (см. также Wiki «Конфигурация и эксплуатация») |
+| [SMTP_SETUP.md](SMTP_SETUP.md) | Подключение SMTP-профилей, порты/TLS (`secure`, STARTTLS `requireTLS`), лимиты и повторы | ✅ актуален (см. также Wiki «SMTP и доставка писем») |
+| [openapi.json](openapi.json) | OpenAPI-спецификация версии `1.4.1` (генерируется `npm run openapi` в `backend/`); публичные `/lp`, `/warning`, `/q`, `/t` вне префикса `/api` | ✅ сгенерирован из v1.4.1 |
 
 ## Архив (устаревшие документы)
 
@@ -76,13 +87,13 @@
 
 - [README.md](../README.md) — обзор и быстрый старт
 - [CHANGELOG.md](../CHANGELOG.md) — история версий
-- [VERSION](../VERSION) — текущая версия (bump до 1.2.0 — V12-13)
+- [VERSION](../VERSION) — текущая версия (`1.4.1`)
 - [PROJECT.md](../PROJECT.md) / [HISTORY.md](../HISTORY.md) — исторические журналы предыдущих итераций (v0.3–0.4)
-- [deviations.md](deviations.md) — что и почему не перенесено из StopPhish
+- [deviations.md](deviations.md) — осознанные отклонения D-01…D-36 и границы продукта
 
 ## Быстрые ссылки
 
 - Локальный запуск: `docker compose up -d --build` в корне репозитория.
 - Production: `./scripts/install.sh` (см. `INSTALL.md`).
 - API: `/api/docs` (Swagger UI) и `docs/openapi.json`.
-- Тесты: `cd backend && npm test`, `npm run test:e2e` (нужен PostgreSQL), `cd frontend && npm run build`, `cd screenshot-service && npm test`; результаты прогонов v1.2 — `V1.2_LOG.md`.
+- Тесты: `cd backend && npm test`, `npm run test:e2e` (нужен PostgreSQL), `cd frontend && npm run build`, `cd screenshot-service && npm test`; актуальные на v1.4.1 результаты: unit 41 набор / 384 теста, e2e — 37 сценариев.

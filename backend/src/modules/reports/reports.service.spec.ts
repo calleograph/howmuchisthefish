@@ -81,17 +81,20 @@ describe('ReportsService — срезы group-stats и user-stats (V12-11)', () 
             { id: 'e2', isActive: true, groups: [{ groupId: 'g3' }] },
             { id: 'e3', isActive: false, groups: [{ groupId: 'g2' }] },
             { id: 'e4', isActive: true, groups: [{ groupId: 'g4' }] },
-            { id: 'e5', isActive: true, groups: [] },
+            { id: 'e5', isActive: true, groups: [{ groupId: 'g2' }] },
           ]),
         },
         $queryRaw: jest.fn().mockImplementation((query: any) => {
           const sql: string = query.sql;
-          if (sql.includes('"incidentTargets"')) {
+          if (
+            sql.includes('AS "incidents"') &&
+            sql.includes('GROUP BY t."employeeId"')
+          ) {
             return Promise.resolve([
-              { employeeId: 'e1', incidents: 1n, incidentTargets: 1n },
-              { employeeId: 'e2', incidents: 1n, incidentTargets: 1n },
-              { employeeId: 'e3', incidents: 1n, incidentTargets: 1n },
-              { employeeId: 'e4', incidents: 1n, incidentTargets: 1n },
+              { employeeId: 'e1', incidents: 1n },
+              { employeeId: 'e2', incidents: 1n },
+              { employeeId: 'e3', incidents: 1n },
+              { employeeId: 'e4', incidents: 1n },
             ]);
           }
           if (sql.includes('"prevTargetIds"')) {
@@ -118,33 +121,35 @@ describe('ReportsService — срезы group-stats и user-stats (V12-11)', () 
         to: '2026-12-31T23:59:59.999Z',
       });
       expect(res.items.map((r: any) => r.groupName)).toEqual([
-        'Отдел продаж',
-        'Продажи',
         'Глубина',
         'ИТ',
+        'Продажи',
+        'Отдел продаж',
       ]);
       const root = res.items.find((r: any) => r.groupId === 'g1');
+      // В поддереве 3 активных (e1,e2,e5), инциденты у 2 (e1,e2): rate 66.7%;
+      // incidents — пары сотрудник+кампания (включая неактивного e3).
       expect(root).toEqual({
         groupId: 'g1',
         groupName: 'Продажи',
         parentGroupId: null,
-        activeMembers: 2,
-        incidentTargets: 3,
+        activeMembers: 3,
+        incidentTargets: 2,
         incidents: 3,
-        rate: 150,
-        prevRate: 50,
-        delta: 100,
+        rate: 66.7,
+        prevRate: 33.3,
+        delta: 33.4,
         share: 60,
       });
       const mid = res.items.find((r: any) => r.groupId === 'g2');
       expect(mid).toMatchObject({
         parentGroupId: 'g1',
-        activeMembers: 1,
-        incidentTargets: 2,
+        activeMembers: 2,
+        incidentTargets: 1,
         incidents: 2,
-        rate: 200,
+        rate: 50,
         prevRate: 0,
-        delta: 200,
+        delta: 50,
         share: 40,
       });
       const leaf = res.items.find((r: any) => r.groupId === 'g4');
@@ -167,10 +172,10 @@ describe('ReportsService — срезы group-stats и user-stats (V12-11)', () 
       expect(res.totalIncidents).toBe(5);
       const root = res.items.find((r: any) => r.groupId === 'g1');
       expect(root).toMatchObject({
-        activeMembers: 2,
-        incidentTargets: 3,
+        activeMembers: 3,
+        incidentTargets: 2,
         incidents: 3,
-        rate: 150,
+        rate: 66.7,
         prevRate: 0,
         delta: 0,
         share: 60,
@@ -604,5 +609,80 @@ describe('ReportsService — срезы group-stats и user-stats (V12-11)', () 
       await expect(service.compareCampaigns()).resolves.toEqual([]);
       expect(prisma.campaignEvent.groupBy).not.toHaveBeenCalled();
     });
+  });
+});
+
+describe('ReportsService.overview — unique submitters vs credential capture (v1.4.1)', () => {
+  it('возвращает submittedEmployees из SQL и сохраняет compromised/submitted раздельно', async () => {
+    const prisma: any = {
+      campaign: {
+        count: jest.fn().mockResolvedValue(4),
+        findFirst: jest
+          .fn()
+          .mockResolvedValue({ createdAt: new Date('2026-01-01') }),
+      },
+      employee: { count: jest.fn().mockResolvedValue(120) },
+      group: { count: jest.fn().mockResolvedValue(10) },
+      campaignTarget: { count: jest.fn().mockResolvedValue(0) },
+      campaignEvent: {
+        groupBy: jest.fn().mockResolvedValue([
+          { type: 'EMAIL_SENT', _count: 300 },
+          { type: 'FORM_SUBMITTED', _count: 42 },
+        ]),
+      },
+      $queryRaw: jest.fn().mockResolvedValue([{ count: 19 }]),
+    };
+    const service = new ReportsService(prisma);
+    const res = await service.overview(
+      new Date('2026-12-01T00:00:00.000Z'),
+      new Date('2026-12-22T23:59:59.999Z'),
+    );
+    expect(res.events.submitted).toBe(42);
+    expect(res.events.compromised).toBe(0);
+    expect(res.events.submittedEmployees).toBe(19);
+    expect(prisma.$queryRaw).toHaveBeenCalledTimes(1);
+  });
+  it('overview, timeline, userStats и groupStats исключают мягко удалённые кампании (v1.4.1)', async () => {
+    const prisma: any = {
+      campaign: {
+        count: jest.fn().mockResolvedValue(0),
+        findFirst: jest
+          .fn()
+          .mockResolvedValue({ createdAt: new Date('2026-01-01') }),
+      },
+      employee: {
+        count: jest.fn().mockResolvedValue(0),
+        findMany: jest.fn().mockResolvedValue([]),
+      },
+      group: {
+        count: jest.fn().mockResolvedValue(0),
+        findMany: jest.fn().mockResolvedValue([]),
+      },
+      campaignTarget: { count: jest.fn().mockResolvedValue(0) },
+      campaignEvent: { groupBy: jest.fn().mockResolvedValue([]) },
+      $queryRaw: jest.fn().mockResolvedValue([]),
+    };
+    const service = new ReportsService(prisma);
+    await service.overview(undefined, undefined);
+    await service.timeline(undefined, null, null);
+    const range = { from: '2026-12-01', to: '2026-12-22' };
+    await service.userStats(range);
+    await service.groupStats(range);
+
+    expect(prisma.campaign.count).toHaveBeenCalledWith({
+      where: { deletedAt: null },
+    });
+    expect(prisma.campaignEvent.groupBy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          campaign: { deletedAt: null },
+        }),
+      }),
+    );
+    const sqlCalls = prisma.$queryRaw.mock.calls.map(([q]: any[]) => q.sql);
+    expect(sqlCalls.length).toBe(8); // submittedEmployees + timeline + groupStats(3) + userStats(3)
+    for (const sql of sqlCalls) {
+      expect(sql).toContain('c."deletedAt" IS NULL');
+    }
   });
 });

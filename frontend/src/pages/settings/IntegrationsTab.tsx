@@ -115,14 +115,22 @@ const ODATA_TEMPLATE = JSON.stringify(
 )
 
 export function IntegrationsTab() {
+  const { hasPermission } = useAuth()
+  const canTokens = hasPermission('apikeys:manage')
+  const [tab, setTab] = useState(canTokens ? 'tokens' : 'webhooks')
+  const activeTab = tab === 'tokens' && !canTokens ? 'webhooks' : tab
   return (
-    <Tabs defaultValue="tokens">
+    <Tabs value={activeTab} onValueChange={(v) => setTab(typeof v === 'string' ? v : 'webhooks')}>
       <TabsList>
-        <TabsTrigger value="tokens">API-токены</TabsTrigger>
+        {canTokens && <TabsTrigger value="tokens">API-токены</TabsTrigger>}
         <TabsTrigger value="webhooks">Вебхуки</TabsTrigger>
         <TabsTrigger value="sync">Синхронизация</TabsTrigger>
       </TabsList>
-      <TabsContent value="tokens"><ApiTokensSection /></TabsContent>
+      {canTokens && (
+        <TabsContent value="tokens">
+          <ApiTokensSection />
+        </TabsContent>
+      )}
       <TabsContent value="webhooks"><WebhooksSection /></TabsContent>
       <TabsContent value="sync"><SyncSection /></TabsContent>
     </Tabs>

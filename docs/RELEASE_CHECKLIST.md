@@ -1,3 +1,41 @@
+# Чек-лист выпуска v1.4.1
+
+**Дата:** 23.12.2026. **Ветка:** `feat/docs-v1.4.1` → PR в `main` → тег `v1.4.1`.
+`[x]` — проверено до открытия PR; остальные пункты закрываются после публикации, обновления стенда и публикации Wiki.
+
+## 1. Код, скрипты и проверки
+
+- [x] Backend: `npx tsc --noEmit`, `npm run lint`, `npm run build` — чисто
+- [x] Backend unit: `agent-build npm test -- --runInBand` — **41 suites / 384 tests passed** (новые: метрики охвата/`submittedEmployees`/групп, `liveCampaignSql()` по всем 8 сырым запросам, редирект OIDC callback `mfaPending` → `/security`)
+- [x] Backend e2e (`hmf_e2e`): **37 сценариев passed** после всех правок метрик и ролей
+- [x] `docs/openapi.json` перегенерирован: `info.version=1.4.1`, 143 пути, diff только в `version`
+- [x] Frontend: `tsc --noEmit`, `tsc -b`, `npm run build` — чисто (`oxlint` без ошибок)
+- [x] Screenshot-service: `node --test` — `fail 0`
+- [x] Shell: `bash -n` всех `scripts/**/*.sh`, `tests/scripts/test_prereqlib.sh` — passed
+- [x] `restore.sh --keep-env` проверен **живым прогоном** в отдельном compose-проекте (`hmf-selftest-drill`, отдельные каталог и порты): `env.backup` из архива с чужим `COMPOSE_PROJECT_NAME` не применён, дамп и хранилище развёрнуты в учебные тома, `prisma migrate deploy` (12 миграций) прошёл, оба `/health` 200, учебные ресурсы удалены, dev-проект не затронут
+- [x] `scripts/publish-wiki.sh` проверен на локальном bare-репозитории: удаляет чужие верхнеуровневые `.md`-symlink до `cp` (эксплойт-тест с внешним файлом-канарейкой прошёл, цель symlink не перезаписана), не публикует `_meta`, отдаёт 17 изображений в `master`
+- [x] `scripts/ci/private_data_scan.sh`, `python3 scripts/check_wiki.py` (24 публичные страницы, `_Sidebar`, ссылки, изображения, README) — passed
+- [x] `npm audit --omit=dev --audit-level=high`: backend **0 high / 0 critical** (46 moderate, R-04), frontend **0**
+- [x] Версия согласована: `VERSION` = `CHANGELOG.md` (`## [1.4.1] — 2026-12-23`) = `backend/frontend/screenshot-service package.json` + lock = `1.4.1`
+- [x] Независимое ревью кода и скриптов (reviewer): P1 нет; P2 (symlink в `publish-wiki.sh`, знаменатель счётчика уведомлений при `CLICKED`) и P3 (текст аудитории) исправлены и перепроверены
+- [x] Фактчекинг всех 24 статей Wiki по коду двумя независимыми проверяющими + вычитка ведущим; исправлены расхождения в механике `/t/redirect` и post-actions, nonce `/t/credential` без ключа, экспорте значений в CSV ленты, `is_version_newer`, белом списке root-helper, `contentMode`, геометрии `/q` против `/warning` и бейджах/подписях снимков
+
+## 2. Живой UI (dev-стек на коде v1.4.1)
+
+- [x] Dev-стек пересобран (`agent-build docker compose up -d --build`), `/health` 200, контейнеры healthy
+- [x] `agent-browser` 1440×900 (изолированная сессия): ADMIN видит 6 вкладок настроек; подсказка «Доп. поля» показывает `{{costCenter}}`; «Обзор» ссылается `?all=1&filter=submitted`
+- [x] `agent-browser` VIEWER: в меню нет «Пользователи»/«Журнал аудита»; в «Настройках» нет «Обслуживание»/«Обновление»; `/settings?tab=update` открывает «Систему»; в «Интеграциях» открываются «Вебхуки» (active), «API-токены» нет; «Синхронизация» на месте
+- [x] 390×844: `/`, `/settings?tab=integrations`, `/campaigns` — `scrollWidth == innerWidth == 390` (без горизонтального скролла), консоль без ошибок
+
+## 3. Выпуск, стенд и публичная Wiki (фиксируется после выполнения)
+
+- [ ] PR в `main` смержен после зелёного CI (14 проверок GitHub Actions + GitGuardian), тег `v1.4.1`
+- [ ] `release.yml` (`ci-gate` → `build-and-push` → `github-release`) зелёный: Release `v1.4.1` создан из CHANGELOG, образы GHCR `1.4.1` и `latest` опубликованы
+- [ ] Стенд `192.168.1.107` обновлён до v1.4.1: бэкапы до и после (`verify-backup.sh` = 0), `prisma migrate deploy`, `/health` 200, проверка ролей и метрик в браузере на 1440×900 и 390×844, `check_update.sh`
+- [ ] Публичная GitHub Wiki опубликована (`publish-wiki.sh --yes`): 24 страницы и 17 изображений, проверка публичного отображения и загрузки картинок по HTTPS на 1440 и 390 px, заполнен блок публикации в `wiki/_meta/Проверка-страниц.md`
+
+---
+
 # Чек-лист выпуска v1.4.0
 
 **Дата:** 22.12.2026. **Ветка:** `feat/v1.4` → PR в `main` → тег `v1.4.0`.

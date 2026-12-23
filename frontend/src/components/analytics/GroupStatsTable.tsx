@@ -13,9 +13,9 @@ import { formatNumber, formatPercent, PAGE_SIZE } from './stats-format'
 const COLUMNS: { key: GroupStatSortBy; label: string; hint?: string }[] = [
   { key: 'groupName', label: 'Группа' },
   { key: 'activeMembers', label: 'Активные участники' },
-  { key: 'incidentTargets', label: 'Цели с инцидентом' },
+  { key: 'incidentTargets', label: 'Сотрудники с инцидентом' },
   { key: 'incidents', label: 'Инциденты' },
-  { key: 'rate', label: 'Rate, % целей', hint: 'Цели группы с инцидентом / активные участники группы × 100%' },
+  { key: 'rate', label: 'Rate, % участников', hint: 'Активные сотрудники группы с инцидентом / активные участники группы × 100%' },
   { key: 'delta', label: 'Δ, п.п.', hint: 'Разница с предыдущим периодом в процентных пунктах; для «Всё время» — 0' },
   { key: 'share', label: 'Доля инцидентов, %', hint: 'Инциденты группы / все инциденты периода × 100%' },
 ]

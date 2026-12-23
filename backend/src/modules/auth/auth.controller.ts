@@ -275,7 +275,9 @@ export class AuthController {
       setRefreshCookie(res, result.refreshToken, this.refreshMaxAge());
       res.clearCookie(OIDC_STATE_COOKIE, { path: '/api/auth/oidc' });
       if (result.user.mfaPending) {
-        res.redirect('/login?oidc=mfa');
+        // mfaPending — администратор без настроенного TOTP; у SSO-пользователя
+        // может не быть локального пароля, поэтому ведём сразу в настройку TOTP.
+        res.redirect('/security');
       } else {
         res.redirect('/');
       }

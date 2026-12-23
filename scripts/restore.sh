@@ -1,7 +1,9 @@
 #!/bin/bash
 # Восстановление из резервной копии (БД + файловое хранилище + .env).
 # Использование:
-#   ./scripts/restore.sh <архив.tar.gz.enc> [--force] [--password-file FILE]
+#   ./scripts/restore.sh <архив.tar.gz.enc> [--force] [--keep-env] [--password-file FILE]
+# --keep-env: не перезаписывать текущий deployment/.env копией из архива (для
+# учебного восстановления / drill в отдельном COMPOSE_PROJECT_NAME на одном хосте).
 # Без --password-file/BACKUP_PASSWORD_FILE пароль запрашивается интерактивно;
 # для автоматического отката (root-helper) передавайте --password-file
 # (chmod 600, не логируется).
@@ -15,10 +17,12 @@ source "$SCRIPT_DIR/lib/composelib.sh"
 
 ARCHIVE=""
 FORCE=0
+KEEP_ENV=0
 PASSWORD_FILE="${BACKUP_PASSWORD_FILE:-}"
 while [ $# -gt 0 ]; do
   case "$1" in
     --force) FORCE=1; shift ;;
+    --keep-env) KEEP_ENV=1; shift ;;
     --password-file) PASSWORD_FILE="$2"; shift 2 ;;
     -*) echo "Неизвестный параметр: $1" >&2; exit 1 ;;
     *)
@@ -37,7 +41,11 @@ if ! command -v openssl >/dev/null 2>&1; then
 fi
 
 if [ "$FORCE" -ne 1 ]; then
-  echo "ВНИМАНИЕ: это заменит текущую базу данных, файловое хранилище и .env."
+  if [ "$KEEP_ENV" -eq 1 ]; then
+    echo "ВНИМАНИЕ: это заменит базу данных и файловое хранилище проекта из .env (.env сохраняется, --keep-env)."
+  else
+    echo "ВНИМАНИЕ: это заменит текущую базу данных, файловое хранилище и .env."
+  fi
   echo "Введите имя проекта (COMPOSE_PROJECT_NAME из .env) для подтверждения:"
   read -r confirm_name
   actual_name=$(grep '^COMPOSE_PROJECT_NAME=' "$DEPLOY_DIR/.env" | cut -d= -f2)
@@ -97,8 +105,11 @@ bash "$SCRIPT_DIR/backup.sh" --label "pre-restore-$(date +%Y%m%d%H%M%S)" --passw
   exit 1
 }
 
-# Восстанавливаем .env из архива (конфигурация входит в резервную копию).
-if [ -f "$WORKDIR/env.backup" ]; then
+# Восстанавливаем .env из архива (конфигурация входит в резервную копию), кроме --keep-env:
+# при --keep-env compose-проект до и после страховочной копии один и тот же.
+if [ "$KEEP_ENV" -eq 1 ]; then
+  echo "Режим --keep-env: текущий deployment/.env сохранён (COMPOSE_PROJECT_NAME из него, не из архива)."
+elif [ -f "$WORKDIR/env.backup" ]; then
   echo "Восстанавливаю deployment/.env..."
   cp "$WORKDIR/env.backup" "$DEPLOY_DIR/.env"
   chmod 600 "$DEPLOY_DIR/.env"
